@@ -1,0 +1,107 @@
+{
+  "dotnet_sdk": "10.0.403",
+  "python": "3.12.13",
+  "browser": "158.0.4370.61",
+  "debug_dll_sha256": "D2F525A0DF7CC37CE4BA5B524203608E64C90E6984C788494D472114C605BF8B",
+  "release_dll_sha256": "0812DF0E78DDF39F4B740CCE293B17A110A74A43DA80B2F6AE48275F8E326A77",
+  "assets": [
+    {
+      "path": "easyui/EASYUI-LICENSE",
+      "bytes": 1069,
+      "sha256": "44812848F920DD3A9BBE27918AE4E92D548AC788846955FE88B953E57E716E22"
+    },
+    {
+      "path": "easyui/index.html",
+      "bytes": 668,
+      "sha256": "25C231CDE67681325CEB352F582D82E39F0EA73871E39CEB3DC127DFE78C9968"
+    },
+    {
+      "path": "easyui/THIRD-PARTY-LICENSES.txt",
+      "bytes": 11997,
+      "sha256": "679E696B44106C79BE9047AF91FE5A0E0ED18F128981859AE5E5EE7C2EF3DCA9"
+    },
+    {
+      "path": "easyui/assets/index-BNWl-yJb.js",
+      "bytes": 481242,
+      "sha256": "64CF26872CE04930A6BA156D6B805738D93DD5B69B35D7636B73C2D7E3EE323C"
+    },
+    {
+      "path": "easyui/assets/index-CM8kvH_h.css",
+      "bytes": 65913,
+      "sha256": "D1231294D4EE369FC76F50A0DDC99EF59D70432B34502F931E53ECA56C2F28E8"
+    }
+  ],
+  "dotnet_checks": [
+    "queued phase never looks completed",
+    "running phase highlights translation and layout",
+    "finalizing phase does not claim completion",
+    "failed phase keeps failure and future steps pending",
+    "cancelled preparation cannot imply translation",
+    "completed task marks all stages completed",
+    "old revision cannot regress progress",
+    "late progress cannot reopen terminal",
+    "one shared row survives updates",
+    "reconnect snapshot preserves selected row reference",
+    "foreign instance incremental ignored",
+    "restart snapshot replaces old instance",
+    "duplicate sequence ignored",
+    "empty runtime override uses packaged default",
+    "explicit Unicode runtime override is preserved",
+    "persisted uncommon language is preserved without replacing it with Chinese",
+    "language readback reuses the same choice",
+    "missing language remains visibly unselected",
+    "development preview never calls formal feed",
+    "legacy latest.json protocol compares version",
+    "older update ignored",
+    "client lost response preserves export key across restart",
+    "explicit next export creates a new version operation",
+    "late old completion cannot erase newer operation",
+    "explicit dismiss persists",
+    "closed-file SHA256 verifies on Windows",
+    "installer rechecked before execution without executing fixture",
+    "missing installer fails before execution",
+    "wrong installer hash refused",
+    "failed download leaves no partial",
+    "external test-feed redirect refused before request",
+    "redirect makes no outside request",
+    "missing hash fails closed"
+  ],
+  "backend_mode": "packaged",
+  "provider_probe_calls": 3,
+  "result_sha256": "05A93010E64A89902893CD1593DC6C9B62BFCE27B52163357297F1604854912A",
+  "pdf_audit_sha256": "9C4B0E3B54E4CA14018F8490EAE322CD76970A506A3DD7239B1E6B1D749CCCE9",
+  "screenshots": [
+    {
+      "sha256": "B7FBD0C6B2CD628B0AC362A4172B59274C40430BEAD58FECDA92DA0F360D1707",
+      "path": "ui/02-easyui-workbench.png"
+    },
+    {
+      "sha256": "D0E10D658B80C5C0D01744BD310DE90ECE3AF84C295C487E9561D4BC4B8622B1",
+      "path": "ui/03-easyui-model-picker.png"
+    },
+    {
+      "sha256": "C32273158EC1959FB559F758AE19975045F2915FC2D05757A2B3D1F9F6AAAD3B",
+      "path": "ui/04-easyui-batch-980.png"
+    },
+    {
+      "sha256": "F6C2A7D7BBA1BA0A532C63CE7EB27253255B31DC69297A542C0CEA4EAEC275F0",
+      "path": "ui/05-easyui-batch.png"
+    },
+    {
+      "sha256": "07E16310400EF331155C28E9F97E578909F72F6F6287847591AAEEBF597DF2F2",
+      "path": "ui/06-easyui-task-table.png"
+    },
+    {
+      "sha256": "916E63A05101D67BAD2A186BDB1763C40D05EBB867AB655DA7974FD56BEA7642",
+      "path": "ui/07-easyui-article-output.png"
+    },
+    {
+      "sha256": "ADDF53C49E9385DC2C74E8E85F0585839613386C5E8C61D0051EE6846E6A29D1",
+      "path": "ui/08-easyui-output-dark.png"
+    },
+    {
+      "sha256": "938EB3D231F7E868910DB6254C7C77AF5A313E182670C747086D67F5294B1FE9",
+      "path": "ui/09-easyui-page-seven.png"
+    }
+  ]
+}

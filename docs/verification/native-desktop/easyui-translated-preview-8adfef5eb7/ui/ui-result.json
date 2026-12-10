@@ -1,0 +1,16 @@
+{
+  "api_ready": true,
+  "real_window_visible": true,
+  "window_handle": 461888,
+  "window_ready_ms": 2808.8998,
+  "api_ready_ms": 8501.7705,
+  "render_kind": "WebView2 CapturePreviewAsync from the live WPF window",
+  "ui_dll_sha256": "1AB4853E7CACFB66847FF1533CEF766DB54C138FF019B505B5D982946DFC1FE5",
+  "webview_runtime": "158.0.4370.61",
+  "webview_host_policy": true,
+  "translated_preview_page_seven_matches_backend": true,
+  "preview_task_id": "ddf220b5ce5e4b9e",
+  "passed": true,
+  "completed_at": "2026-12-10T22:14:38.0468391+08:00",
+  "process_id": 4448
+}

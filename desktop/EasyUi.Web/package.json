@@ -1,0 +1,23 @@
+{
+  "name": "pdfmathtranslate-easyui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {"build": "tsc --noEmit && vite build && node collect-licenses.mjs"},
+  "dependencies": {
+    "clsx": "2.1.1",
+    "framer-motion": "13.1.0",
+    "lucide-react": "0.552.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "tailwind-merge": "3.4.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.17",
+    "@types/react": "19.1.16",
+    "@types/react-dom": "19.1.9",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3",
+    "vite": "6.3.6"
+  }
+}

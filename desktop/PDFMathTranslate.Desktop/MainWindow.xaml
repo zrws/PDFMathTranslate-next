@@ -10,7 +10,7 @@
  <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <ui:TitleBar Title="PDFMathTranslate Next" Height="42"/>
-  <Grid Grid.Row="1" Margin="24,8,24,12">
+  <Grid x:Name="NativeToolbar" Grid.Row="1" Margin="24,8,24,12">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
     <ui:SymbolIcon Symbol="Translate24" FontSize="26" Margin="0,0,12,0"/>
@@ -26,6 +26,7 @@
     <ui:HyperlinkButton Content="GitHub" Foreground="{DynamicResource TextFillColorPrimaryBrush}" NavigateUri="https://github.com/zrws/PDFMathTranslate-next"/>
    </StackPanel>
   </Grid>
+  <ui:Button x:Name="InterfaceButton" Grid.Row="0" Content="界面切换" Click="SwitchInterface" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,148,0"/>
   <ui:NavigationView x:Name="Navigation" Grid.Row="2" PaneDisplayMode="Left"
     IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="192"
     Transition="None">
@@ -45,7 +46,8 @@
     </StackPanel>
    </ui:NavigationView.PaneFooter>
   </ui:NavigationView>
-  <ui:InfoBar Grid.Row="3" Margin="16,8,16,12" IsOpen="True" IsClosable="False" Severity="Informational"
+  <ContentControl x:Name="EasyUiHost" Grid.Row="2" Visibility="Collapsed"/>
+  <ui:InfoBar x:Name="NativeNotice" Grid.Row="3" Margin="16,8,16,12" IsOpen="True" IsClosable="False" Severity="Informational"
     Message="{Binding Notice}" AutomationProperties.LiveSetting="Polite"/>
  </Grid>
 </ui:FluentWindow>

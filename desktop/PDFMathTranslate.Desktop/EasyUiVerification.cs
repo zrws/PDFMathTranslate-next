@@ -1,0 +1,207 @@
+#if DEBUG
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+
+namespace PDFMathTranslate.Desktop;
+
+internal static class EasyUiVerification
+{
+    internal static async Task RunAsync(MainWindow window,WorkbenchViewModel vm,string root,JsonElement scenario,Dictionary<string,object> checks)
+    {
+        if(!await window.ShowEasyUiAsync()) throw new InvalidOperationException(vm.Notice);
+        var core=window.EasyUiForTest.View.CoreWebView2;
+        checks["render_kind"]="WebView2 CapturePreviewAsync from the live WPF window";
+        checks["webview_runtime"]=core.Environment.BrowserVersionString;
+        var endpoint=new Uri(scenario.GetProperty("mock_base_url").GetString()!);
+        if(!endpoint.IsLoopback) throw new InvalidOperationException("只允许回环测试提供方。");
+        if(core.Settings.AreHostObjectsAllowed||core.Settings.IsPasswordAutosaveEnabled||core.Settings.AreDevToolsEnabled)
+            throw new InvalidOperationException("WebView2 本地界面策略未生效。");
+        var entry=core.Source;
+        core.Navigate("about:blank");
+        await Task.Delay(250);
+        if(core.Source!=entry) throw new InvalidOperationException("本地页面之外的导航未被取消。");
+        checks["webview_host_policy"]=true;
+        if(scenario.TryGetProperty("preview_saved_task",out var savedTask))
+        {
+            var taskId=savedTask.GetString();
+            await Until(()=>Task.FromResult(vm.Store.Tasks.Any(x=>x.Id==taskId&&x.Status=="done")));
+            await VerifyTranslatedPreview(core,vm,vm.Store.Tasks.Single(x=>x.Id==taskId),root,checks);
+            return;
+        }
+        var samples=scenario.GetProperty("samples").EnumerateArray().Select(x=>Path.GetFullPath(x.GetString()!)).ToArray();
+        var local=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("PDF2ZH_APP_ROOT")!,".local"))+Path.DirectorySeparatorChar;
+        if(samples.Length!=3 || samples.Any(x=>!x.StartsWith(local,StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("示例必须位于测试目录。");
+        await Until(()=>Has(core,"h1","翻译工作台"));
+        await Capture(core,root,"02-easyui-workbench.png");
+        await Click(core,"button","设置");
+        await Until(()=>Has(core,"h1","设置"));
+        await Click(core,"button","新建");
+        await Until(()=>Task.FromResult(vm.SelectedChannel==null));
+        await Set(core,"渠道名称","论文翻译渠道");
+        await Set(core,"翻译引擎","OpenAI");
+        await Set(core,"API 地址",new Uri(endpoint,"a/v1").AbsoluteUri);
+        await Set(core,"API 密钥","owned-ui-channel-secret-A");
+        await Set(core,"手动输入模型 ID","owned-model-a");
+        await Click(core,"button","探测模型");
+        await Until(()=>Task.FromResult(vm.DetectedModels.Contains("owned-model-a")));
+        await Click(core,"[aria-haspopup=dialog]","owned-model-a");
+        await Until(()=>Has(core,"[role=option]","owned-model-a"));
+        await Capture(core,root,"03-easyui-model-picker.png");
+        await Click(core,"[role=option]","owned-model-a");
+        await Click(core,"button","测试渠道");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功",StringComparison.Ordinal)));
+        await Click(core,"button","保存并使用");
+        await Until(()=>Task.FromResult(vm.ActiveChannelName=="论文翻译渠道"));
+        checks["official_model_picker_and_channel_commands"]=true;
+        await Set(core,"API 密钥","owned-discarded-draft-on-navigation");
+        await Click(core,"button","翻译工作台");
+        await Click(core,"button","设置");
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('input[type=password]')?.value === ''")=="true");
+        await Click(core,"button","测试渠道");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功",StringComparison.Ordinal)));
+        await Set(core,"API 密钥","owned-discarded-draft-on-surface-change");
+        window.ShowNativeInterface();
+        if(!await window.ShowEasyUiAsync()) throw new InvalidOperationException(vm.Notice);
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('input[type=password]')?.value === ''")=="true");
+        await Click(core,"button","保存设置");
+        await Until(()=>Task.FromResult(vm.Notice.StartsWith("设置已保存",StringComparison.Ordinal)));
+        await Click(core,"button","测试渠道");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功",StringComparison.Ordinal)));
+        checks["hidden_credential_drafts_discarded"]=true;
+        await Click(core,"button","翻译工作台");
+        await Until(()=>Has(core,"h1","翻译工作台"));
+        await Until(()=>Task.FromResult(vm.AssetsReady),60);
+        var dom=await DevTools(core,"DOM.getDocument",new{});
+        var input=await DevTools(core,"DOM.querySelector",new{nodeId=dom.GetProperty("root").GetProperty("nodeId").GetInt32(),selector="input[type=file]"});
+        await DevTools(core,"DOM.setFileInputFiles",new{nodeId=input.GetProperty("nodeId").GetInt32(),files=samples});
+        await Until(()=>Task.FromResult(vm.Files.Count==3&&!vm.ImportBusy),90);
+        checks["official_file_input_imports_three_real_pdfs"]=vm.Files.All(x=>Path.IsPathFullyQualified(x.SourceDirectory));
+        if(!(bool)checks["official_file_input_imports_three_real_pdfs"]) throw new InvalidOperationException("PDF 原路径丢失。");
+        await Set(core,"目标语言","zh-CN");
+        await Click(core,"[role=switch]","仅译文");
+        await Until(()=>Task.FromResult(!vm.Mono&&vm.Dual));
+        await Click(core,"[role=switch]","直接保存到源 PDF 旁边");
+        await Until(()=>Task.FromResult(vm.UseSourceDirectory));
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('img[alt^=PDF]')?.complete === true")=="true");
+        window.Width=980;window.Height=720;
+        await Capture(core,root,"04-easyui-batch-980.png");
+        window.Width=1380;window.Height=920;
+        await Capture(core,root,"05-easyui-batch.png");
+        if(scenario.GetProperty("workflow_layout_only").GetBoolean()) return;
+        await Click(core,"button","翻译全部 3 份");
+        await Until(()=>Task.FromResult(vm.Store.Tasks.Count==3&&vm.Files.Count==0),75);
+        await Click(core,"button","任务队列");
+        await Until(()=>Has(core,"h1","任务队列"));
+        await Capture(core,root,"06-easyui-task-table.png");
+        var removed=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[2]));
+        var other=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[1]));
+        vm.SelectedTask=other;
+        await ExpandTask(core,removed.Filename);
+        var row=$"[data-task-id='{removed.Id}'] button";
+        await Click(core,row,"取消任务");
+        await Until(()=>Task.FromResult(removed.Status=="cancelled"));
+        vm.SelectedTask=other;
+        await Click(core,row,"按原配置重试");
+        await Until(()=>Task.FromResult(vm.Store.Tasks.Count==4));
+        if(other.Status=="cancelled"||vm.Store.Tasks.Count(x=>x.Filename==removed.Filename)!=2)
+            throw new InvalidOperationException("取消或重试影响了其他任务。");
+        checks["task_actions_use_row_identity"]=true;
+        await Until(()=>Task.FromResult(vm.Store.Tasks.All(t=>t.Terminal)),900);
+        if(vm.Store.Tasks.Where(t=>t.Id!=removed.Id).Any(t=>t.Status!="done"||!t.Kinds.SequenceEqual(["dual"])))
+            throw new InvalidOperationException(string.Join("；",vm.Store.Tasks.Select(t=>$"{t.Filename}: {t.StatusLabel} {t.Error}")));
+        var task=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[0]));
+        await VerifyTranslatedPreview(core,vm,task,root,checks);
+        await Click(core,"button","文档输出");
+        await Until(()=>Has(core,"h1","文档输出"));
+        await Click(core,"[data-component=ExpandableDataRow] button[aria-expanded]","论文1");
+        await Click(core,"button","查看版本");
+        await Click(core,"button","保存选中结果");
+        await Until(()=>Task.FromResult(task.SavedFiles.Count==1));
+        if(Path.GetDirectoryName(task.SavedFiles[0].FullPath)!=Path.GetDirectoryName(samples[0])||!task.SavedFiles[0].Filename.EndsWith("_双语对照.pdf"))
+            throw new InvalidOperationException("源目录输出不符合选择。");
+        await Click(core,"[role=switch]","直接保存到源 PDF 旁边");
+        await Set(core,"保存目录",Path.Combine(root,"自定义目录"));
+        await Click(core,"button","保存选中结果");
+        await Until(()=>Task.FromResult(task.SavedFiles.Count==2));
+        await Click(core,"button","保存选中结果");
+        await Until(()=>Task.FromResult(task.SavedFiles.Count==3));
+        if(!task.SavedFiles.Any(x=>x.Filename.EndsWith("_第2版.pdf"))) throw new InvalidOperationException("未保留保存版本。");
+        await Capture(core,root,"07-easyui-article-output.png");
+        await Click(core,"[aria-label=切换深色]","");
+        await Until(async()=>await core.ExecuteScriptAsync("document.documentElement.classList.contains('dark')")=="true");
+        await Capture(core,root,"08-easyui-output-dark.png");
+        checks["three_real_translations_seven_pages_and_export_versions"]=true;
+        var result=await vm.TestApi.JsonAsync("api/tasks");
+        File.WriteAllText(Path.Combine(root,"actual-tasks.json"),result.GetRawText());
+    }
+
+    private static async Task VerifyTranslatedPreview(CoreWebView2 core,WorkbenchViewModel vm,TaskRow task,string root,Dictionary<string,object> checks)
+    {
+        const string previewSwitch="[role=switch][aria-label='译文']";
+        vm.SelectedTask=task;
+        await Click(core,"button","翻译工作台");
+        await Click(core,previewSwitch,"");
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('[role=switch][aria-label=译文]')?.getAttribute('aria-checked') === 'true' && document.querySelector('img[alt=\"PDF 第 1 页\"]')?.complete === true")=="true");
+        await Set(core,"预览页码","7");
+        await Click(core,"button","跳转");
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('img[alt=\"PDF 第 7 页\"]')?.complete === true")=="true");
+        var expected=await vm.PreviewAsync(7,true,CancellationToken.None);
+        var shown=await core.ExecuteScriptAsync("document.querySelector('img[alt=\"PDF 第 7 页\"]')?.getAttribute('src')");
+        if(expected is not {Page:7,Pages:>=7}||JsonSerializer.Deserialize<string>(shown)!="data:image/png;base64,"+Convert.ToBase64String(expected.Image))
+            throw new InvalidOperationException("显示的第七页与实际译文预览不一致。");
+        checks["translated_preview_page_seven_matches_backend"]=true;
+        checks["preview_task_id"]=task.Id;
+        await Capture(core,root,"09-easyui-page-seven-translated.png");
+    }
+
+    private static async Task ExpandTask(CoreWebView2 core,string filename)
+    {
+        var name=JsonSerializer.Serialize(filename);
+        await Until(async()=>await core.ExecuteScriptAsync($"(()=>{{const label=[...document.querySelectorAll('tr [title]')].find(x=>x.title==={name});const toggle=label?.closest('tr')?.querySelector('button[aria-expanded=false]');if(!toggle)return false;toggle.click();return true;}})()") == "true");
+    }
+
+    private static async Task<JsonElement> DevTools(CoreWebView2 core,string method,object input)
+    {
+        var value=await core.CallDevToolsProtocolMethodAsync(method,JsonSerializer.Serialize(input));
+        using var document=JsonDocument.Parse(value);
+        return document.RootElement.Clone();
+    }
+
+    private static async Task<bool> Has(CoreWebView2 core,string selector,string text)
+        =>await core.ExecuteScriptAsync($"Array.from(document.querySelectorAll({JsonSerializer.Serialize(selector)})).some(x=>x.textContent.includes({JsonSerializer.Serialize(text)}))")=="true";
+
+    private static async Task Set(CoreWebView2 core,string label,string value)
+    {
+        var selector=JsonSerializer.Serialize($"[aria-label='{label}']");
+        var raw=await core.ExecuteScriptAsync($"(()=>{{const el=document.querySelector({selector});if(!el)return false;const p=el instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(el,{JsonSerializer.Serialize(value)});el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}));return true;}})()");
+        if(raw!="true") throw new InvalidOperationException("找不到字段："+label);
+        await Task.Delay(180);
+    }
+
+    private static async Task Click(CoreWebView2 core,string selector,string text)
+    {
+        try
+        {
+            await Until(async()=>await core.ExecuteScriptAsync($"(()=>{{const e=Array.from(document.querySelectorAll({JsonSerializer.Serialize(selector)})).find(x=>!x.disabled&&(x.textContent.includes({JsonSerializer.Serialize(text)})||(x.getAttribute('aria-label')||'').includes({JsonSerializer.Serialize(text)})));if(!e)return false;e.click();return true;}})()")=="true");
+        }
+        catch(TimeoutException exception) {throw new InvalidOperationException("无法操作 EasyUI 控件："+text+" ("+selector+")",exception);}
+    }
+
+    private static async Task Until(Func<Task<bool>> predicate,int seconds=20)
+    {
+        var deadline=DateTime.UtcNow.AddSeconds(seconds);
+        while(!await predicate())
+        {
+            if(DateTime.UtcNow>=deadline) throw new TimeoutException("等待 EasyUI 交互超时。");
+            await Task.Delay(120);
+        }
+    }
+
+    private static async Task Capture(CoreWebView2 core,string root,string filename)
+    {
+        await Task.Delay(550);
+        using var stream=File.Create(Path.Combine(root,filename));
+        await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
+    }
+}
+#endif

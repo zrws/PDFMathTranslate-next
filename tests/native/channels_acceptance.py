@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--asset-root',type=Path,required=True)
     parser.add_argument('--layout-only',action='store_true')
     parser.add_argument('--packaged',action='store_true')
+    parser.add_argument('--easyui',action='store_true')
     args=parser.parse_args()
     repo=Path(__file__).resolve().parents[2];uid=uuid.uuid4().hex[:10]
     evidence=repo/'docs/verification/native-desktop'/('channels-workflow-'+uid);evidence.mkdir()
@@ -77,7 +78,7 @@ doc.save(sys.argv[1])
     exe=args.ui_exe.resolve()
     profile={'PDF2ZH_APP_ROOT':str(repo),'PDF2ZH_RUNTIME_ROOT':str(runtime),'PDF2ZH_SOURCE_ROOT':str(source),'PDF2ZH_HOME':str(home)}
     (exe.parent/'development-run.json').write_text(json.dumps(profile,ensure_ascii=False),encoding='utf-8')
-    scenario={'channels_batch':True,'workflow_layout_only':args.layout_only,'output_root':str(evidence/'ui'),'mock_base_url':f'http://127.0.0.1:{provider.server_port}/','samples':list(map(str,samples))}
+    scenario={'channels_batch':True,'easyui':args.easyui,'workflow_layout_only':args.layout_only,'output_root':str(evidence/'ui'),'mock_base_url':f'http://127.0.0.1:{provider.server_port}/','samples':list(map(str,samples))}
     scenario_path=evidence/'scenario.json';scenario_path.write_text(json.dumps(scenario,ensure_ascii=False),encoding='utf-8')
     provenance_code="import hashlib,json,pathlib,pdf2zh_next;root=pathlib.Path(pdf2zh_next.__file__).parent;names=['desktop/server.py','desktop/channels.py','desktop/protected_config.py','desktop/runtime.py','desktop/settings_transaction.py','desktop/engine.py','desktop/exports.py','desktop/worker.py','desktop/snapshots.py','config/main.py','http_api.py'];print(json.dumps({'root':str(root),'files':[{'path':str(root/n),'sha256':hashlib.sha256((root/n).read_bytes()).hexdigest()} for n in names]},ensure_ascii=False))"
     probe=subprocess.run([str(python),'-c',provenance_code],env=env,cwd=sandbox,capture_output=True,check=True,text=True,encoding='utf-8')

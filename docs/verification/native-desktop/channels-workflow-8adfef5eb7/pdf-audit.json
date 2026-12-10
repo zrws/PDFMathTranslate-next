@@ -1,0 +1,23 @@
+[
+  {
+    "task_id": "0adff5acb4d142b4",
+    "kind": "dual",
+    "pages": 1,
+    "sha256": "5c573ba3a84633d7c9cb28346b417eee6e668159a1283e45c8564ad45883f32b",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "514a3bbb1e274056",
+    "kind": "dual",
+    "pages": 2,
+    "sha256": "b644d2ef90ff14b9ff92ab5dd2ba839a92e9749701d887720b0a74f1a5d1f293",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "ddf220b5ce5e4b9e",
+    "kind": "dual",
+    "pages": 7,
+    "sha256": "c165d8ff826353fa006b1a7186e88ec38c85204832e9f2f080f09e866f58d925",
+    "last_page_has_chinese": true
+  }
+]

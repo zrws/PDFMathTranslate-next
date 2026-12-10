@@ -35,6 +35,16 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 $env:PYTHONUTF8='1'
 $env:PYTHONNOUSERSITE='1'
 foreach($key in @('SSL_CERT_FILE','SSL_CERT_DIR')){if([Environment]::GetEnvironmentVariable($key) -and !(Test-Path -LiteralPath ([Environment]::GetEnvironmentVariable($key)))){[Environment]::SetEnvironmentVariable($key,$null,'Process')}}
+Push-Location (Join-Path $repo 'desktop/EasyUi.Web')
+try {
+    $env:npm_config_cache=Join-Path $repo '.local/easyui-npm-cache'
+    $npmArgs=@('ci','--no-audit','--no-fund')
+    if($Offline){$npmArgs+='--offline'}
+    & npm @npmArgs
+    if($LASTEXITCODE){throw '无法还原锁定的 EasyUI 前端依赖'}
+    & npm run build
+    if($LASTEXITCODE){throw 'EasyUI 前端构建失败'}
+} finally {Pop-Location}
 & $UvExe venv --python $python --no-python-downloads $venv
 if($LASTEXITCODE){throw '洁净 venv 创建失败'}
 $uvArgs=@('pip','sync','--python',(Join-Path $venv 'Scripts/python.exe'),'--require-hashes','--no-python-downloads','--no-build', (Join-Path $repo 'build/dependency-locks/windows-py312.txt'))
@@ -88,7 +98,7 @@ foreach($framework in @('Microsoft.NETCore.App','Microsoft.WindowsDesktop.App'))
 }
 Copy-Item -LiteralPath $DotnetExe -Destination (Join-Path $payload 'dotnet/dotnet.exe')
 Copy-Item -LiteralPath (Join-Path $repo 'source/LICENSE') -Destination (Join-Path $payload 'LICENSE')
-$licenses=Join-Path $payload 'licenses';New-Item -ItemType Directory -Path $licenses|Out-Null
+$licenses=Join-Path $payload 'licenses';New-Item -ItemType Directory -Path $licenses -Force|Out-Null
 foreach($file in @('LICENSE.txt','ThirdPartyNotices.txt')){Copy-Item -LiteralPath (Join-Path $sdkRoot $file) -Destination (Join-Path $licenses ('dotnet-'+$file))}
 foreach($package in @(@('wpf-ui','4.3.0','LICENSE.md'),@('communitytoolkit.mvvm','8.4.2','License.md'))){
     $packageRoot=Join-Path $env:NUGET_PACKAGES ($package[0]+'/'+$package[1])

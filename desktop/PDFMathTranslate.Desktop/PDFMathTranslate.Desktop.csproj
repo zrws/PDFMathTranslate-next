@@ -20,5 +20,12 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
     <PackageReference Include="XamlFlair.WPF" Version="[1.2.13]" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.0]" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.2792.45]" GeneratePathProperty="true" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../EasyUi.Web/dist/**/*" Link="easyui/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../EasyUi.Web/EASYUI-LICENSE" Link="easyui/EASYUI-LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)/LICENSE.txt" Link="licenses/WebView2-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(PkgMicrosoft_Web_WebView2)/NOTICE.txt" Link="licenses/WebView2-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

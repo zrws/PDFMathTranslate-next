@@ -37,6 +37,12 @@ public partial class WorkbenchViewModel
     [ObservableProperty] private bool exportMono=true;
     [ObservableProperty] private bool exportGlossary;
     public event Action? ChannelDraftReset;
+    internal void DiscardChannelCredentialDraft()
+    {
+        NewApiKey="";
+        ClearChannelKey=false;
+        ChannelDraftReset?.Invoke();
+    }
     public string SubmitLabel=>Files.Count>1?$"翻译全部 {Files.Count} 份":"开始翻译";
     public string WorkSaveDestination=>UseSourceDirectory?"每份源 PDF 旁边":string.IsNullOrWhiteSpace(TaskDirectory)?SaveDirectory:TaskDirectory;
     public string SubmissionSummary=>(AllPages?"全部页面":"指定页码")+" · "+(Dual&&Mono?"双语对照和仅译文":Dual?"双语对照":Mono?"仅译文":"请选择输出");

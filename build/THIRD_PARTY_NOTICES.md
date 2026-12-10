@@ -8,6 +8,8 @@ PDFMathTranslate-next 按仓库 LICENSE 分发。翻译与排版继续使用 Bab
 
 模型与字体不随安装包分发。应用显式下载 BabelDOC 的资源，资源名称、大小与内容哈希固定于 source/pdf2zh_next/desktop/assets.lock.json；对应资源的上游许可仍适用。
 
+WPF 工作台内的 EasyUI 官方组件（MIT）来自 desktop/EasyUi.Web/upstream.json 锁定的提交。安装目录 easyui/EASYUI-LICENSE 收录上游许可，easyui/licenses 收录 React、Framer Motion、Lucide 等 npm 依赖的许可。WebView2 SDK 的许可和声明在 licenses/WebView2-LICENSE.txt 与 licenses/WebView2-NOTICE.txt，应用使用 Windows 上现有的 WebView2 运行时。
+
 Microsoft.Extensions 的 MIT 原文、NuGet 版权和固定源码来源分别见 licenses/Microsoft.Extensions-LICENSE.txt 与 Microsoft.Extensions-NOTICE.txt。私有 .NET 的 dotnet-LICENSE.txt 单独保留，不代替这些 NuGet 包的许可。
 
 源码与构建说明：https://github.com/zrws/PDFMathTranslate-next

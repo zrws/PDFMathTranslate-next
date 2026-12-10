@@ -43,6 +43,12 @@ internal static class NativeUiVerification
             }
             await Capture(window,root,"01-workbench.png");
             if(!vm.Ready)throw new InvalidOperationException("后台尚未就绪："+vm.Notice);
+            if(scenario.TryGetProperty("easyui",out var easyui)&&easyui.GetBoolean())
+            {
+                await EasyUiVerification.RunAsync(window,vm,root,scenario,checks);
+                success=true;
+                return;
+            }
             if(scenario.TryGetProperty("channels_batch",out var workflow)&&workflow.GetBoolean())
             {await NativeWorkflowVerification.RunAsync(window,vm,root,scenario,checks);success=true;return;}
             var workbench=Descendants(window).OfType<WorkbenchPage>().Single();

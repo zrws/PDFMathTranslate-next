@@ -1,0 +1,20 @@
+{
+  "api_ready": true,
+  "real_window_visible": true,
+  "window_handle": 330960,
+  "window_ready_ms": 19782.584,
+  "api_ready_ms": 45854.2181,
+  "render_kind": "WebView2 CapturePreviewAsync from the live WPF window",
+  "ui_dll_sha256": "D2F525A0DF7CC37CE4BA5B524203608E64C90E6984C788494D472114C605BF8B",
+  "webview_runtime": "158.0.4370.61",
+  "webview_host_policy": true,
+  "official_model_picker_and_channel_commands": true,
+  "hidden_credential_drafts_discarded": true,
+  "official_file_input_imports_three_real_pdfs": true,
+  "task_actions_use_row_identity": true,
+  "official_form_page_jump_to_seven": true,
+  "three_real_translations_seven_pages_and_export_versions": true,
+  "passed": true,
+  "completed_at": "2026-12-10T22:11:06.8473938+08:00",
+  "process_id": 6028
+}

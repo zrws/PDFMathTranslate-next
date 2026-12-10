@@ -1,2 +1,9 @@
 # Preserve sealed evidence bytes, including original Windows line endings.
 docs/verification/native-desktop/** -text
+
+# Keep the EasyUI source bytes consistent with its provenance manifest.
+desktop/EasyUi.Web/src/components/ui/** -text
+desktop/EasyUi.Web/src/lib/** -text
+desktop/EasyUi.Web/src/styles/tokens.css -text
+desktop/EasyUi.Web/tailwind.config.js -text
+desktop/EasyUi.Web/EASYUI-LICENSE -text

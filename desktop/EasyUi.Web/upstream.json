@@ -1,0 +1,201 @@
+{
+  "components": [
+    {
+      "registry_sha256": "5C0CD1D8895D0A634972B957AD921BA2328D19C0507C6DAD11BDCFFE51265C9F",
+      "files": [
+        "src/components/ui/sidebar.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "sidebar",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/sidebar.json"
+    },
+    {
+      "registry_sha256": "E9C35225AD5DD967F04B6340FEF9E70E323CB9E4B8226A5A0B981F1C66D040C8",
+      "files": [
+        "src/components/ui/ModelPicker.tsx"
+      ],
+      "name": "model-picker",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/model-picker.json"
+    },
+    {
+      "registry_sha256": "FB27C7350D947DD75147DA8EADCE7B636E984C4B922EA1B6401457BE8094EE14",
+      "files": [
+        "src/components/ui/AnimatedFileUpload.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "animated-file-upload",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/animated-file-upload.json"
+    },
+    {
+      "registry_sha256": "9BAF887479DF241E7B4E8BE07E4382E26489326A072BED91E29473BFFE657FE5",
+      "files": [
+        "src/components/ui/AdvancedDataTable.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "advanced-data-table",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/advanced-data-table.json"
+    },
+    {
+      "registry_sha256": "7C8605DA53389895CEA37B03599CB02A22E83FEE03B3B2E22E57CC7D0128B514",
+      "files": [
+        "src/components/ui/ExpandableDataRow.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "expandable-data-row",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/expandable-data-row.json"
+    },
+    {
+      "registry_sha256": "E82504127F4F9CA0016D45EA0B6AA8E2062486F2537A4507161CB9C18F6A7808",
+      "files": [
+        "src/components/ui/MorphingButton.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "morphing-button",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/morphing-button.json"
+    },
+    {
+      "registry_sha256": "2F59EEA3611B23A00A8D88830F13BDDBA41B21793F280C2886393232292B3A67",
+      "files": [
+        "src/components/ui/stepper.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "stepper",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/stepper.json"
+    },
+    {
+      "registry_sha256": "44DECDE375CFFA0BEFE6E8006BF5D576DAF119ECC3BA9790D6014C9ED9A069BE",
+      "files": [
+        "src/components/ui/Button.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "button",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/button.json"
+    },
+    {
+      "registry_sha256": "51F12CE18C3C9F010FA25E3A974617FCF64E2427625FDC6C81F414672D1A1C37",
+      "files": [
+        "src/components/ui/Form.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "form",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/form.json"
+    },
+    {
+      "registry_sha256": "510FDCB2980DA47AA6AE81627121DA09D03558F57CD14E84E42ADAA955EC6EF2",
+      "files": [
+        "src/components/ui/alert.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "alert",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/alert.json"
+    },
+    {
+      "registry_sha256": "3251D0F1B12D415FAB5C742FA69D9F4E0A90A2039DF1963B9E5B634B3B1E4412",
+      "files": [
+        "src/components/ui/badge.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "badge",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/badge.json"
+    },
+    {
+      "registry_sha256": "1B4B0E1944C3535B30292FA7A405B8EEE90E55E93D7E6AD0911099B2FE71E76D",
+      "files": [
+        "src/components/ui/StretchSwitch.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "stretch-switch",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/stretch-switch.json"
+    }
+  ],
+  "files": [
+    {
+      "sha256": "E1700253468444393BF2DC2CF5CA72121FBE36D224174D14958F34668A2C74FA",
+      "path": "src/components/ui/AdvancedDataTable.tsx",
+      "patched_sha256": "EA925C186AA26D3873CF7363B65DB271EDB9AFDBC76954DF0681C3581C897FE4",
+      "adaptation": "Chinese pagination"
+    },
+    {
+      "sha256": "A77CD155D44D75D6062BF43160D1BAA355C665045E094C2B61FBDA705B89B2F6",
+      "path": "src/components/ui/alert.tsx"
+    },
+    {
+      "sha256": "6B2EB039D27C962F54727DF63579CD9C21EF7E3E3D2B4BF5C06A12EBB0536514",
+      "path": "src/components/ui/AnimatedFileUpload.tsx",
+      "patched_sha256": "0F14368562CE71173902B53AF8B7F0A1B4B984948E48079D5AA45D670A228528",
+      "adaptation": "Desktop import and removal hooks, compact post-import dropzone, localized text and upstream theme tokens"
+    },
+    {
+      "sha256": "3541DBC67CB5F592346DA57D46AB70A3DCFCA66EEEB79E14D168C7CB8BF06FE8",
+      "path": "src/components/ui/badge.tsx"
+    },
+    {
+      "sha256": "9EA5B0730067E9CCF768421190BC911F10E6E15F0EB886AF1A3F5A0AA5EB6660",
+      "path": "src/components/ui/Button.tsx"
+    },
+    {
+      "sha256": "0C33A76E81D8CF0F3C928E0E1C0A571035A5D8E5641CEBA911B9CDF7AD633F8E",
+      "path": "src/components/ui/ExpandableDataRow.tsx",
+      "patched_sha256": "16DAE1C2ACAA4F19AA8CD1AADF8F2C602666CB3F1FD7FBE8C269953D08616006",
+      "adaptation": "Chinese text and slots for the real article histories"
+    },
+    {
+      "sha256": "7C37275059F122D0BF4B1B00BB11BF5A794B0363FC7E7BD2F8532D2A7CD75D85",
+      "path": "src/components/ui/Form.tsx"
+    },
+    {
+      "sha256": "4B12C4B3450CCC0D77B71844592EE9C892B5541792249CDABCB24D8D2B955535",
+      "path": "src/components/ui/ModelPicker.tsx",
+      "patched_sha256": "9EC9502BB3773820BDC9B583956291C9315772BD146A5D540C66251DD6713B45",
+      "adaptation": "Chinese search placeholder"
+    },
+    {
+      "sha256": "79FC55F4CB00FFF2F6DCA1A87A0BA5B63E203F2E65E2EC3123455A152C44510F",
+      "path": "src/components/ui/MorphingButton.tsx"
+    },
+    {
+      "sha256": "3778E8C2BA1330EF1E6DBBD5FAB370D62A0F0C0B8A0A4D78398E9AA870E60E52",
+      "path": "src/components/ui/sidebar.tsx",
+      "patched_sha256": "A687D0CC2A824CE2ADC5AA0C9C25B2A4F48BE070A9C9C3D301B7E70DA20754C5",
+      "adaptation": "Chinese navigation controls"
+    },
+    {
+      "sha256": "EC717F06B1B221DF32AAA955A4CE4DCBBA88118B31961FF72716888F321B4CA4",
+      "path": "src/components/ui/stepper.tsx"
+    },
+    {
+      "sha256": "3E3C141A174257289ACB7791859667D4F059AB0DA5D6FFC749759E43E4B767D6",
+      "path": "src/components/ui/StretchSwitch.tsx",
+      "patched_sha256": "163EB90AC732FD36318D1A0DC7E29AE5317EF361C9E5CFC1BFD6FE17200FB763",
+      "adaptation": "Expose the provided label to accessibility APIs"
+    },
+    {
+      "sha256": "4A1B9A23B8DAB549100CE9E33C7A4FBDACDAE4552563073329172CA4EAA11293",
+      "path": "src/lib/motion-tokens.ts"
+    },
+    {
+      "sha256": "294BD8CD51A7D1717BFD46A433434E366EE69EF4C01F3B74E6E7B28A05E87D75",
+      "path": "src/lib/utils.ts"
+    },
+    {
+      "sha256": "CE6210E068FD49EF96BF49DED0FA2863C30E2F14E0E44F610E1496C30E51AA08",
+      "path": "src/styles/tokens.css"
+    },
+    {
+      "path": "tailwind.config.js",
+      "sha256": "4E3CC104703F54CCB4318184617AE07F9A94DC26AE27454D8BB8206064020645"
+    },
+    {
+      "path": "EASYUI-LICENSE",
+      "sha256": "44812848F920DD3A9BBE27918AE4E92D548AC788846955FE88B953E57E716E22"
+    }
+  ],
+  "upstream": "https://github.com/Surajmaurya1/easyui",
+  "commit": "bffca39c47c9d212356ba62cc8bee7571c7adc82"
+}
