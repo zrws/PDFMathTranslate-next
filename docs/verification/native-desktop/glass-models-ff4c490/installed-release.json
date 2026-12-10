@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "window_visible": true,
+  "channels_page": true,
+  "calls_page": true,
+  "clean_exit": true,
+  "executable": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\界面安装验收-dd14ec9b24\\PDFMathTranslate.exe",
+  "executable_sha256": "901DCFA130C68629CDED54FACD067147F13D7E14BC06F665BF539A1700F02746",
+  "dll_sha256": "2F6E18D2A5C722F33E2EC2FF86E7CAABEDD37DD7CA5370077B0ECC6EF39D67C2",
+  "script_sha256": "F2C14D29B13DB0CDA2D3ACF568541CADE9FC7A1D7DABFF39556A503274BA05FB",
+  "argv": [],
+  "webview_accessibility_option": "--force-renderer-accessibility",
+  "owned_home": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\glass-installed-home-2bd2de80f3404067b847bf41c0697a4b",
+  "pid": 23216,
+  "started_utc": "2026-12-10T16:14:13.7316590Z",
+  "exit_code": 0
+}

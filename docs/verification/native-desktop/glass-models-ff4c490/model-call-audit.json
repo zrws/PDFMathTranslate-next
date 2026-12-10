@@ -1,0 +1,9 @@
+{
+  "provider_translation_calls": 58,
+  "provider_test_calls": 4,
+  "rejected_test_calls": 1,
+  "post_exit_database_rows": 63,
+  "usage_verified": true,
+  "document_identity_verified": true,
+  "sensitive_markers_absent": true
+}

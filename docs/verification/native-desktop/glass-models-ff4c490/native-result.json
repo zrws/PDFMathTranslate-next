@@ -1,0 +1,15 @@
+{
+  "run": "channels-workflow-e9f79d3cf5",
+  "actual_exit": 0,
+  "source_mode": "packaged",
+  "passed": true,
+  "observer_errors": [],
+  "surviving_processes": [],
+  "manual_pending": [
+    "OS file/folder dialog input",
+    "OS drag/drop",
+    "cross-monitor DPI"
+  ],
+  "native_tests_sha256": "656f303a8b9f5a68e8210b890487d2b4c9c54ab8c54ed7a797d15f2749bb448d",
+  "driver_provenance_sha256": "f2c44ba05365d5f900cf468bd6037b8e2518cca70e1b32a29f2321ed38e7897b"
+}

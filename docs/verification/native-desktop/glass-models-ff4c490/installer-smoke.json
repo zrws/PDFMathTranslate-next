@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "requested_setup_language": "chinesesimplified",
+  "install_exit": 0,
+  "uninstall_exit": 0,
+  "installer_sha256": "A26C20DF506DFA49DCD62788D3E4F7F8F65A37159462167CD71842C9CB82C679",
+  "installer_bytes": 225925261,
+  "installed_release_dll_sha256": "2F6E18D2A5C722F33E2EC2FF86E7CAABEDD37DD7CA5370077B0ECC6EF39D67C2",
+  "installed_web_assets_match_tested_bundle": true,
+  "owned_application_removed": true,
+  "unknown_user_file_preserved": true,
+  "standard_registration_removed": true,
+  "elapsed_seconds": 233.48
+}

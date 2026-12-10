@@ -1,5 +1,7 @@
 # 原生桌面本机复审交接
 
+本次增量在 `codex/easyui-official-wpf`，模型接入与调用记录实现为 `b463be8`，液态玻璃界面为 `ff4c490`，组件适配来源清单为 `25542ae`。[用户流程和验收口径](reviews/native-desktop/MODEL-CHANNELS-USER-JOURNEYS-2026-12-10.md) · [本轮运行证据](verification/native-desktop/glass-models-ff4c490/) · [独立复审](reviews/native-desktop/MODEL-CALLS-INDEPENDENT-REVIEW-2026-12-10.md)
+
 最新用户五项需求的实现分支为 `codex/channels-batch-output-2026-11-04`，产品冻结 `a329045840db30a0b60221408f952baac409c345`。渠道记忆/探测、全页、批量、源目录平放、目录切换与中文输出版本的当前包、测试和独立审核请先阅读 [本轮交接](CHANNELS_BATCH_OUTPUT_HANDOFF_2026-11-04.md)。后续历史包和 UI 报告保持原样，不是新版下载指向或本轮通过结论。
 
 后续用户要求按 Ardot 原版重做组件化 UI，最新功能分支 `codex/ardot-component-ui-2026-11-04` 的交接见 [2026-11-04 组件界面报告](ARDOT_COMPONENT_UI_HANDOFF_2026-11-04.md)。下文保留上一轮 be3147e 的证据与包身份，不能当作新版界面的验收或下载指向。
