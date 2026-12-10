@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'framer-motion';
-import { BookOpen, FileText, Files, ListChecks, Settings as SettingsIcon, PanelsTopLeft, Plus, FolderOpen, ArrowRight, ChevronLeft, ChevronRight, Save, Trash2, Moon, Sun } from 'lucide-react';
-import { Sidebar, type SidebarSection } from './components/ui/sidebar';
+import { BookOpen, FileText, Files, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
+import { Sidebar, SidebarTrigger, type SidebarSection } from './components/ui/sidebar';
 import { AnimatedFileUpload } from './components/ui/AnimatedFileUpload';
 import { AdvancedDataTable, type ColumnDef } from './components/ui/AdvancedDataTable';
 import { ExpandableDataRow, type DataRowItem } from './components/ui/ExpandableDataRow';
@@ -10,6 +10,7 @@ import { ModelPicker } from './components/ui/ModelPicker';
 import { MorphingButton } from './components/ui/MorphingButton';
 import { Stepper } from './components/ui/stepper';
 import { Button } from './components/ui/Button';
+import { SmoothAccordion } from './components/ui/SmoothAccordion';
 import { Badge } from './components/ui/badge';
 import { Alert } from './components/ui/alert';
 import { Input, Select } from './components/ui/Form';
@@ -17,7 +18,7 @@ import { StretchSwitch } from './components/ui/StretchSwitch';
 import { call, connect, upload, type State, type Task, type Choice } from './bridge';
 import './styles/entry.css';
 
-const navigation:SidebarSection[]=[{title:'工作区',items:[
+const navigation:SidebarSection[]=[{items:[
   {id:'workbench',label:'翻译工作台',icon:<PanelsTopLeft size={17}/>},
   {id:'results',label:'文档输出',icon:<Files size={17}/>},
   {id:'glossary',label:'术语表',icon:<BookOpen size={17}/>},
@@ -25,7 +26,7 @@ const navigation:SidebarSection[]=[{title:'工作区',items:[
   {id:'settings',label:'设置',icon:<SettingsIcon size={17}/>},
 ]}];
 
-const sectionClass='rounded-xl border border-border bg-surface p-4';
+const sectionClass='border-t border-border py-5';
 const quiet='text-sm text-text-secondary';
 const command=(name:string)=>call<{success:boolean}|null>('command',{name});
 const field=(name:string,value:string|boolean)=>call('field',{field:name,value});
@@ -37,10 +38,10 @@ function Action({name,children,disabled,variant='secondary'}:{name:string;childr
 function report(error:unknown) {window.dispatchEvent(new CustomEvent('desktop-error',{detail:error instanceof Error?error.message:String(error)}));}
 function invoke(action:string,data?:object) {void call(action,data).catch(report);}
 
-function AsyncAction({name,label,busy,success,disabled}:{name:string;label:string;busy:string;success:string;disabled?:boolean}) {
+function AsyncAction({name,label,busy,success,disabled,icon,primary=false}:{name:string;label:string;busy:string;success:string;disabled?:boolean;icon?:ReactNode;primary?:boolean}) {
   const [status,setStatus]=useState<'idle'|'loading'|'success'|'error'>('idle');
   useEffect(()=>{if(status==='success'||status==='error'){const timer=window.setTimeout(()=>setStatus('idle'),1700);return()=>clearTimeout(timer);}},[status]);
-  return <MorphingButton type="button" variant="primary" status={status} idleText={label} loadingText={busy} successText={success} errorText="操作未完成" disabled={disabled||status==='loading'} onClick={async()=>{
+  return <MorphingButton type="button" variant={primary ? "primary" : "secondary"} idleIcon={icon} className={primary ? "bg-accent text-surface hover:bg-accent/90" : undefined} status={status} idleText={label} loadingText={busy} successText={success} errorText="操作未完成" disabled={disabled||status==='loading'} onClick={async()=>{
     setStatus('loading');
     try{const result=await command(name);setStatus(result?.success===false?'error':'success');}
     catch(error){setStatus('error');report(error);}
@@ -81,22 +82,32 @@ function TaskProgress({task}:{task:Task}) {
 function Preview({state,task}:{state:State;task?:Task}) {
   const [page,setPage]=useState(1);
   const [output,setOutput]=useState(false);
+  const [fitWidth,setFitWidth]=useState(false);
   const [frame,setFrame]=useState<{image:string;page:number;pages:number}|null>(null);
   const [error,setError]=useState('');
   const [pageInput,setPageInput]=useState('1');
-  const identity=output?task?.id:(state.selectedFile||task?.id);
-  const valid=Boolean(identity&&(!output||task?.status==='done'));
+  const file=state.files.find(item=>item.id===state.selectedFile);
+  const translated=output && !file && task?.status==='done';
+  const identity=file?.id || task?.id;
+  const valid=Boolean(identity);
   useEffect(()=>{setPage(1);},[identity,output]);
   useEffect(()=>{setPageInput(String(frame?.page??page));},[page,frame?.page]);
   useEffect(()=>{
     let cancelled=false;setFrame(null);setError('');
-    if(valid) void call<{image:string;page:number;pages:number}|null>('preview',{page,output}).then(value=>{if(!cancelled)setFrame(value);}).catch(()=>{if(!cancelled)setError('暂时无法预览这一页。');});
+    if(valid) void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity}).then(value=>{if(!cancelled)setFrame(value);}).catch(()=>{if(!cancelled)setError('暂时无法预览这一页。');});
     return()=>{cancelled=true;};
-  },[valid,identity,page,output]);
-  return <section className={`${sectionClass} grid min-w-0 gap-3`}>
-    <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">文档预览</h2><StretchSwitch checked={output} onChange={setOutput} label="译文"/></div>
-    <div className="grid min-h-64 max-h-[52vh] place-items-center overflow-auto rounded-lg bg-surface-raised">
-      {frame?<img className="w-full self-start" src={frame.image} alt={`PDF 第 ${frame.page} 页`}/>:<div className="grid place-items-center gap-3 px-3 py-12 text-sm text-text-secondary"><FileText size={30}/>{error||(valid?'正在读取预览…':output?'请选择已完成的任务':'添加 PDF 后可预览')}</div>}
+  },[valid,identity,page,translated]);
+  const title=file?.filename || task?.filename || '文档预览';
+  return <section className="grid min-w-0 gap-3" aria-label="文档预览">
+    <div className="flex min-h-9 items-center justify-between gap-4">
+      <h2 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h2>
+      <div className="flex shrink-0 items-center gap-2">
+        {!file && task?.status==='done' && <StretchSwitch checked={translated} onChange={setOutput} label="译文"/>}
+        <Button size="icon" variant="ghost" aria-label={fitWidth?'适合整页':'适合宽度'} title={fitWidth?'适合整页':'适合宽度'} onClick={()=>setFitWidth(!fitWidth)}>{fitWidth?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</Button>
+      </div>
+    </div>
+    <div className={"h-[clamp(20rem,56vh,48rem)] overflow-auto rounded-lg bg-surface-raised p-4 " + (fitWidth ? "" : "flex items-center justify-center")}>
+      {frame?<img className={fitWidth ? "mx-auto block h-auto w-full shadow-sm" : "block max-h-full max-w-full object-contain shadow-sm"} src={frame.image} alt={`PDF 第 ${frame.page} 页`}/>:<p className="text-sm text-text-secondary">{error||'正在读取预览…'}</p>}
     </div>
     <form className="flex items-center justify-center gap-2" onSubmit={event=>{
       event.preventDefault();
@@ -115,43 +126,57 @@ function Preview({state,task}:{state:State;task?:Task}) {
 }
 
 function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>void}) {
-  const [uploadEpoch,setUploadEpoch]=useState(0);
-  const [uploaded,setUploaded]=useState<Record<string,string>>({});
-  useEffect(()=>{
-    if(state.files.length===0&&!state.importBusy&&Object.keys(uploaded).length>0){setUploaded({});setUploadEpoch(x=>x+1);}
-  },[state.files.length,state.importBusy,uploaded]);
-  return <div className="grid items-start gap-4 min-[900px]:grid-cols-[minmax(16rem,2fr)_minmax(0,3fr)]">
-    <div className="grid min-w-0 gap-4">
-      <section className={`${sectionClass} grid gap-3`} aria-label="文件导入">
-        <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">文件导入</h2><Badge>{state.files.length} 份</Badge></div>
-        <div data-component="AnimatedFileUpload" className="max-h-[48vh] overflow-auto"><AnimatedFileUpload key={uploadEpoch} accept=".pdf" multiple maxFiles={500} maxSize={0} disabled={state.importBusy} variant="compact" dropTitle="拖入论文 PDF" dropSubtitle="点击选择文件，支持多份" uploadHandler={async(item)=>{
-          if(!item.rawFile)throw new Error('文件不可用');
-          const result=await upload(item.rawFile);
-          setUploaded(current=>({...current,[item.id]:result.id}));
-        }} onRemove={id=>{if(uploaded[id])invoke('removeFile',{id:uploaded[id]});}} renderFileDetail={item=>{
-          const file=state.files.find(x=>x.id===uploaded[item.id]);
-          return file?<Button size="sm" variant="ghost" onClick={()=>invoke('selectFile',{id:file.id})} aria-label={`预览 ${file.filename}`}>{file.pages} 页</Button>:null;
-        }}/></div>
-        <div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" leftIcon={<Plus size={14}/>} disabled={state.importBusy} onClick={()=>invoke('browsePdf')}>选择文件</Button><Button variant="ghost" size="sm" disabled={state.importBusy||!state.files.length} onClick={()=>{invoke('command',{name:'clearFiles'});setUploaded({});setUploadEpoch(x=>x+1);}}>清空</Button></div>
-        {state.files.length>0&&<ul className="grid max-h-44 gap-1 overflow-auto">{state.files.filter(file=>!Object.values(uploaded).includes(file.id)).map(file=><li key={file.id} className="flex items-center gap-2"><Button className="min-w-0 flex-1 justify-start" variant={file.id===state.selectedFile?'secondary':'ghost'} leftIcon={<FileText size={15}/>} onClick={()=>invoke('selectFile',{id:file.id})}><span className="truncate" title={file.filename}>{file.filename}</span></Button><span className="shrink-0 text-xs text-text-secondary">{file.pages} 页</span><Button variant="ghost" size="icon" aria-label={`移除 ${file.filename}`} disabled={state.importBusy} onClick={()=>invoke('removeFile',{id:file.id})}><Trash2 size={14}/></Button></li>)}</ul>}
+  const hasDocument=Boolean(state.files.length || task);
+  const destination=state.workSaveDestination || state.taskDirectory || state.saveDirectory;
+  const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && '术语表'].filter(Boolean).join('、');
+  const options=[
+    {id:'format', title:'页码与输出', subtitle:[state.allPages?'全部页面':state.pages || '指定页码', formats].filter(Boolean).join(' · '),
+     content:<div className="grid gap-3">
+       <Toggle name="allPages" label="全部页面" value={state.allPages}/>
+       {!state.allPages&&<TextField name="pages" label="页码范围" value={state.pages} placeholder="例如 1,3,6-8"/>}
+       <Toggle name="dual" label="双语对照" value={state.dual}/>
+       <Toggle name="mono" label="仅译文" value={state.mono}/>
+       <Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/>
+     </div>},
+    {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
+     content:<div className="grid gap-3">
+       <Toggle name="useSourceDirectory" value={state.useSourceDirectory} label="直接保存到源 PDF 旁边"/>
+       {!state.useSourceDirectory&&<><TextField name="taskDirectory" label="本次目录" value={state.taskDirectory} placeholder={state.saveDirectory}/>
+         <Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button></>}
+     </div>},
+  ];
+  return <div className="grid min-w-0 items-start gap-y-8 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
+    <div className="grid min-w-0 gap-5 min-[900px]:pr-7 xl:pr-10">
+      <section aria-label="文件导入" className="grid gap-3">
+        {!hasDocument&&<h2 className="text-lg font-semibold">待译文档</h2>}
+        <div data-component="AnimatedFileUpload"><AnimatedFileUpload accept=".pdf" multiple maxFiles={500} maxSize={0}
+          variant={hasDocument?'compact':'standard'} disabled={state.importBusy} externalCompletedList
+          dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
+          uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div>
       </section>
-      <section className={`${sectionClass} grid gap-4`}>
-        <h2 className="font-semibold">语言与输出</h2>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2"><Pick name="source" label="源语言" value={state.source} options={state.languages}/><ArrowRight size={15} className="mb-3"/><Pick name="target" label="目标语言" value={state.target} options={state.targets}/></div>
-        <Toggle name="allPages" label="全部页面" value={state.allPages}/>
-        {!state.allPages&&<TextField name="pages" label="页码范围" value={state.pages} placeholder="例如 1,3,6-8"/>}
-        <div className="flex flex-wrap gap-4"><Toggle name="dual" label="双语对照" value={state.dual}/><Toggle name="mono" label="仅译文" value={state.mono}/><Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/></div>
-      </section>
-      <section className={`${sectionClass} grid gap-3`}>
-        <h2 className="font-semibold">保存位置</h2>
-        <Toggle name="useSourceDirectory" value={state.useSourceDirectory} label="直接保存到源 PDF 旁边"/>
-        {state.useSourceDirectory?<p className={quiet}>{state.workSaveDestination}</p>:<><TextField name="taskDirectory" label="本次目录" value={state.taskDirectory} placeholder={state.saveDirectory}/><Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button></>}
-      </section>
-      <div className="grid gap-3 rounded-xl border border-border bg-surface p-3">
-        <div className="flex items-center justify-between gap-2"><div className="min-w-0"><p className="truncate font-semibold">{state.activeChannelName}</p><p className="truncate text-xs text-text-secondary">{state.languageSummary}</p></div><Button variant="ghost" size="sm" onClick={()=>go('settings')}>渠道管理</Button></div>
-      </div>
+      {hasDocument&&<Preview key={state.selectedFile || task?.id} state={state} task={task}/>}
+      {task&&<section className="grid gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
+      {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
     </div>
-    <div className="grid min-w-0 gap-4"><Preview state={state} task={task}/><section className={`${sectionClass} grid gap-3`}><div className="flex items-center justify-between"><h2 className="font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div>{task&&<TaskProgress task={task}/>}<p className={quiet}>{state.batchSummary}</p>{!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}</section></div>
+    <aside className="grid min-w-0 content-start gap-6 border-t border-border pt-5 min-[900px]:border-l min-[900px]:border-t-0 min-[900px]:pl-6 min-[900px]:pt-0 xl:pl-8">
+      {state.files.length>0&&<section aria-label="待译文档" className="grid gap-2">
+        <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">待译文档 <span className="text-text-muted">{state.files.length}</span></h2><Action name="clearFiles" variant="ghost" disabled={state.importBusy}>清空</Action></div>
+        <ul className="min-w-0 max-h-64 space-y-1 overflow-x-hidden overflow-y-auto">{state.files.map(file=><li key={file.id} className="flex items-center gap-1">
+          <Button size="sm" variant={state.selectedFile===file.id?'secondary':'ghost'} leftIcon={<FileText size={15}/>} rightIcon={<span className="whitespace-nowrap text-xs text-text-muted">{file.pages} 页</span>} className="min-w-0 flex-1 justify-start gap-2 [&>span:nth-child(2)]:min-w-0 [&>span:nth-child(2)]:flex-1 [&>span:nth-child(2)]:truncate [&>span:nth-child(2)]:text-left" aria-pressed={state.selectedFile===file.id} aria-label={`预览 ${file.filename}`} title={file.filename} onClick={()=>invoke('selectFile',{id:file.id})}>
+            {file.filename}
+          </Button>
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={`移除 ${file.filename}`} disabled={state.importBusy} onClick={()=>invoke('removeFile',{id:file.id})}><Trash2 size={13}/></Button>
+        </li>)}</ul>
+      </section>}
+      <section className="grid gap-4">
+        <h2 className="text-sm font-semibold">翻译设置</h2>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1.5">
+          <Pick name="source" label="源语言" value={state.source} options={state.languages}/><ArrowRight size={13} className="mb-3 text-text-muted"/><Pick name="target" label="目标语言" value={state.target} options={state.targets}/>
+        </div>
+        <SmoothAccordion items={options} allowMultiple className="divide-border rounded-none border-x-0 bg-transparent [&_button[aria-expanded]]:px-0 [&_button[aria-expanded]>div:first-child]:min-w-0 [&_button[aria-expanded]>div:first-child>div]:truncate"/>
+        <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-xs text-text-muted">翻译渠道</p><p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p></div><Button variant="ghost" size="sm" onClick={()=>go('settings')}>渠道管理</Button></div>
+      </section>
+    </aside>
   </div>;
 }
 
@@ -163,7 +188,7 @@ const taskColumns:ColumnDef<Task>[]=[
 ];
 
 function Tasks({state,go}:{state:State;go:(page:string)=>void}) {
-  const showTask=(id:string,page:string)=>void call('selectTask',{id}).then(()=>go(page)).catch(report);
+  const showTask=(id:string,page:string)=>void call(page==='workbench'?'previewTask':'selectTask',{id}).then(()=>go(page)).catch(report);
   return <div className="grid gap-4">
     <div data-component="AdvancedDataTable"><AdvancedDataTable title="翻译任务" searchPlaceholder="搜索文档、语言或状态" data={state.tasks} columns={taskColumns} renderSubComponent={task=><div className="grid gap-4 p-2" data-task-id={task.id}>
       <TaskProgress task={task}/>
@@ -208,7 +233,7 @@ function Settings({state}:{state:State}) {
       <p className={quiet}>{state.apiKeyState}</p><Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey}/>
       <div data-component="ModelPicker"><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={state.detectedModels.map(id=>({id,name:id,provider:state.service}))} onChange={id=>void field('model',id).catch(report)}/></div>
       <TextField name="model" label="手动输入模型 ID" value={state.model}/>
-      <div className="flex flex-wrap gap-2"><AsyncAction name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready}/><AsyncAction name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
+      <div className="flex flex-wrap gap-2"><AsyncAction icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready}/><AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
       <Alert>{state.channelState}</Alert>
     </div>
   </section>
@@ -231,6 +256,7 @@ function Glossary({state}:{state:State}) {
 function App() {
   const [state,setState]=useState<State>();
   const [page,setPage]=useState('workbench');
+  const [mobileNav,setMobileNav]=useState(false);
   const [error,setError]=useState('');
   useEffect(()=>{connect(setState);const listener=(event:Event)=>setError((event as CustomEvent<string>).detail);window.addEventListener('desktop-error',listener);return()=>window.removeEventListener('desktop-error',listener);},[]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',Boolean(state?.dark));},[state?.dark]);
@@ -249,13 +275,25 @@ function App() {
     if(page==='results'&&!task?.terminal&&firstResult)invoke('selectTask',{id:firstResult});
   },[page,task?.terminal,firstResult]);
   if(!state)return <main className="grid h-dvh place-items-center bg-background text-text-primary"><Alert>正在连接本机翻译工作区…</Alert></main>;
-  return <MotionConfig reducedMotion={state.reduceMotion?'always':'user'}><div className="flex h-dvh overflow-hidden bg-background font-sans text-text-primary">
-    <Sidebar sections={navigation} activeId={page} onActiveChange={go} header={<div className="flex items-center gap-2 p-2"><FileText size={20}/><span className="truncate text-sm font-semibold">PDFMathTranslate</span></div>} footer={<p className="truncate px-2 text-xs text-text-secondary" title={state.summary}>{state.summary}</p>}/>
+  const title=navigation[0].items.find(item=>item.id===page)?.label;
+  const showNotice=state.notice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
+  return <MotionConfig reducedMotion={state.reduceMotion?'always':'user'}><div className="flex h-dvh overflow-hidden bg-surface font-sans text-text-primary">
+    <Sidebar sections={navigation} activeId={page} onActiveChange={go} defaultCollapsed mobileOpen={mobileNav} onMobileOpenChange={setMobileNav}
+      header={<div className="flex items-center gap-2" title="PDFMathTranslate"><BookOpen size={20}/><span className="text-sm font-semibold">PDFMathTranslate</span></div>}/>
     <main className="min-w-0 flex-1 overflow-y-auto" key={page}>
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-5 py-4"><div><h1 className="text-xl font-semibold tracking-tight">{navigation[0].items.find(x=>x.id===page)?.label}</h1><p className="text-xs text-text-secondary">{state.serviceState} · {state.syncState}</p></div><div className="flex items-center gap-2">{page==='workbench'&&<div data-component="MorphingButton"><AsyncAction name="submit" label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/></div>}<Button variant="secondary" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={16}/>:<Moon size={16}/>}</Button></div></header>
-      <div className="mx-auto grid max-w-screen-2xl gap-4 px-5 py-4">
+      <header className="sticky top-0 z-20 border-b border-border bg-surface">
+        <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-4 px-5 py-4 min-[900px]:px-8 lg:px-10">
+          <div className="flex items-center gap-2"><SidebarTrigger aria-label="打开导航" onClick={()=>setMobileNav(true)}/><h1 className="text-2xl font-semibold tracking-tight">{title}</h1></div>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={16}/>:<Moon size={16}/>}</Button>
+            {page==='workbench'&&<AsyncAction name="submit" primary icon={<ArrowRight size={15}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>}
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto grid max-w-screen-2xl gap-4 px-5 py-6 min-[900px]:px-8 lg:px-10 lg:py-8">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
-        <div data-component="Alert"><Alert>{state.notice}</Alert></div>
+        {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
+        {showNotice&&<Alert key={state.notice} dismissible>{state.notice}</Alert>}
         {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
       </div>
     </main>

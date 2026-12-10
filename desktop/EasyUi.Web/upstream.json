@@ -112,6 +112,16 @@
       ],
       "name": "stretch-switch",
       "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/stretch-switch.json"
+    },
+    {
+      "registry_sha256": "7812BE3D1FEEAC5580DEEE90F8F473598F02C785C2D32228679A5EAF7A46483F",
+      "files": [
+        "src/components/ui/SmoothAccordion.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "smooth-accordion",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/smooth-accordion.json"
     }
   ],
   "files": [
@@ -128,8 +138,8 @@
     {
       "sha256": "6B2EB039D27C962F54727DF63579CD9C21EF7E3E3D2B4BF5C06A12EBB0536514",
       "path": "src/components/ui/AnimatedFileUpload.tsx",
-      "patched_sha256": "0F14368562CE71173902B53AF8B7F0A1B4B984948E48079D5AA45D670A228528",
-      "adaptation": "Desktop import and removal hooks, compact post-import dropzone, localized text and upstream theme tokens"
+      "patched_sha256": "945CA6D6A952D2F22C5F6F7DBEC3E106794EE837043CADBE5A2DA9B8894814AA",
+      "adaptation": "Desktop file bridge, Chinese labels and compact dropzone; release completed file objects and let the host own the batch list."
     },
     {
       "sha256": "3541DBC67CB5F592346DA57D46AB70A3DCFCA66EEEB79E14D168C7CB8BF06FE8",
@@ -164,6 +174,12 @@
       "path": "src/components/ui/sidebar.tsx",
       "patched_sha256": "A687D0CC2A824CE2ADC5AA0C9C25B2A4F48BE070A9C9C3D301B7E70DA20754C5",
       "adaptation": "Chinese navigation controls"
+    },
+    {
+      "sha256": "0AEA9F90244EA982D08063B747C01F486A408583466F46A980147CAC2D58E59A",
+      "path": "src/components/ui/SmoothAccordion.tsx",
+      "patched_sha256": "24E44B993608037883D52C0516857B607677EE47370224A3C908351908FA46C0",
+      "adaptation": "Associate accordion triggers and panels for assistive technology."
     },
     {
       "sha256": "EC717F06B1B221DF32AAA955A4CE4DCBBA88118B31961FF72716888F321B4CA4",

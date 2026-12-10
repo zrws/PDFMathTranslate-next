@@ -55,6 +55,8 @@ export interface AnimatedFileUploadProps {
   onFilesSelected?: (files: File[]) => void;
   onRemove?: (id: string) => void;
   renderFileDetail?: (item: UploadFileItem) => React.ReactNode;
+  /** Display completed imports in the document list supplied by the host. */
+  externalCompletedList?: boolean;
   /** Callback fired when a file upload completes */
   onUploadComplete?: (file: UploadFileItem) => void;
   /** Custom upload simulation or upload handler returning a promise */
@@ -110,6 +112,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   onFilesSelected,
   onRemove,
   renderFileDetail,
+  externalCompletedList = false,
   onUploadComplete,
   uploadHandler,
   className,
@@ -212,7 +215,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
               );
             })
               .then(() => {
-                setFiles((prev) =>
+                setFiles((prev) => externalCompletedList ? prev.filter(f=>f.id!==fileItem.id) :
                   prev.map((f) =>
                     f.id === fileItem.id
                       ? { ...f, progress: 100, status: 'complete' }
@@ -240,7 +243,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
         }
       });
     },
-    [disabled, maxSize, multiple, maxFiles, onFilesSelected, onUploadComplete, uploadHandler, simulateUpload]
+    [disabled, maxSize, multiple, maxFiles, onFilesSelected, onUploadComplete, uploadHandler, simulateUpload, externalCompletedList]
   );
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -299,7 +302,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
         );
       })
         .then(() => {
-          setFiles((prev) =>
+          setFiles((prev) => externalCompletedList ? prev.filter(f=>f.id!==fileItem.id) :
             prev.map((f) =>
               f.id === fileItem.id
                 ? { ...f, progress: 100, status: 'complete' }
@@ -322,6 +325,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   };
 
   const isCompact = variant === 'compact';
+  const displayedFiles = externalCompletedList ? files.filter(file => file.status !== 'complete') : files;
 
   return (
     <div className={cn('w-full select-none font-sans', className)}>
@@ -358,7 +362,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
         className={cn(
           'relative flex flex-col items-center justify-center text-center cursor-pointer border border-dashed rounded-xl transition-colors focus-ring',
           isDragOver ? 'border-accent-blue bg-surface-hover' : 'border-border bg-surface-raised hover:bg-surface-hover',
-          isCompact ? (files.length>0?'p-3 min-h-20':'p-5 sm:p-6 min-h-[120px]') : 'p-8 sm:p-10 min-h-[180px]',
+          isCompact ? 'flex-row gap-2 px-3 py-2' : 'gap-2 px-8 py-12 min-h-[250px]',
           disabled && 'opacity-40 cursor-not-allowed border-solid'
         )}
       >
@@ -368,27 +372,27 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
             scale: isDragOver ? 1.08 : 1,
           }}
           transition={motionTransitions.springSnappy}
-          className="w-10 h-10 rounded-lg bg-surface-raised border border-border flex items-center justify-center text-text-secondary mb-3 group-hover:text-white"
+          className={cn('grid place-items-center text-text-secondary', isCompact ? 'size-5' : 'size-12 rounded-xl border border-border bg-surface mb-2')}
         >
           <Upload className={cn('w-5 h-5 transition-colors', isDragOver ? 'text-text-primary' : 'text-text-subtle')} />
         </motion.div>
 
         <div className="space-y-1">
-          <p className="text-sm font-medium text-text-primary">{dropTitle}</p>
-          <p className="text-xs text-text-secondary">
+          <p className={cn('font-medium text-text-primary', isCompact ? 'text-sm' : 'text-lg')}>{dropTitle}</p>
+          {(dropSubtitle || Boolean(maxSize)) && <p className="text-xs text-text-secondary">
             {dropSubtitle}{' '}
             {Boolean(maxSize) && (
               <span className="text-text-subtle">
                 (up to {formatFileSize(maxSize)})
               </span>
             )}
-          </p>
+          </p>}
         </div>
       </motion.div>
 
       {/* Uploading / Uploaded Files List */}
       <AnimatePresence mode="popLayout">
-        {files.length > 0 && (
+        {displayedFiles.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -396,7 +400,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
             transition={motionTransitions.springGentle}
             className="mt-4 space-y-2"
           >
-            <div className="flex items-center justify-between px-1 text-[11px] font-mono text-text-subtle uppercase tracking-wider">
+            {!externalCompletedList && <div className="flex items-center justify-between px-1 text-[11px] font-mono text-text-subtle uppercase tracking-wider">
               <span>已选文件 ({files.length})</span>
               {files.some((f) => f.status === 'complete') && (
                 <button
@@ -411,10 +415,10 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
                   移除已导入文件
                 </button>
               )}
-            </div>
+            </div>}
 
             <div className="space-y-2">
-              {files.map((file) => {
+              {displayedFiles.map((file) => {
                 const IconComponent = getFileIcon(file.name, file.type);
                 const isComplete = file.status === 'complete';
                 const isError = file.status === 'error';

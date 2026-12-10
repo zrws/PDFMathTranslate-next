@@ -159,6 +159,7 @@ public partial class WorkbenchViewModel : ObservableObject, IDisposable
                 var payload=new { file_id=file.Id,lang_in=source,lang_out=target,pages=requestedPages,no_dual=noDual,no_mono=noMono,auto_term_extraction=terms,export_dir=destination,save_mode=mode,channel_id=channelId,channel_revision=channelRevision };
                 var operation=outbox!.Ensure("create","api/tasks",payload);
                 var task=await SendPending(operation); Store.Merge(task); SelectedTask=Store.Tasks.First(x=>x.Id==task.GetProperty("id").GetString()); Files.Remove(file);
+                if(ReferenceEquals(SelectedFile,file)) SelectedFile=Files.FirstOrDefault();
                 submitted++;BatchState=$"已加入 {submitted}/{batch.Length} 份，队列将逐份翻译。";
                 batchTasks.Add(task.GetProperty("id").GetString()!);OnPropertyChanged(nameof(BatchSummary));
             }

@@ -186,6 +186,12 @@ internal sealed class EasyUiSurface : IDisposable
             case "field": SetField(Text(data,"field",40),data.GetProperty("value"));break;
             case "selectFile": vm.SelectedFile=vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80));break;
             case "removeFile": vm.RemoveFileCommand.Execute(vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80)));break;
+            case "previewTask":
+                var taskToPreview=vm.Store.Tasks.FirstOrDefault(x=>x.Id==Text(data,"id",80));
+                if(taskToPreview==null) throw new InvalidOperationException("找不到要预览的任务。");
+                vm.SelectedFile=null;
+                vm.SelectedTask=taskToPreview;
+                break;
             case "selectTask": vm.SelectedTask=vm.Store.Tasks.FirstOrDefault(x=>x.Id==Text(data,"id",80));break;
             case "taskAction":
                 var taskId=Text(data,"id",80);
@@ -226,10 +232,14 @@ internal sealed class EasyUiSurface : IDisposable
                 }
                 break;
             case "preview":
+                var translated=data.GetProperty("output").GetBoolean();
+                var identity=vm.SelectedFile?.Id ?? vm.SelectedTask?.Id;
+                if(identity!=Text(data,"identity",80) || translated && (vm.SelectedFile!=null || vm.SelectedTask?.Status!="done"))
+                    throw new InvalidOperationException("预览目标已变更。");
                 preview?.Cancel();
                 preview?.Dispose();
                 preview=new CancellationTokenSource();
-                var frame=await vm.PreviewAsync(Math.Clamp(data.GetProperty("page").GetInt32(),1,200000),data.GetProperty("output").GetBoolean(),preview.Token);
+                var frame=await vm.PreviewAsync(Math.Clamp(data.GetProperty("page").GetInt32(),1,200000),translated,preview.Token);
                 return frame==null?null:new {image="data:image/png;base64,"+Convert.ToBase64String(frame.Image),frame.Page,frame.Pages};
             case "loadGlossary": await vm.LoadGlossaryAsync();break;
             case "command": return await Command(Text(data,"name",40));

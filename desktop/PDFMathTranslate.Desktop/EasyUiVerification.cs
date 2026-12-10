@@ -77,16 +77,30 @@ internal static class EasyUiVerification
         await Until(()=>Task.FromResult(vm.Files.Count==3&&!vm.ImportBusy),90);
         checks["official_file_input_imports_three_real_pdfs"]=vm.Files.All(x=>Path.IsPathFullyQualified(x.SourceDirectory));
         if(!(bool)checks["official_file_input_imports_three_real_pdfs"]) throw new InvalidOperationException("PDF 原路径丢失。");
+        await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[1]));
+        await Until(()=>Has(core,"section[aria-label='文档预览'] h2",Path.GetFileName(samples[1])));
+        await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[0]));
+        await Until(()=>Has(core,"section[aria-label='文档预览'] h2",Path.GetFileName(samples[0])));
+        await Click(core,"button[aria-label]","适合宽度");
+        await Click(core,"button[aria-label]","适合整页");
+        checks["batch_selection_and_preview_zoom"]=true;
         await Set(core,"目标语言","zh-CN");
+        await Click(core,"button[aria-expanded]","页码与输出");
         await Click(core,"[role=switch]","仅译文");
         await Until(()=>Task.FromResult(!vm.Mono&&vm.Dual));
+        await Click(core,"button[aria-expanded]","页码与输出");
+        await Click(core,"button[aria-expanded]","保存位置");
         await Click(core,"[role=switch]","直接保存到源 PDF 旁边");
         await Until(()=>Task.FromResult(vm.UseSourceDirectory));
+        await Click(core,"button[aria-expanded]","保存位置");
         await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('img[alt^=PDF]')?.complete === true")=="true");
         window.Width=980;window.Height=720;
+        await CheckLayout(core);
         await Capture(core,root,"04-easyui-batch-980.png");
         window.Width=1380;window.Height=920;
+        await CheckLayout(core);
         await Capture(core,root,"05-easyui-batch.png");
+        checks["batch_layout_fits_both_widths"]=true;
         if(scenario.GetProperty("workflow_layout_only").GetBoolean()) return;
         await Click(core,"button","翻译全部 3 份");
         await Until(()=>Task.FromResult(vm.Store.Tasks.Count==3&&vm.Files.Count==0),75);
@@ -111,6 +125,23 @@ internal static class EasyUiVerification
             throw new InvalidOperationException(string.Join("；",vm.Store.Tasks.Select(t=>$"{t.Filename}: {t.StatusLabel} {t.Error}")));
         var task=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[0]));
         await VerifyTranslatedPreview(core,vm,task,root,checks);
+        await vm.ImportAsync([samples[1]]);
+        await Until(()=>Has(core,"section[aria-label='文档预览'] h2",Path.GetFileName(samples[1])));
+        await VerifySource(core,vm);
+        await OpenTaskPreview(core,task.Filename,task.Id);
+        await Until(()=>Task.FromResult(vm.SelectedFile==null && vm.SelectedTask?.Id==task.Id));
+        await VerifySource(core,vm);
+        await Click(core,"[role=switch][aria-label='译文']","");
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('[role=switch][aria-label=译文]')?.getAttribute('aria-checked')==='true'")=="true");
+        await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[1]));
+        await Until(()=>Task.FromResult(vm.SelectedFile?.Filename==Path.GetFileName(samples[1])));
+        await VerifySource(core,vm);
+        await OpenTaskPreview(core,task.Filename,task.Id);
+        await Click(core,"[role=switch][aria-label='译文']","");
+        vm.SelectedTask=removed;
+        await Until(()=>Has(core,"section[aria-label='文档预览'] h2",removed.Filename));
+        await VerifySource(core,vm);
+        checks["source_png_matches_after_pending_and_historical_selection"]=true;
         await Click(core,"button","文档输出");
         await Until(()=>Has(core,"h1","文档输出"));
         await Click(core,"[data-component=ExpandableDataRow] button[aria-expanded]","论文1");
@@ -154,6 +185,23 @@ internal static class EasyUiVerification
         await Capture(core,root,"09-easyui-page-seven-translated.png");
     }
 
+    private static async Task OpenTaskPreview(CoreWebView2 core,string filename,string id)
+    {
+        await Click(core,"nav button","任务队列");
+        await ExpandTask(core,filename);
+        await Click(core,$"[data-task-id='{id}'] button","预览文档");
+        await Until(()=>Has(core,"h1","翻译工作台"));
+    }
+
+    private static async Task VerifySource(CoreWebView2 core,WorkbenchViewModel vm)
+    {
+        var expected=await vm.PreviewAsync(1,false,CancellationToken.None)
+            ?? throw new InvalidOperationException("无法读取源 PDF。");
+        var uri="data:image/png;base64,"+Convert.ToBase64String(expected.Image);
+        await Until(async()=>JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(
+            "document.querySelector('img[alt=\"PDF 第 1 页\"]')?.getAttribute('src') ?? null"))==uri);
+    }
+
     private static async Task ExpandTask(CoreWebView2 core,string filename)
     {
         var name=JsonSerializer.Serialize(filename);
@@ -195,6 +243,13 @@ internal static class EasyUiVerification
             if(DateTime.UtcNow>=deadline) throw new TimeoutException("等待 EasyUI 交互超时。");
             await Task.Delay(120);
         }
+    }
+
+    private static async Task CheckLayout(CoreWebView2 core)
+    {
+        await Task.Delay(450);
+        var overflow=await core.ExecuteScriptAsync("['html','main','main aside','main aside ul','section[aria-label=文档预览]'].flatMap(s=>{const e=document.querySelector(s);return !e || e.scrollWidth>e.clientWidth+2 ? [[s,e?.scrollWidth,e?.clientWidth]] : []})");
+        if(overflow!="[]") throw new InvalidOperationException("窗口内出现横向溢出 "+overflow);
     }
 
     private static async Task Capture(CoreWebView2 core,string root,string filename)

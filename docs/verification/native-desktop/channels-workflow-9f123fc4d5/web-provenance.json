@@ -1,0 +1,33 @@
+{
+  "files": {
+    "src/components/ui/AdvancedDataTable.tsx": "ea925c186aa26d3873cf7363b65db271edb9afdbc76954df0681c3581c897fe4",
+    "src/components/ui/alert.tsx": "a77cd155d44d75d6062bf43160d1baa355c665045e094c2b61fbda705b89b2f6",
+    "src/components/ui/AnimatedFileUpload.tsx": "945ca6d6a952d2f22c5f6f7dbec3e106794ee837043cadbe5a2da9b8894814aa",
+    "src/components/ui/badge.tsx": "3541dbc67cb5f592346da57d46ab70a3dcfca66eeeb79e14d168c7cb8bf06fe8",
+    "src/components/ui/Button.tsx": "9ea5b0730067e9ccf768421190bc911f10e6e15f0eb886af1a3f5a0aa5eb6660",
+    "src/components/ui/ExpandableDataRow.tsx": "16dae1c2acaa4f19aa8cd1aadf8f2c602666cb3f1fd7fbe8c269953d08616006",
+    "src/components/ui/Form.tsx": "7c37275059f122d0bf4b1b00bb11bf5a794b0363fc7e7bd2f8532d2a7cd75d85",
+    "src/components/ui/ModelPicker.tsx": "9ec9502bb3773820bdc9b583956291c9315772bd146a5d540c66251dd6713b45",
+    "src/components/ui/MorphingButton.tsx": "79fc55f4cb00fff2f6dca1a87a0ba5b63e203f2e65e2ec3123455a152c44510f",
+    "src/components/ui/sidebar.tsx": "a687d0cc2a824ce2adc5aa0c9c25b2a4f48be070a9c9c3d301b7e70da20754c5",
+    "src/components/ui/SmoothAccordion.tsx": "24e44b993608037883d52c0516857b607677ee47370224a3c908351908fa46c0",
+    "src/components/ui/stepper.tsx": "ec717f06b1b221df32aaa955a4ce4dcbba88118b31961ff72716888f321b4ca4",
+    "src/components/ui/StretchSwitch.tsx": "163eb90ac732fd36318d1a0dc7e29ae5317ef361c9e5cfc1bfd6fe17200fb763",
+    "src/lib/motion-tokens.ts": "4a1b9a23b8dab549100ce9e33c7a4fbdacdae4552563073329172ca4eaa11293",
+    "src/lib/utils.ts": "294bd8cd51a7d1717bfd46a433434e366ee69ef4c01f3b74e6e7b28a05e87d75",
+    "src/styles/tokens.css": "ce6210e068fd49ef96bf49ded0fa2863c30e2f14e0e44f610e1496c30e51aa08",
+    "tailwind.config.js": "4e3cc104703f54ccb4318184617ae07f9a94dc26ae27454d8bb8206064020645",
+    "EASYUI-LICENSE": "44812848f920dd3a9bbe27918ae4e92d548ac788846955fe88b953e57e716e22"
+  },
+  "application": {
+    "src/main.tsx": "4cb07e9cb9b6f4c2245a8a1a25172983e8f6f05c65e2f9594bf9ff268ad64e0d",
+    "src/bridge.ts": "0d7d952f6bfd6114b98f8c4c272f64c55de32f813138e3e272efc48222b5c077",
+    "src/styles/entry.css": "0c3eb274709a625d20f98c5ef77ece2ba3a20f3c513b6fcef4c60541eebb6766",
+    "upstream.json": "114b8fd27d64326fb4fc75e2e123777405a7ac8534644e46d1c2b310e45253b6",
+    "package-lock.json": "7a5c0dc57a297857061117d180c7417f6b0bbb4331a9aa0bd57c9a827a1c35a4"
+  },
+  "tested_bundle": {
+    "index-CajgO3z1.js": "72ff003f2adb15283e5dd4bcf746b6e4a6fd648d3741acbc6ebe7d614461e0d5",
+    "index-Mp2JGSAM.css": "a139bd192d45fa746542f21f49405e30e4fe1cc3f9d1b66111eebd0aaf34448b"
+  }
+}

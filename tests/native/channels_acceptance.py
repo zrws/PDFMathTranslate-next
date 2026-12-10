@@ -36,7 +36,7 @@ def main():
 doc=pymupdf.open()
 for i in range(int(sys.argv[2])):
  p=doc.new_page()
- p.insert_text((52,60),'Scientific paper page '+str(i+1),fontsize=16)
+ p.insert_text((52,60),'Paper '+sys.argv[3]+' - page '+str(i+1),fontsize=16)
  p.insert_textbox(pymupdf.Rect(52,100,545,650),'Unique page '+str(i+1)+' marker. Scientific evidence must include every page, including page seven. The experiment compares a baseline with a bounded resource policy. Mathematical notation and paragraph order must survive translation.\\n\\nEach observation records its effective configuration and actual result.',fontsize=12)
  p.insert_text((52,740),'E = m c^2',fontsize=14)
 doc.save(sys.argv[1])
@@ -44,7 +44,7 @@ doc.save(sys.argv[1])
     for number,pages in enumerate((7,2,1),1):
         name='论文'+str(number) if number!=3 else '论文3：跨区域长期观测数据的分组验证与复现记录'.replace('：','-')
         folder=sandbox/('source-'+str(number));folder.mkdir();path=folder/(name+'.pdf')
-        subprocess.run([str(python),'-c',generator,str(path),str(pages)],env=env,check=True,capture_output=True)
+        subprocess.run([str(python),'-c',generator,str(path),str(pages),str(number)],env=env,check=True,capture_output=True)
         samples.append(path)
     calls=[];slow_started=threading.Event();slow_released=threading.Event()
     class Provider(BaseHTTPRequestHandler):
