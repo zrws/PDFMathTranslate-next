@@ -7,6 +7,7 @@ export type State = {
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
   pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; saveDirectory:string; taskDirectory:string; useSourceDirectory:boolean;
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
+  activeChannelId:string; channelGuides:Record<string,{endpoint:boolean;key:boolean;model:boolean;probe:boolean;defaultUrl:string}>;
   channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
   qps:string; tiers:Choice[]; tier:string; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
   dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number}[];

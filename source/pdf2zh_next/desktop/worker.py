@@ -22,9 +22,12 @@ class PrimitivePipe:
 
 
 class JsonPipe:
-    def __init__(self, nonce): self.prefix = "PDF2ZH_EVENT "+nonce+" "
+    def __init__(self, nonce):
+        self.prefix = "PDF2ZH_EVENT "+nonce+" "
+        self.lock = threading.Lock()
     def send(self, value):
-        print(self.prefix+json.dumps(value, ensure_ascii=False), flush=True)
+        with self.lock:
+            print(self.prefix+json.dumps(value, ensure_ascii=False), flush=True)
     def close(self): sys.stdout.flush()
 
 
@@ -49,6 +52,8 @@ def translate(settings_dict, file, policy, progress, cancel):
         windowless_python = Path(sys.executable).with_name("pythonw.exe")
         if not windowless_python.is_file(): raise RuntimeError("缺少无控制台的 Python 子进程入口")
         multiprocessing.set_executable(str(windowless_python))
+    from .call_history import set_worker_sink
+    set_worker_sink(progress.send)
     # Each task owns a job too; a forced cancellation closes its nested workers.
     job = None
     if os.name == "nt":
@@ -63,6 +68,8 @@ def translate(settings_dict, file, policy, progress, cancel):
         from pdf2zh_next.desktop.policy import apply_engine_budget
         from pdf2zh_next.high_level import _translate_wrapper
         settings = SettingsModel.model_validate(settings_dict)
+        # The desktop worker calls the low-level wrapper directly, bypassing the CLI entry point.
+        settings.validate_settings()
         apply_engine_budget(settings)
         logs = LogQueue(maxsize=256)
         def drain():

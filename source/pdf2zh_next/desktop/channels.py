@@ -109,6 +109,19 @@ class Channels:
         model=payload.get('model','')
         if not isinstance(model,str) or len(model)>256 or re.search(r'[\x00-\x1f]',model):raise ValueError('模型名称无效。')
         row={'id':ident,'name':name,'service':payload['service'],'model':model.strip(),'base_url':validate_url(payload.get('base_url','')),'secret':old.get('secret','') if old else '','revision':old.get('revision',1)+1 if old else 1}
+        if row['service'] in OPENAI_SERVICES:
+            url = row['base_url']
+            endings = ('/api/chat','/api/tags','/v1') if row['service']=='Ollama' else ('/chat/completions','/models')
+            for ending in endings:
+                if url.endswith(ending):
+                    url = url[:-len(ending)]
+                    break
+            row['base_url'] = validate_url(url or DEFAULT_URLS.get(row['service'],''))
+            if row['service'] in {'DeepSeek','Groq','Grok'} and url and url != DEFAULT_URLS[row['service']]:
+                raise ValueError('此引擎使用固定服务地址。自定义网关请选择「OpenAI 兼容服务」。')
+        if old and old.get('secret') and 'api_key' not in payload:
+            if channel_origin(old) != channel_origin(row):
+                raise ValueError('服务商或主机已改变，请重新输入该服务的密钥，或明确清除已存密钥。')
         if 'api_key' in payload:
             key=payload['api_key']
             if not isinstance(key,str) or len(key)>8192 or '\n' in key or '\r' in key:raise ValueError('API 密钥格式无效。')
@@ -141,11 +154,16 @@ class Channels:
 
 PROBE_SLOTS=threading.BoundedSemaphore(2)
 PROBE_TIMEOUT_SECONDS=15
-DEFAULT_URLS={'OpenAI':'https://api.openai.com/v1','DeepSeek':'https://api.deepseek.com/v1','SiliconFlow':'https://api.siliconflow.cn/v1','Groq':'https://api.groq.com/openai/v1','Grok':'https://api.x.ai/v1','Ollama':'http://127.0.0.1:11434/v1'}
+DEFAULT_URLS={'OpenAI':'https://api.openai.com/v1','DeepSeek':'https://api.deepseek.com/v1','SiliconFlow':'https://api.siliconflow.cn/v1','Groq':'https://api.groq.com/openai/v1','Grok':'https://api.x.ai/v1','AliyunDashScope':'https://dashscope.aliyuncs.com/compatible-mode/v1','QwenMt':'https://dashscope.aliyuncs.com/compatible-mode/v1','Ollama':'http://127.0.0.1:11434'}
 OPENAI_SERVICES=set(DEFAULT_URLS)|{'OpenAICompatible','AliyunDashScope','QwenMt'}
 
 
-async def probe(profile,key,models=False):
+def channel_origin(profile):
+    parsed = urlparse(profile['base_url'] or DEFAULT_URLS.get(profile['service'], ''))
+    return profile['service'], parsed.scheme, parsed.netloc.lower()
+
+
+async def probe(profile,key,models=False,record=None):
     import httpx
     service=profile['service']
     if service not in OPENAI_SERVICES:raise ValueError('该引擎没有 OpenAI 兼容的探测接口；请使用兼容渠道，或手动填写模型。原翻译引擎仍可使用。')
@@ -154,15 +172,26 @@ async def probe(profile,key,models=False):
     if not models and not profile.get('model'):raise ValueError('请先探测并选择模型，或手动填写模型名称。')
     if not PROBE_SLOTS.acquire(blocking=False):raise ValueError('已有渠道探测正在进行，请稍后重试。')
     started=time.monotonic()
+    event={'started':time.time(),'status':'error','code':'invalid_response'}
+    ollama = service == 'Ollama'
     try:
         headers={'Authorization':'Bearer '+key} if key else {}
         endpoint=base+('/models' if models else '/chat/completions')
         body=None if models else {'model':profile['model'],'messages':[{'role':'user','content':'Please reply only OK.'}],'max_tokens':16,'stream':False}
+        if service == 'QwenMt' and body:
+            body = {'model':profile['model'], 'messages':[{'role':'user','content':'Hello'}],
+                    'translation_options':{'source_lang':'English','target_lang':'Chinese'},'stream':False}
+        if ollama:
+            endpoint = base + ('/api/tags' if models else '/api/chat')
+            if body:
+                body.pop('max_tokens')
+                body['options'] = {'num_predict':16}
         try:
             async with asyncio.timeout(PROBE_TIMEOUT_SECONDS):
                 async with httpx.AsyncClient(timeout=httpx.Timeout(15,connect=5),follow_redirects=False) as client:
-                    async with client.stream('GET' if models else 'POST',endpoint,headers=headers,json=body) as response:
+                    async with client.stream('GET' if models else 'POST',endpoint,headers=headers,**({'json':body} if body is not None else {})) as response:
                         if not 200<=response.status_code<300:
+                            event['code']=f'http_{response.status_code}'
                             labels={401:'密钥认证失败',403:'渠道拒绝访问',404:'接口或模型不存在',429:'请求受限，请稍后重试'}
                             raise ValueError(labels.get(response.status_code,'渠道返回错误')+f'（HTTP {response.status_code}）。')
                         chunks=[];size=0
@@ -171,17 +200,38 @@ async def probe(profile,key,models=False):
                             if size>512*1024:raise ValueError('渠道响应超过大小限制，请手动填写模型。')
                             chunks.append(chunk)
                         data=json.loads(b''.join(chunks))
-        except (TimeoutError,httpx.TimeoutException):raise ValueError('渠道连接超时，请检查地址、代理或网络。') from None
-        except httpx.HTTPError:raise ValueError('无法连接渠道，请检查地址、证书和网络。') from None
+        except (TimeoutError,httpx.TimeoutException):
+            event['code']='timeout'
+            raise ValueError('渠道连接超时，请检查地址、代理或网络。') from None
+        except httpx.HTTPError:
+            event['code']='network'
+            raise ValueError('无法连接渠道，请检查地址、证书和网络。') from None
         except (json.JSONDecodeError,UnicodeError):raise ValueError('渠道没有返回有效的 API JSON，请核对地址。') from None
         if models:
-            if not isinstance(data,dict) or not isinstance(data.get('data'),list):raise ValueError('该地址没有返回兼容的模型列表，请手动填写模型。')
-            ids=sorted({p['id'] for p in data['data'] if isinstance(p,dict) and isinstance(p.get('id'),str) and 0<len(p['id'])<=256})[:500]
+            field, key_field = ('models', 'name') if ollama else ('data', 'id')
+            if not isinstance(data,dict) or not isinstance(data.get(field),list):raise ValueError('该地址没有返回兼容的模型列表，请手动填写模型。')
+            ids=sorted({p[key_field] for p in data[field] if isinstance(p,dict) and isinstance(p.get(key_field),str) and 0<len(p[key_field])<=256})[:500]
             if not ids:raise ValueError('渠道没有提供可用模型，请手动填写模型或检查权限。')
+            event.update(status='ok',code='')
             return {'models':ids,'message':f'已发现 {len(ids)} 个模型。','latency_ms':round((time.monotonic()-started)*1000)}
         choices=data.get('choices') if isinstance(data,dict) else None
         message=choices[0].get('message') if isinstance(choices,list) and choices and isinstance(choices[0],dict) else None
+        if ollama and isinstance(data,dict):
+            message=data.get('message')
         if not isinstance(message,dict) or not isinstance(message.get('content'),str) or not message['content'].strip():
             raise ValueError('渠道未返回有效文本，未将其判为模型测试成功。')
+        usage = data.get('usage')
+        event.update(status='ok',code='')
+        if ollama:
+            event.update(input_tokens=data.get('prompt_eval_count'),output_tokens=data.get('eval_count'))
+        elif isinstance(usage,dict):
+            event.update(input_tokens=usage.get('prompt_tokens'),output_tokens=usage.get('completion_tokens'))
         return {'message':'渠道与所选模型测试成功。','latency_ms':round((time.monotonic()-started)*1000)}
-    finally:PROBE_SLOTS.release()
+    except asyncio.CancelledError:
+        event.update(status='cancelled',code='cancelled')
+        raise
+    finally:
+        PROBE_SLOTS.release()
+        if record is not None:
+            event['duration']=round((time.monotonic()-started)*1000)
+            record(event)

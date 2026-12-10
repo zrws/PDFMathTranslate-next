@@ -2,6 +2,7 @@ import logging
 
 import ollama
 from babeldoc.utils.atomic_integer import AtomicInteger
+from pdf2zh_next.desktop.call_history import report_usage
 from pdf2zh_next.config.model import SettingsModel
 from pdf2zh_next.translator.base_rate_limiter import BaseRateLimiter
 from pdf2zh_next.translator.base_translator import BaseTranslator
@@ -54,6 +55,7 @@ class OllamaTranslator(BaseTranslator):
             options=self.options,
             messages=self.prompt(text),
         )
+        report_usage(response.prompt_eval_count, response.eval_count)
         self.token_count.inc(response.prompt_eval_count + response.eval_count)
         self.prompt_token_count.inc(response.prompt_eval_count)
         self.completion_token_count.inc(response.eval_count)
@@ -84,6 +86,7 @@ class OllamaTranslator(BaseTranslator):
                 },
             ],
         )
+        report_usage(response.prompt_eval_count, response.eval_count)
         self.token_count.inc(response.prompt_eval_count + response.eval_count)
         self.prompt_token_count.inc(response.prompt_eval_count)
         self.completion_token_count.inc(response.eval_count)

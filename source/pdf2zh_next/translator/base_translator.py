@@ -4,6 +4,7 @@ import re
 from abc import ABC
 from abc import abstractmethod
 
+from pdf2zh_next.desktop.call_history import translation_call
 from pdf2zh_next.config.model import SettingsModel
 from pdf2zh_next.translator.base_rate_limiter import BaseRateLimiter
 from pdf2zh_next.translator.cache import TranslationCache
@@ -90,7 +91,7 @@ class BaseTranslator(ABC):
                 logger.debug(f"try get cache failed, ignore it: {e}")
         self.rate_limiter.wait(rate_limit_params)
         from pdf2zh_next.desktop.policy import request_budget
-        with request_budget():
+        with request_budget(), translation_call(self, text):
             translation = self.do_translate(text, rate_limit_params)
         if not (self.ignore_cache or ignore_cache):
             self.cache.set(text, translation)
@@ -113,7 +114,7 @@ class BaseTranslator(ABC):
                 logger.debug(f"try get cache failed, ignore it: {e}")
         self.rate_limiter.wait(rate_limit_params)
         from pdf2zh_next.desktop.policy import request_budget
-        with request_budget():
+        with request_budget(), translation_call(self, text):
             translation = self.do_llm_translate(text, rate_limit_params)
         if not (self.ignore_cache or ignore_cache):
             self.cache.set(text, translation)

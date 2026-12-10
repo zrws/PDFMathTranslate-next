@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .storage import file_identity
+from .call_history import CallHistory
 
 
 def chinese_stage(stage):
@@ -24,6 +25,7 @@ class Engine:
     def __init__(self, home, store):
         self.home = Path(home)
         self.store = store
+        self.calls = CallHistory(self.home)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-document")
 
     def submit(self, ident, settings, policy):
@@ -100,7 +102,14 @@ class Engine:
                     close_input.set()
                     continue
                 kind = event.get("type")
-                if kind == "startup": self.store.update(ident, persist=True, stage=event["stage"], message=event["stage"])
+                if kind == "model_call":
+                    options = task["options"]
+                    separate_terms = event.get("kind") == "terminology"
+                    channel = options.get("term_credential_provider") if separate_terms else None
+                    self.calls.append("terminology" if separate_terms else "translation", channel or options.get("channel_name", ""),
+                                      event.get("model") or ("" if separate_terms else options.get("engine", {}).get("model", "")),
+                                      event, ident, task["filename"])
+                elif kind == "startup": self.store.update(ident, persist=True, stage=event["stage"], message=event["stage"])
                 elif kind == "finish": finished = event["outputs"]
                 elif kind == "error": failure = event.get("error", "翻译失败，请检查设置。")
                 elif kind in {"progress_start", "progress_update", "progress_end"}:
@@ -146,3 +155,4 @@ class Engine:
             try:self.store.cancel(ident)
             except OSError:self.store.fail(ident,"服务已退出，任务中断且状态尚未写入磁盘。")
         self.executor.shutdown(wait=True,cancel_futures=True)
+        self.calls.close()

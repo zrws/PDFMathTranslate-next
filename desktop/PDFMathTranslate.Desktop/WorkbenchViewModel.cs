@@ -59,7 +59,7 @@ public partial class WorkbenchViewModel : ObservableObject, IDisposable
     [ObservableProperty] private Choice? targetLanguage;
     [ObservableProperty] private Choice? tier;
     private string newApiKey="";
-    public string NewApiKey { private get=>newApiKey;set{if(newApiKey==value)return;newApiKey=value;AdvanceChannelDraft();} }
+    public string NewApiKey { private get=>newApiKey;set{if(newApiKey==value)return;newApiKey=value;ResetDiscovery();} }
     public string LanguageSummary => $"{SourceLanguage?.Label ?? "请选择源语言"} → {TargetLanguage?.Label ?? "请选择目标语言"}";
     public event Action? SelectionChanged;
     public event Action? SettingsSaved;
@@ -110,15 +110,20 @@ public partial class WorkbenchViewModel : ObservableObject, IDisposable
         var total=data.GetProperty("total_bytes").GetDouble(); var done=data.GetProperty("completed_bytes").GetDouble();
         AssetsProgress=total>0 ? Math.Clamp(done/total*100,0,100) : 0;
     }
-    private async Task ReadSettingsAsync()
+    public JsonElement ChannelGuides {get; private set;} = JsonSerializer.SerializeToElement(new { });
+    private async Task ReadSettingsAsync(bool loadChannel=true)
     {
         var settings=await client!.JsonAsync("api/settings");
-        Services.Clear(); foreach(var s in settings.GetProperty("services").EnumerateArray()) Services.Add(s.GetString()!);
+        if(settings.TryGetProperty("channel_guides",out var guides)) ChannelGuides=guides.Clone();
+        if(loadChannel)
+        {
+            Services.Clear(); foreach(var s in settings.GetProperty("services").EnumerateArray()) Services.Add(s.GetString()!);
         Service=settings.GetProperty("service").GetString() ?? ""; Model=settings.GetProperty("model").GetString() ?? ""; BaseUrl=settings.GetProperty("base_url").GetString() ?? "";
         ActiveChannelName=settings.TryGetProperty("active_channel_name",out var channel)?channel.GetString()??"":"原有配置";
         ActiveModel=Model;ActiveService=Service;
         ActiveChannelId=settings.GetProperty("active_channel_id").GetString()!;ActiveChannelRevision=settings.GetProperty("active_channel_revision").GetInt32();
         ApiKeyState=settings.GetProperty("api_key_set").GetBoolean() ? "已保存密钥（不回显）" : "尚未设置密钥";
+        }
         AutoCheckUpdates=!settings.TryGetProperty("auto_update",out var auto)||auto.GetBoolean();
         Qps=settings.GetProperty("requested_qps").GetInt32().ToString();
         Tier=Tiers.FirstOrDefault(x=>x.Code==settings.GetProperty("resource_tier").GetString()) ?? Tiers[1];
@@ -191,16 +196,22 @@ public partial class WorkbenchViewModel : ObservableObject, IDisposable
     }
     [RelayCommand] private async Task ClearHistoryAsync()
     { if(client==null) return; try { await client.JsonAsync("api/tasks",HttpMethod.Delete); Notice="已清除终态历史，进行中的任务继续保留。"; } catch(Exception ex) { Notice=Friendly(ex); } }
-    [RelayCommand] private async Task SaveSettingsAsync()
+    [RelayCommand] private Task SaveSettingsAsync()=>SavePreferencesAsync(true);
+    [RelayCommand] private Task SaveGeneralSettingsAsync()=>SavePreferencesAsync(false);
+    private async Task SavePreferencesAsync(bool includeChannel)
     {
         if(client==null) return;
         try
         {
             if(!int.TryParse(Qps,out var qps) || qps<1 || qps>1000) throw new InvalidOperationException("QPS 需为 1–1000 的整数。");
-            var fields=new Dictionary<string,object?> { ["channel"]=ChannelDraft(),["qps"]=qps,["resource_tier"]=Tier?.Code??"balanced",["lang_in"]=SourceLanguage?.Code,["lang_out"]=TargetLanguage?.Code,["download_dir"]=SaveDirectory,["save_mode"]=UseSourceDirectory?"source":"custom" };
+            var fields=new Dictionary<string,object?> { ["qps"]=qps,["resource_tier"]=Tier?.Code??"balanced",["lang_in"]=SourceLanguage?.Code,["lang_out"]=TargetLanguage?.Code,["download_dir"]=SaveDirectory,["save_mode"]=UseSourceDirectory?"source":"custom" };
+            if(includeChannel) fields["channel"]=ChannelDraft();
             fields["auto_update"]=AutoCheckUpdates;
-            await client.JsonAsync("api/settings",HttpMethod.Put,fields); NewApiKey=""; SettingsSaved?.Invoke();
-            await ReadSettingsAsync();await ReadChannelsAsync(); Notice="设置已保存，并已读回后端实际生效值。";
+            await client.JsonAsync("api/settings",HttpMethod.Put,fields);
+            if(includeChannel){NewApiKey="";SettingsSaved?.Invoke();}
+            await ReadSettingsAsync(loadChannel:includeChannel);
+            if(includeChannel) await ReadChannelsAsync();
+            Notice="设置已保存，并已读回后端实际生效值。";
         }
         catch(Exception ex) { Notice="设置未保存："+Friendly(ex); }
     }

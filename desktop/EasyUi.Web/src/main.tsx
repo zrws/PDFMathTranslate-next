@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'framer-motion';
-import { BookOpen, FileText, Files, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
+import { BookOpen, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
 import { Sidebar, SidebarTrigger, type SidebarSection } from './components/ui/sidebar';
 import { AnimatedFileUpload } from './components/ui/AnimatedFileUpload';
 import { AdvancedDataTable, type ColumnDef } from './components/ui/AdvancedDataTable';
@@ -16,6 +16,7 @@ import { Alert } from './components/ui/alert';
 import { Input, Select } from './components/ui/Form';
 import { StretchSwitch } from './components/ui/StretchSwitch';
 import { call, connect, upload, type State, type Task, type Choice } from './bridge';
+import {CallHistory} from './CallHistory';
 import './styles/entry.css';
 
 const navigation:SidebarSection[]=[{items:[
@@ -23,6 +24,8 @@ const navigation:SidebarSection[]=[{items:[
   {id:'results',label:'文档输出',icon:<Files size={17}/>},
   {id:'glossary',label:'术语表',icon:<BookOpen size={17}/>},
   {id:'tasks',label:'任务队列',icon:<ListChecks size={17}/>},
+  {id:'channels',label:'模型渠道',icon:<Network size={17}/>},
+  {id:'calls',label:'调用记录',icon:<History size={17}/>},
   {id:'settings',label:'设置',icon:<SettingsIcon size={17}/>},
 ]}];
 
@@ -174,7 +177,7 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
           <Pick name="source" label="源语言" value={state.source} options={state.languages}/><ArrowRight size={13} className="mb-3 text-text-muted"/><Pick name="target" label="目标语言" value={state.target} options={state.targets}/>
         </div>
         <SmoothAccordion items={options} allowMultiple className="divide-border rounded-none border-x-0 bg-transparent [&_button[aria-expanded]]:px-0 [&_button[aria-expanded]>div:first-child]:min-w-0 [&_button[aria-expanded]>div:first-child>div]:truncate"/>
-        <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-xs text-text-muted">翻译渠道</p><p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p></div><Button variant="ghost" size="sm" onClick={()=>go('settings')}>渠道管理</Button></div>
+        <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-xs text-text-muted">翻译渠道</p><p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p>{state.activeModel&&<p className="truncate text-xs text-text-secondary" title={state.activeModel}>{state.activeModel}</p>}</div><Button variant="ghost" size="sm" onClick={()=>go('channels')}>渠道管理</Button></div>
       </section>
     </aside>
   </div>;
@@ -187,13 +190,14 @@ const taskColumns:ColumnDef<Task>[]=[
   {id:'progress',header:'进度',accessorKey:'progress',sortable:true,cell:({row})=><span title={row.stage}>{Math.round(row.progress)}%</span>},
 ];
 
-function Tasks({state,go}:{state:State;go:(page:string)=>void}) {
+function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCalls:(task:Task)=>void}) {
   const showTask=(id:string,page:string)=>void call(page==='workbench'?'previewTask':'selectTask',{id}).then(()=>go(page)).catch(report);
   return <div className="grid gap-4">
     <div data-component="AdvancedDataTable"><AdvancedDataTable title="翻译任务" searchPlaceholder="搜索文档、语言或状态" data={state.tasks} columns={taskColumns} renderSubComponent={task=><div className="grid gap-4 p-2" data-task-id={task.id}>
       <TaskProgress task={task}/>
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" onClick={()=>showTask(task.id,'workbench')}>预览文档</Button>
+        <Button variant="secondary" onClick={()=>showCalls(task)}>查看调用记录</Button>
         {task.status==='done'&&<Button variant="secondary" onClick={()=>showTask(task.id,'results')}>保存结果</Button>}
         {!task.terminal&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'cancel'})}>取消任务</Button>}
         {['failed','cancelled'].includes(task.status)&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'retry'})}>按原配置重试</Button>}
@@ -223,29 +227,39 @@ function Results({state,task}:{state:State;task?:Task}) {
   </div>;
 }
 
-function Settings({state}:{state:State}) {
+function Channels({state,go}:{state:State;go:(page:string)=>void}) {
+  const guide=state.channelGuides[state.service];
+  const profile=state.channels.find(item=>item.id===state.selectedChannel);
+  const active=!!profile && profile.id===state.activeChannelId;
+  const labels:Record<string,string>={OpenAICompatible:'OpenAI 兼容服务 / 自定义网关',AliyunDashScope:'阿里云百炼',Ollama:'Ollama（本地服务）'};
+  const endpoint=guide?.defaultUrl || 'https://你的服务地址/v1';
   return <div className="grid gap-4"><section className={`${sectionClass} grid gap-5 lg:grid-cols-[12rem_minmax(0,1fr)]`}>
-    <aside className="grid content-start gap-2"><div className="flex justify-between gap-2"><h2 className="font-semibold">渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="justify-start" title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="truncate">{channel.name}</span></Button>)}<Action name="activateChannel" disabled={!state.selectedChannel}>使用所选渠道</Action><Button variant="ghost" disabled={!state.selectedChannel} onClick={()=>{if(window.confirm('删除所选渠道？'))void command('deleteChannel').catch(report);}}>删除所选渠道</Button></aside>
-    <div className="grid min-w-0 gap-3" key={state.selectedChannel??'draft'}><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">编辑渠道</h2><Badge>{state.activeChannelName}</Badge></div>
-      <div className="grid gap-3 sm:grid-cols-2"><TextField name="channelName" label="渠道名称" value={state.channelName}/><Pick name="service" label="翻译引擎" value={state.service} options={state.services.map(code=>({code,label:code}))}/></div>
-      <TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder="OpenAI 兼容地址"/>
-      <Password key={state.keyReset}/>
-      <p className={quiet}>{state.apiKeyState}</p><Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey}/>
-      <div data-component="ModelPicker"><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={state.detectedModels.map(id=>({id,name:id,provider:state.service}))} onChange={id=>void field('model',id).catch(report)}/></div>
-      <TextField name="model" label="手动输入模型 ID" value={state.model}/>
-      <div className="flex flex-wrap gap-2"><AsyncAction icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready}/><AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
-      <Alert>{state.channelState}</Alert>
+    <aside className="grid min-w-0 content-start gap-2"><div className="flex justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="min-w-0 justify-start [&>span]:truncate" aria-pressed={channel.id===state.selectedChannel} title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="block truncate">{channel.name}{channel.id===state.activeChannelId?' · 使用中':''}</span></Button>)}<Action name="activateChannel" disabled={!profile||active}>使用所选渠道</Action><Button variant="ghost" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} onClick={()=>{if(window.confirm('删除所选渠道？'))void command('deleteChannel').catch(report);}}>删除所选渠道</Button></aside>
+    <div className="grid min-w-0 gap-3" key={state.selectedChannel??'draft'}><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>{active&&<Badge tone="success">当前使用</Badge>}</div>
+      <div className="grid gap-3 sm:grid-cols-2"><TextField name="channelName" label="渠道名称" value={state.channelName}/><Pick name="service" label="翻译引擎" value={state.service} options={state.services.map(code=>({code,label:labels[code]||code}))}/></div>
+      <section className="grid gap-3" aria-label="服务连接">
+        {guide?.endpoint?<div className="grid gap-1.5"><TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder={endpoint}/><p className={quiet}>{guide.defaultUrl?'留空使用 '+guide.defaultUrl:'填写服务商提供的基础地址，可粘贴完整的模型列表或对话接口地址。'}</p></div>:guide?.defaultUrl&&<p className={quiet}>服务地址　{guide.defaultUrl}</p>}
+        {(guide?.key || profile?.apiKeySet) && <div className="grid gap-1.5"><Password key={state.keyReset} saved={!!profile?.apiKeySet}/><p className={quiet}>{state.apiKeyState}</p>{profile?.apiKeySet&&<Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey}/>}</div>}
+      </section>
+      {guide?.probe && state.detectedModels.length>0 && <div data-component="ModelPicker"><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={state.detectedModels.map(id=>({id,name:id,provider:state.service}))} onChange={id=>void field('model',id).catch(report)}/></div>}
+      {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID"/>}
+      <div className="flex flex-wrap gap-2">{guide?.probe&&<><AsyncAction icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||!state.model.trim()}/></>}<AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
+      {!guide?.probe&&<p className={quiet}>此引擎沿用自身的翻译接口，完成翻译后可查看调用记录。</p>}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><p role="status" className={quiet}>{state.channelState}</p><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
     </div>
-  </section>
-  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name="useSourceDirectory" label="默认保存到源 PDF 旁边" value={state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div><p className={`${quiet} break-all`}>{state.dataDirectory}</p></section>
+  </section></div>;
+}
+
+function Settings({state}:{state:State}) {
+  return <div className="grid gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name="useSourceDirectory" label="默认保存到源 PDF 旁边" value={state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div><p className={`${quiet} break-all`}>{state.dataDirectory}</p></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid gap-3 sm:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求数（QPS）" value={state.qps}/></div><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><progress className="h-1.5 w-full" value={state.assetsProgress} max={100} aria-label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action><Action name="downloadUpdate" disabled={!state.canDownloadUpdate}>下载更新</Action><Action name="installUpdate" disabled={!state.canInstallUpdate}>安装已校验的更新</Action></div></section>
   <div><AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
   </div>;
 }
 
-function Password() {
-  return <label className="grid gap-1.5 text-sm font-medium">API 密钥<Input type="password" aria-label="API 密钥" placeholder="留空保留已保存密钥" autoComplete="off" onChange={event=>invoke('field',{field:'apiKey',value:event.target.value})}/></label>;
+function Password({saved}:{saved:boolean}) {
+  return <label className="grid gap-1.5 text-sm font-medium">API 密钥<Input type="password" aria-label="API 密钥" placeholder={saved?"留空保留已保存密钥":"粘贴此服务商的 API 密钥"} autoComplete="off" onChange={event=>invoke('field',{field:'apiKey',value:event.target.value})}/></label>;
 }
 
 const glossaryColumns:ColumnDef<State['glossaryRows'][number]>[]=[{id:'source',header:'原文术语',accessorKey:'source',sortable:true},{id:'target',header:'译文术语',accessorKey:'target',sortable:true},{id:'file',header:'来源文件',accessorKey:'file',sortable:true}];
@@ -257,6 +271,9 @@ function App() {
   const [state,setState]=useState<State>();
   const [page,setPage]=useState('workbench');
   const [mobileNav,setMobileNav]=useState(false);
+  const [dismissedNotice,setDismissedNotice]=useState('');
+  useEffect(()=>setDismissedNotice(''),[state?.notice]);
+  const [callTask,setCallTask]=useState<Task>();
   const [error,setError]=useState('');
   useEffect(()=>{connect(setState);const listener=(event:Event)=>setError((event as CustomEvent<string>).detail);window.addEventListener('desktop-error',listener);return()=>window.removeEventListener('desktop-error',listener);},[]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',Boolean(state?.dark));},[state?.dark]);
@@ -265,7 +282,9 @@ function App() {
     window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
   },[page]);
   const go=(next:string)=>{
-    if(page==='settings'&&next!==page)invoke('discardCredential');
+    if(page==='channels'&&next!==page)invoke('discardCredential');
+    if(next!==page)setDismissedNotice(state?.notice??'');
+    setCallTask(undefined);
     setPage(next);setError('');
     if(next==='glossary')invoke('loadGlossary');
   };
@@ -276,7 +295,7 @@ function App() {
   },[page,task?.terminal,firstResult]);
   if(!state)return <main className="grid h-dvh place-items-center bg-background text-text-primary"><Alert>正在连接本机翻译工作区…</Alert></main>;
   const title=navigation[0].items.find(item=>item.id===page)?.label;
-  const showNotice=state.notice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
+  const showNotice=state.notice && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
   return <MotionConfig reducedMotion={state.reduceMotion?'always':'user'}><div className="flex h-dvh overflow-hidden bg-surface font-sans text-text-primary">
     <Sidebar sections={navigation} activeId={page} onActiveChange={go} defaultCollapsed mobileOpen={mobileNav} onMobileOpenChange={setMobileNav}
       header={<div className="flex items-center gap-2" title="PDFMathTranslate"><BookOpen size={20}/><span className="text-sm font-semibold">PDFMathTranslate</span></div>}/>
@@ -293,8 +312,8 @@ function App() {
       <div className="mx-auto grid max-w-screen-2xl gap-4 px-5 py-6 min-[900px]:px-8 lg:px-10 lg:py-8">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
-        {showNotice&&<Alert key={state.notice} dismissible>{state.notice}</Alert>}
-        {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
+        {showNotice&&<Alert key={state.notice} dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
+        {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='channels'&&<Channels state={state} go={go}/>} {page==='calls'&&<CallHistory key={callTask?.id??'all'} taskId={callTask?.id??''} filename={callTask?.filename??''} running={state.tasks.some(t=>t.status==='running'&&(!callTask||t.id===callTask.id))} onClear={()=>setCallTask(undefined)}/>} {page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
       </div>
     </main>
   </div></MotionConfig>;

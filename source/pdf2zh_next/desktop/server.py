@@ -29,7 +29,7 @@ from .runtime import DataOwner, migrate_config, migrate_history
 from .storage import Store, atomic_json, file_identity, fingerprint
 from .snapshots import freeze, restore
 from . import settings_transaction
-from .channels import Channels, without_secrets, probe as probe_channel
+from .channels import Channels, DEFAULT_URLS, OPENAI_SERVICES, channel_origin, without_secrets, probe as probe_channel
 from .preview_control import capture_process, while_connected, PreviewDisconnected
 
 
@@ -126,6 +126,19 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
         value['active_channel_id']=channel_data['active_id']
         value['active_channel_name']=next((p['name'] for p in channel_data['profiles'] if p['id']==channel_data['active_id']),'未选择渠道')
         value['active_channel_revision']=next((p['revision'] for p in channel_data['profiles'] if p['id']==channel_data['active_id']),1)
+        cli = legacy._cli_settings()
+        guides = {}
+        for meta in TRANSLATION_ENGINE_METADATA:
+            detail = getattr(cli, meta.cli_detail_field_name, None) if meta.cli_detail_field_name else None
+            endpoint = legacy._pick_field(detail, "base_url")
+            model = legacy._pick_field(detail, "model")
+            guides[meta.translate_engine_type] = {
+                "endpoint": bool(endpoint), "model": bool(model),
+                "key": bool(legacy._pick_field(detail, "api_key")),
+                "probe": meta.translate_engine_type in OPENAI_SERVICES,
+                "defaultUrl": DEFAULT_URLS.get(meta.translate_engine_type, ""),
+            }
+        value["channel_guides"] = guides
         return value
 
     def settings():
@@ -216,8 +229,18 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
             draft={**payload,'name':payload.get('name') or '临时测试'}
             _,row=channels.draft(draft,legacy.settings_payload()['services'])
             secret=channels.key(row)
-        try:return await while_connected(probe_channel(row,secret,payload.get('action')=='models'),request.is_disconnected)
+        models = payload.get('action') == 'models'
+        def record(event):
+            engine.calls.append("discovery" if models else "test", row["name"],
+                                "" if models else row["model"], event)
+        try:return await while_connected(probe_channel(row,secret,models,record=record),request.is_disconnected)
         except PreviewDisconnected:raise HTTPException(499,'渠道探测已取消。')
+
+    @app.get("/api/model-calls")
+    def model_calls(task_id: str = "", before: int = 0, limit: int = 100, failures: bool = False):
+        if not 1 <= limit <= 200 or not 0 <= before <= 2**63-1 or len(task_id) > 80:
+            raise HTTPException(400, "调用记录查询范围无效。")
+        return engine.calls.page(task_id, before, limit, failures)
 
     @app.get("/api/capabilities")
     def capabilities():
@@ -388,6 +411,8 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
             profile=channels.get(options['channel_id'])
             if profile['service']!=chosen['service']:raise ValueError('原渠道的引擎类型已改变，请重新导入或恢复该渠道后重试。')
             field=legacy._pick_field(detail,'api_key')
+            if field and profile.get('secret') and channel_origin(profile) != channel_origin(chosen):
+                raise ValueError('渠道地址已变更，无法用当前密钥重试旧地址。请重新导入文档，使用当前渠道创建任务。')
             if field:setattr(detail,field,channels.key(profile))
         cli.translation.lang_in = options["lang_in"]; cli.translation.lang_out = options["lang_out"]
         cli.pdf.pages = options["pages"] or None; cli.pdf.no_dual = options["no_dual"]; cli.pdf.no_mono = options["no_mono"]

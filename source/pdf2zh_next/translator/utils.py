@@ -70,6 +70,8 @@ def _create_translator_instance(
                 )
 
             # 健康检查应快速失败，避免服务异常时任务长时间停在 0%。
+            if not enforce_glossary_support:
+                translator.desktop_call_kind = "terminology"
             translator.health_check()
             return translator, recommended_qps, recommended_pool_max_workers
 

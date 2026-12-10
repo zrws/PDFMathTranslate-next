@@ -357,6 +357,8 @@ def _pick_field(detail: Any, *keywords: str) -> str | None:
     if detail is None:
         return None
     names = list(type(detail).model_fields.keys())
+    if keywords == ("base_url",) and "ollama_host" in names:
+        return "ollama_host"
     for keyword in keywords:
         for name in names:
             if name == keyword or name.endswith(f"_{keyword}"):

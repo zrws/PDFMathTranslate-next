@@ -1,5 +1,6 @@
 """Real WPF channels/batch workflow with owned PDFs and a loopback-only provider."""
-import argparse,hashlib,json,os,shutil,subprocess,threading,time,uuid
+import argparse,hashlib,json,os,shutil,sqlite3,subprocess,threading,time,uuid
+from contextlib import closing
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from owned_process import OwnedJob,identity,canonical,sample_owned
@@ -80,7 +81,7 @@ doc.save(sys.argv[1])
     (exe.parent/'development-run.json').write_text(json.dumps(profile,ensure_ascii=False),encoding='utf-8')
     scenario={'channels_batch':True,'easyui':args.easyui,'workflow_layout_only':args.layout_only,'output_root':str(evidence/'ui'),'mock_base_url':f'http://127.0.0.1:{provider.server_port}/','samples':list(map(str,samples))}
     scenario_path=evidence/'scenario.json';scenario_path.write_text(json.dumps(scenario,ensure_ascii=False),encoding='utf-8')
-    provenance_code="import hashlib,json,pathlib,pdf2zh_next;root=pathlib.Path(pdf2zh_next.__file__).parent;names=['desktop/server.py','desktop/channels.py','desktop/protected_config.py','desktop/runtime.py','desktop/settings_transaction.py','desktop/engine.py','desktop/exports.py','desktop/worker.py','desktop/snapshots.py','config/main.py','http_api.py'];print(json.dumps({'root':str(root),'files':[{'path':str(root/n),'sha256':hashlib.sha256((root/n).read_bytes()).hexdigest()} for n in names]},ensure_ascii=False))"
+    provenance_code="import hashlib,json,pathlib,pdf2zh_next;root=pathlib.Path(pdf2zh_next.__file__).parent;names=['desktop/server.py','desktop/channels.py','desktop/protected_config.py','desktop/runtime.py','desktop/settings_transaction.py','desktop/engine.py','desktop/exports.py','desktop/worker.py','desktop/call_history.py','translator/base_translator.py','translator/translator_impl/openai.py','desktop/snapshots.py','config/main.py','http_api.py'];print(json.dumps({'root':str(root),'files':[{'path':str(root/n),'sha256':hashlib.sha256((root/n).read_bytes()).hexdigest()} for n in names]},ensure_ascii=False))"
     probe=subprocess.run([str(python),'-c',provenance_code],env=env,cwd=sandbox,capture_output=True,check=True,text=True,encoding='utf-8')
     provenance=json.loads(probe.stdout)
     provenance.update(source_mode='packaged' if args.packaged else 'repository overlay',ui_exe_sha256=sha(exe),ui_dll_sha256=sha(exe.with_suffix('.dll')),driver_sha256=sha(__file__),ownership_helper_sha256=sha(Path(__file__).with_name('owned_process.py')),profile=profile,profile_sha256=sha(exe.parent/'development-run.json'),source_commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip(),samples=[{'path':str(p),'sha256':sha(p)} for p in samples])
@@ -122,7 +123,31 @@ doc.save(sys.argv[1])
                     if task['filename']==samples[0].name and (item['pages']<7 or not item['last_page_has_chinese']):raise AssertionError('Seven-page output does not contain actual translated final page')
                     audit.append(item)
             (evidence/'pdf-audit.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf-8')
-            if len(tasks)!=4 or not all(c['authorization_match'] for c in calls):raise AssertionError('Batch count or channel authentication mismatch')
+            if args.easyui:
+                with closing(sqlite3.connect((home/'config/model-calls.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                    db.row_factory=sqlite3.Row
+                    rows=[dict(row) for row in db.execute('SELECT * FROM calls')]
+                translated=[row for row in rows if row['kind'] in ('translation','terminology')]
+                probes=[row for row in rows if row['kind']=='test']
+                rejected=[c for c in calls if not c['authorization_match']]
+                if len(rejected)!=1 or not rejected[0]['probe']:
+                    raise AssertionError('Expected exactly one deliberately rejected probe')
+                if len(translated)!=sum(not c['probe'] for c in calls) or len(probes)!=sum(c['probe'] for c in calls):
+                    raise AssertionError('Persisted model call count differs from the provider')
+                by_id={task['id']:task['filename'] for task in tasks}
+                if not all(row['filename']==by_id[row['task_id']] and row['status']=='ok' and
+                           (row['input_tokens'],row['output_tokens'])==(12,16) for row in translated):
+                    raise AssertionError('Persisted document or usage differs from the provider')
+                if sum(row['code']=='http_401' and row['status']=='error' for row in probes)!=1:
+                    raise AssertionError('Wrong credentials must produce one HTTP 401 record')
+                serialized=json.dumps(rows,ensure_ascii=False)
+                if any(value in serialized for value in ('owned-ui-channel-secret','owned-rejected-fixture','127.0.0.1','科学论文译文保留','Scientific evidence','Please reply only OK.')):
+                    raise AssertionError('Call history included sensitive request or response material')
+                summary={'provider_translation_calls':len(translated),'provider_test_calls':len(probes),
+                         'rejected_test_calls':len(rejected),'post_exit_database_rows':len(rows),
+                         'usage_verified':True,'document_identity_verified':True,'sensitive_markers_absent':True}
+                (evidence/'model-call-audit.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
+            if len(tasks)!=4 or any(not c['authorization_match'] for c in calls if not c['probe']):raise AssertionError('Batch count or channel authentication mismatch')
     except Exception as exc:error=type(exc).__name__+': '+str(exc);passed=False
     finally:
         stop.set()

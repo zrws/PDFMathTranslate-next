@@ -252,3 +252,20 @@ def test_probe_cancel_closes_stream_and_releases_both_slots(monkeypatch):
     asyncio.run(scenario())
     assert closed and channels.PROBE_SLOTS.acquire(blocking=False) and channels.PROBE_SLOTS.acquire(blocking=False)
     channels.PROBE_SLOTS.release();channels.PROBE_SLOTS.release()
+
+def test_retry_after_channel_host_change_keeps_credentials_with_their_host(api):
+    client, app, root, captured = api
+    current = profile(client)
+    _, file = upload(client, root)
+    response = client.post('/api/tasks', json={'file_id': file['file_id'], 'channel_id': current['id']},
+                           headers={'Idempotency-Key':'document-original'})
+    assert response.status_code == 200
+    task_id = response.json()['id']
+    app.state.store.fail(task_id, 'fixture')
+    edited = {**current, 'base_url':'http://127.0.0.1:9888/v1'}
+    changed = client.post('/api/channels', json=edited)
+    assert changed.status_code == 409 and '密钥' in changed.text
+    assert client.post('/api/channels', json={**edited, 'api_key':'new-fixture-key'}).status_code == 200
+    retry = client.post(f'/api/tasks/{task_id}/retry',headers={'Idempotency-Key':'document-retry'})
+    assert retry.status_code == 409 and '渠道地址已变更' in retry.text
+    assert len(captured) == 1

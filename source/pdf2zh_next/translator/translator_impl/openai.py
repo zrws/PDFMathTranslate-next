@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 import httpx
 import openai
 from babeldoc.utils.atomic_integer import AtomicInteger
+from pdf2zh_next.desktop.call_history import record_completion_usage
 from pdf2zh_next.config.model import SettingsModel
 from pdf2zh_next.translator.base_rate_limiter import BaseRateLimiter
 from pdf2zh_next.translator.base_translator import BaseTranslator
@@ -103,6 +104,7 @@ class OpenAITranslator(BaseTranslator):
             **options,
             messages=self.prompt(text),
         )
+        record_completion_usage(response)
         try:
             if hasattr(response, "usage") and response.usage:
                 if hasattr(response.usage, "total_tokens"):
@@ -155,6 +157,7 @@ class OpenAITranslator(BaseTranslator):
                 },
             ],
         )
+        record_completion_usage(response)
         try:
             if hasattr(response, "usage") and response.usage:
                 if hasattr(response.usage, "total_tokens"):

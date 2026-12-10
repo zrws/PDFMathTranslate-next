@@ -2,6 +2,7 @@ import logging
 
 import openai
 from babeldoc.utils.atomic_integer import AtomicInteger
+from pdf2zh_next.desktop.call_history import record_completion_usage
 from pdf2zh_next.config.model import SettingsModel
 from pdf2zh_next.translator.base_rate_limiter import BaseRateLimiter
 from pdf2zh_next.translator.base_translator import BaseTranslator
@@ -81,6 +82,7 @@ class QwenMtTranslator(BaseTranslator):
             messages=[{"role": "user", "content": text}],
             extra_body={"translation_options": translation_options},
         )
+        record_completion_usage(response)
         message = response.choices[0].message.content.strip()
         message = self._remove_cot_content(message)
         return message

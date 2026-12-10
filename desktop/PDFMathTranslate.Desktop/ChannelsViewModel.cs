@@ -20,11 +20,30 @@ public partial class WorkbenchViewModel
     private long channelDraftGeneration;
     private CancellationTokenSource? channelProbe;
     private void AdvanceChannelDraft(){channelDraftGeneration++;if(channelProbe!=null){channelProbe.Cancel();ChannelState="配置已改变，已取消旧探测；可按当前配置重新测试。";}}
-    partial void OnServiceChanged(string value)=>AdvanceChannelDraft();
-    partial void OnBaseUrlChanged(string value)=>AdvanceChannelDraft();
+    private void ResetDiscovery()
+    {
+        DetectedModels.Clear();
+        AdvanceChannelDraft();
+    }
+    partial void OnServiceChanged(string value)
+    {
+        ResetDiscovery();
+        Model="";
+        BaseUrl="";
+        DiscardChannelCredentialDraft();
+    }
+
+    partial void OnBaseUrlChanged(string? oldValue,string newValue)
+    {
+        ResetDiscovery();
+        static string Origin(string? address)=>Uri.TryCreate(address,UriKind.Absolute,out var uri)
+            ? uri.GetLeftPart(UriPartial.Authority) : "";
+        if(NewApiKey.Length>0 && !string.Equals(Origin(oldValue),Origin(newValue),StringComparison.OrdinalIgnoreCase))
+            DiscardChannelCredentialDraft();
+    }
     partial void OnModelChanged(string value)=>AdvanceChannelDraft();
     partial void OnChannelNameChanged(string value)=>AdvanceChannelDraft();
-    partial void OnClearChannelKeyChanged(bool value)=>AdvanceChannelDraft();
+    partial void OnClearChannelKeyChanged(bool value)=>ResetDiscovery();
     [ObservableProperty] private string channelState="保存多个渠道，随时切换；密钥不会回显。";
     [ObservableProperty] private bool clearChannelKey;
     [ObservableProperty] private bool allPages=true;
@@ -125,11 +144,17 @@ public partial class WorkbenchViewModel
         if(client==null)return;
         channelProbe?.Cancel();using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(life.Token);channelProbe=cancellation;
         var generation=channelDraftGeneration;var request=ChannelDraft(models?"models":"test");
-        try{ChannelState=models?"正在获取模型列表…":"正在发送简短渠道测试请求…";var data=await client.JsonAsync("api/channels/probe",HttpMethod.Post,request,ct:cancellation.Token);if(generation!=channelDraftGeneration||cancellation.IsCancellationRequested)return;if(models){DetectedModels.Clear();foreach(var m in data.GetProperty("models").EnumerateArray())DetectedModels.Add(m.GetString()!);if(!DetectedModels.Contains(Model))Model=DetectedModels.FirstOrDefault()??Model;}ChannelState=data.GetProperty("message").GetString()+$" {data.GetProperty("latency_ms").GetInt32()} ms";}
+        try{ChannelState=models?"正在获取模型列表…":"正在发送简短渠道测试请求…";var data=await client.JsonAsync("api/channels/probe",HttpMethod.Post,request,ct:cancellation.Token);if(generation!=channelDraftGeneration||cancellation.IsCancellationRequested)return;if(models){DetectedModels.Clear();foreach(var m in data.GetProperty("models").EnumerateArray())DetectedModels.Add(m.GetString()!);if(string.IsNullOrWhiteSpace(Model) && DetectedModels.Count==1)Model=DetectedModels[0];}ChannelState=data.GetProperty("message").GetString()+$" {data.GetProperty("latency_ms").GetInt32()} ms";}
         catch(OperationCanceledException){}
         catch(Exception ex){if(generation==channelDraftGeneration&&!cancellation.IsCancellationRequested)ChannelState=Notice=Friendly(ex);}
         finally{if(ReferenceEquals(channelProbe,cancellation))channelProbe=null;}
     }
+    internal Task<JsonElement> ReadCallsAsync(string taskId,long before,bool failures)
+    {
+        if(client==null) throw new InvalidOperationException("本地翻译服务尚未就绪。");
+        return client.JsonAsync($"api/model-calls?task_id={Uri.EscapeDataString(taskId)}&before={before}&failures={(failures?"true":"false")}",ct:life.Token);
+    }
+
     [RelayCommand] private async Task SaveDirectoryAsync()
     {
         if(client==null)return;

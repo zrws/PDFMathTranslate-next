@@ -122,7 +122,7 @@ internal sealed class EasyUiSurface : IDisposable
             vm.CanSubmit,vm.ImportBusy,vm.SubmitLabel,vm.BatchSummary,vm.LanguageSummary,vm.WorkSaveDestination,
             vm.Pages,vm.AllPages,vm.Dual,vm.Mono,vm.AutoTerms,vm.SaveDirectory,vm.TaskDirectory,vm.UseSourceDirectory,
             source=vm.SourceLanguage?.Code,target=vm.TargetLanguage?.Code,vm.Languages,targets=vm.TargetLanguages,
-            vm.Channels,selectedChannel=vm.SelectedChannel?.Id,vm.ActiveChannelName,vm.ActiveModel,vm.ChannelName,vm.ChannelState,
+            vm.ChannelGuides,vm.ActiveChannelId,vm.Channels,selectedChannel=vm.SelectedChannel?.Id,vm.ActiveChannelName,vm.ActiveModel,vm.ChannelName,vm.ChannelState,
             vm.Service,vm.Services,vm.BaseUrl,vm.Model,vm.DetectedModels,vm.ApiKeyState,vm.ClearChannelKey,keyReset,
             vm.Qps,vm.Tiers,tier=vm.Tier?.Code,vm.AutoCheckUpdates,vm.UpdateState,vm.CanDownloadUpdate,vm.CanInstallUpdate,
             dark=ApplicationThemeManager.GetAppTheme()==ApplicationTheme.Dark,
@@ -183,6 +183,8 @@ internal sealed class EasyUiSurface : IDisposable
     {
         switch(action)
         {
+            case "modelCalls":
+                return await vm.ReadCallsAsync(Text(data,"taskId",80),data.GetProperty("before").GetInt64(),data.GetProperty("failures").GetBoolean());
             case "field": SetField(Text(data,"field",40),data.GetProperty("value"));break;
             case "selectFile": vm.SelectedFile=vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80));break;
             case "removeFile": vm.RemoveFileCommand.Execute(vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80)));break;
@@ -279,7 +281,7 @@ internal sealed class EasyUiSurface : IDisposable
         IAsyncRelayCommand? command=name switch
         {
             "submit"=>vm.SubmitCommand,"export"=>vm.ExportCommand,
-            "saveSettings"=>vm.SaveSettingsCommand,"saveDirectory"=>vm.SaveDirectoryCommand,"saveChannel"=>vm.SaveChannelCommand,
+            "saveSettings"=>vm.SaveGeneralSettingsCommand,"saveDirectory"=>vm.SaveDirectoryCommand,"saveChannel"=>vm.SaveChannelCommand,
             "activateChannel"=>vm.ActivateChannelCommand,"deleteChannel"=>vm.DeleteChannelCommand,"testChannel"=>vm.TestChannelCommand,
             "discoverModels"=>vm.DiscoverModelsCommand,"moreHistory"=>vm.MoreHistoryCommand,"clearHistory"=>vm.ClearHistoryCommand,
             "prepareAssets"=>vm.PrepareAssetsCommand,"cancelAssets"=>vm.CancelAssetsCommand,"restart"=>vm.RestartServiceCommand,
