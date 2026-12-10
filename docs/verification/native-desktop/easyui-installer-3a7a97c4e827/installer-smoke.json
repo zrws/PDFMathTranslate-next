@@ -1,0 +1,14 @@
+{
+  "install_exit": 0,
+  "requested_setup_language": "chinesesimplified",
+  "owned_application_removed": true,
+  "installed_dll_sha256": "0812DF0E78DDF39F4B740CCE293B17A110A74A43DA80B2F6AE48275F8E326A77",
+  "uninstall_exit": 0,
+  "elapsed_seconds": 218.6825223,
+  "passed": true,
+  "installer_bytes": 225915240,
+  "unknown_user_file_preserved": true,
+  "standard_registration_removed": true,
+  "installer_sha256": "63A9A348091E998215AED59CF6CFF749184573D949EFE2625D34F17FC3A70C69",
+  "install_directory": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\安装验收-8aadf2432f"
+}
