@@ -32,3 +32,16 @@ public sealed class FalseVisibilityConverter : IValueConverter
     public object Convert(object value,Type targetType,object parameter,CultureInfo culture)=>value is true?Visibility.Collapsed:Visibility.Visible;
     public object ConvertBack(object value,Type targetType,object parameter,CultureInfo culture)=>Binding.DoNothing;
 }
+
+public sealed class BusyLabelConverter : IValueConverter
+{
+    public object Convert(object value,Type targetType,object parameter,CultureInfo culture)
+    {var labels=(parameter?.ToString()??"操作|处理中…").Split('|');return value is true?labels[^1]:labels[0];}
+    public object ConvertBack(object value,Type targetType,object parameter,CultureInfo culture)=>Binding.DoNothing;
+}
+
+public sealed class NonzeroCountConverter : IValueConverter
+{
+    public object Convert(object value,Type targetType,object parameter,CultureInfo culture) => value is int count && count > 0;
+    public object ConvertBack(object value,Type targetType,object parameter,CultureInfo culture) => Binding.DoNothing;
+}

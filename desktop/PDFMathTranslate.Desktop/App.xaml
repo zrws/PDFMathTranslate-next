@@ -6,6 +6,8 @@
       <BooleanToVisibilityConverter x:Key="VisibleWhenTrue" />
       <local:FalseVisibilityConverter x:Key="VisibleWhenFalse" />
       <local:TaskAppearanceConverter x:Key="TaskAppearance" />
+      <local:BusyLabelConverter x:Key="BusyLabel" />
+      <local:NonzeroCountConverter x:Key="HasItems" />
       <local:EmptyCollectionVisibilityConverter x:Key="VisibleWhenEmpty" />
     </ResourceDictionary>
   </Application.Resources>

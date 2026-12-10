@@ -1,0 +1,32 @@
+{
+  "passed": true,
+  "actual_exit": 0,
+  "timeout": false,
+  "error": null,
+  "observer_errors": [],
+  "surviving_identities": [],
+  "provider_calls": [
+    {
+      "prefix": "b",
+      "model": "owned-model-b",
+      "probe": true,
+      "authorization_match": true,
+      "text_length": 21,
+      "mentions_page_seven": false
+    },
+    {
+      "prefix": "b",
+      "model": "owned-model-b",
+      "probe": true,
+      "authorization_match": true,
+      "text_length": 21,
+      "mentions_page_seven": false
+    }
+  ],
+  "source_mode": "packaged",
+  "provenance_sha256": "329078650b8346c8fa5548db1bff16fbda12ae62932181c6c85780c9120f2919",
+  "layout_only": true,
+  "home": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\channels-workflow-2ba9641792\\home",
+  "started": 1796908258.0974894,
+  "finished": 1796908313.239537
+}

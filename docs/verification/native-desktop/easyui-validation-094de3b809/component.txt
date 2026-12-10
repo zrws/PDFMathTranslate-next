@@ -1,0 +1,1 @@
+{"passed": true, "violations": [], "report": "D:\\student\\����\\PDFMathTranslate-next\\docs\\verification\\native-desktop\\easyui-validation-094de3b809\\component-contract.json"}

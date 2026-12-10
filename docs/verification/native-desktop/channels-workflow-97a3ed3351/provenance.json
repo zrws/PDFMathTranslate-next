@@ -1,0 +1,203 @@
+{
+  "root": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next",
+  "files": [
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\server.py",
+      "sha256": "b19e494ef535ea3fed057237933f83dd5d1cc4c442fe3ec1bd23839fa184cd41"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\channels.py",
+      "sha256": "f95fd8d36ce801ab4fdcf5d1d40981a05ee91ca781f6d4857df1a32b675f2fe4"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\protected_config.py",
+      "sha256": "ce63db5add2d2a4ab603e816d686047984ab7b3e4f0a3ed717fe7482646f8b0f"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\runtime.py",
+      "sha256": "fc7f36cb32dcb884b29ac396055e53f2cfd567f53448aaf7dc063c13450452b2"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\settings_transaction.py",
+      "sha256": "a98d066287d1ca5ca752ed431161deb72622edfb29149732180423d9c4b9f6dd"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\engine.py",
+      "sha256": "84d8865524cc01a2c69a0dad06f5c4e79de5a6ff6c8734efe4254e09a8162d03"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\exports.py",
+      "sha256": "1c26b7903f2690e7b00a7f3005ab0d70ac9fdf9d6412a567a4a958a67dfe2449"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\worker.py",
+      "sha256": "6105d82a5f87df356214df43a44237e0bcd25e2e3436fd539bac2ac35b5012ea"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\desktop\\snapshots.py",
+      "sha256": "a6896e5e1e6fabffcfa17174d691f9ba737d031a523d4898894b10dd09ab7d3c"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\config\\main.py",
+      "sha256": "7f2b13da73100e04a8120c1bb13a476010039183fa08478d81d6d2beffde68b8"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages\\pdf2zh_next\\http_api.py",
+      "sha256": "d8b06edd14bd6e641b2d75aa7ecbbc40c05d9065c97d67a56b71a362b4ad3c34"
+    }
+  ],
+  "source_mode": "packaged",
+  "ui_exe_sha256": "5fee6f029afe2b1c453aceb8f0743ffdfc48dbd437564142588001d72d5188e2",
+  "ui_dll_sha256": "101be23c952bdaaed85c9da43b0d02e059b20d582efb853f716e2d00d64119a5",
+  "driver_sha256": "28983771cd6ffb107602dd957323287620a2264130503116e81bb9a801ac9e8f",
+  "ownership_helper_sha256": "89d26c6612185b0421e49734896def89cc47be39c9c600522b18c497602e3c39",
+  "profile": {
+    "PDF2ZH_APP_ROOT": "D:\\student\\翻译\\PDFMathTranslate-next",
+    "PDF2ZH_RUNTIME_ROOT": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload",
+    "PDF2ZH_SOURCE_ROOT": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-0814d6ecd733\\payload\\uv-tools\\pdf2zh-next\\Lib\\site-packages",
+    "PDF2ZH_HOME": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\channels-workflow-97a3ed3351\\home"
+  },
+  "profile_sha256": "ba3005aea6709e12588345421e4089ae7fa96e75f1a36a27df841997580f45e6",
+  "source_commit": "b76c50de63a03f9d8c085adc674bc9ac33a2d8a8",
+  "samples": [
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\channels-workflow-97a3ed3351\\source-1\\论文1.pdf",
+      "sha256": "9afff0ff6177f0839e8b402a6275844e02fa9ace874214cb66eab967a9eb26a6"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\channels-workflow-97a3ed3351\\source-2\\论文2.pdf",
+      "sha256": "7320cb0ffa3562b8257b826dd53f5ad074ab5d23898b6c4f75f6201a553f69ec"
+    },
+    {
+      "path": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\channels-workflow-97a3ed3351\\source-3\\论文3-跨区域长期观测数据的分组验证与复现记录.pdf",
+      "sha256": "6d11f547b80cee3be06a7ab6be76d3a459408c7fa595f8d4414236d916f1116c"
+    }
+  ],
+  "source_dirty": true,
+  "native_source_files": [
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/App.xaml",
+      "sha256": "7e946fb1a23625c5d009033379ffb99059c16eebb5676f0f4c4de1630eda38c2"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/App.xaml.cs",
+      "sha256": "e5ceae56fef2b1c89fe362a9d1aab6de43bc006947203f32ac9db34230a47324"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/BackendClient.cs",
+      "sha256": "c99eaea62a8a369d56d592f8c6360d5ed515e69cb60775eafa14a2e29e3ff24c"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/BackendSupervisor.cs",
+      "sha256": "89f0e40e0da37ca953e4b8618334d770cbf1ef7394a6bd8a0f9f54649e6ce053"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/ChannelsViewModel.cs",
+      "sha256": "6fd575c9170591f1cd9e5ff5cd3e7ed11d77cb70e402985c2bd09d89d78620e1"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/DesktopAppearance.cs",
+      "sha256": "4b5cbc10bb5243b2c4b380b8213d811d15059ead19fc919f1fef49d23593d3e8"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/GlobalUsings.cs",
+      "sha256": "9eb56b713f4bd450c169f140e74ff7b6d5e456f3742a30188b947223d01628e4"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/GlossaryPage.xaml",
+      "sha256": "c697b42f9b47f35cf79de77a538ed2489d719148f519bd51756ea1bed56eddeb"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/GlossaryPage.xaml.cs",
+      "sha256": "08911b4b206d0d73437693a8da69d9dad013653b6cab3271784bcee9b06b2f07"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/LibraryMotion.cs",
+      "sha256": "e03507cc24ba80d8504e52654b29af171bf03ee27bd2cc5736ba6ce880b7d259"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/MainWindow.xaml",
+      "sha256": "cb3bbc9956f4fb1bb9ee51fcdaa906f30d0cb740fcd2aa6685e5ce03bd5844f4"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/MainWindow.xaml.cs",
+      "sha256": "9b7a1991f83949768a5b386374c0df860d13075c08a90ca93dfa973f4feda597"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/Models.cs",
+      "sha256": "baa76af3a20582ad8c39abd94d74a9df745afa3d29107d74ab6b40eacf9f0614"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/NativeJob.cs",
+      "sha256": "def90d5c9f5fd9a2756843874e2026e5078d76beceba03c3fb19e2f546e5ed9a"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/NativeUiVerification.cs",
+      "sha256": "d11c8563a38ce62bccefba793eb82007533d180c2ac9a9d6aad0b2d13bf07158"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/NativeWorkflowVerification.cs",
+      "sha256": "83cf20629f36a00f7a064d910810abb6f6dc2f5c638f5f93c6a694c2ef78ddac"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/OperationOutbox.cs",
+      "sha256": "ac242b932b267b8d321aee7feaf106df8406448ce59826be22645b6b310c79a9"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/packages.lock.json",
+      "sha256": "70432c585cb472fe9bdb93019a96bf8abe309650ebaefd6cd231304f39f02820"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/PDFMathTranslate.Desktop.csproj",
+      "sha256": "9562c6326e4d0c3f71ce185c2f7d61a821432a695d95e3cf8824ab2c8a651bc1"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/PresentationConverters.cs",
+      "sha256": "a37f0df8871a0d664ca30fa1f2d9641ad45d4fdaa71faf14c8255487fc58970a"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/ResultsPage.xaml",
+      "sha256": "baf773cab780a1fdd5c35e6a939c5ab3c9da06fc72e1a99cd947c55fbe31a4e2"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/ResultsPage.xaml.cs",
+      "sha256": "7a70ba9cda10297b97c9773e074b850e276c542522cc816732625308a260c8bb"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/SettingsPage.xaml",
+      "sha256": "54cfe74f442619c0ebcc84bb76129003642f0187795ef4ff238138905f5cda51"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/SettingsPage.xaml.cs",
+      "sha256": "13285c6f522a127729dda69021e76a13972b89a3e0592444ebd8246568ef29a6"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/TasksPage.xaml",
+      "sha256": "2fd3a3bb624d2e02123007c7052af1949150e895a11b7da1ec121b85dcb7cb3d"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/TasksPage.xaml.cs",
+      "sha256": "f6b3e35736cac201f51e045cca287986d9f8a52abbcb5b0bc2f400e908fbf3f5"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/TaskStep.cs",
+      "sha256": "4d34445240fa81a7bb5ddd399858d3bda738a2e1a2ae45e8d1ab94124e393816"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/UpdateService.cs",
+      "sha256": "33e64673d975390d93e02d23cd25ecd3704fc5ae60c8e14eca76ea6051e86219"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/WorkbenchPage.xaml",
+      "sha256": "e908a01b7b7232ab3f984e976c26cb94f2fd931635baf657bff991ef14b62159"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/WorkbenchPage.xaml.cs",
+      "sha256": "7d644019998b016ecbd0fbb7602607dc0c0b81a42646ab1001adadb8b2949eb1"
+    },
+    {
+      "path": "desktop/PDFMathTranslate.Desktop/WorkbenchViewModel.cs",
+      "sha256": "67c775280851c4cbab37ba2fe8cd1cae088d59f5d3d8e1c0a0e3918976fed49a"
+    }
+  ]
+}

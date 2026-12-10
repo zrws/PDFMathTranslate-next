@@ -4,13 +4,13 @@
  Title="设置" Background="Transparent">
  <Grid Margin="24,16,24,12" xf:Animations.Primary="{Binding Appearance.EntranceAnimation}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Margin="0,0,0,20"><ui:TextBlock Text="设置" FontTypography="Title"/><ui:TextBlock Text="配置翻译引擎、保存位置和应用偏好。" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0"/></StackPanel>
+  <StackPanel Margin="0,0,0,16"><ui:TextBlock Text="设置" FontTypography="Subtitle"/><ui:TextBlock Text="管理渠道、保存位置与本机运行偏好。" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0"/></StackPanel>
   <ScrollViewer Grid.Row="1" x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel MaxWidth="1000" Margin="0,0,4,0" HorizontalAlignment="Stretch">
     <ui:CardExpander Icon="{ui:SymbolIcon Translate24}" IsExpanded="True" Margin="0,0,0,16">
      <ui:CardExpander.Header><StackPanel><ui:TextBlock Text="渠道管理" FontTypography="BodyStrong"/><ui:TextBlock Text="{Binding ActiveChannelName,StringFormat=当前使用：{0}}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontTypography="Caption"/></StackPanel></ui:CardExpander.Header>
      <Grid>
-      <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel>
        <DockPanel Margin="0,0,0,12"><ui:Button DockPanel.Dock="Right" Content="新建" Command="{Binding NewChannelCommand}"/><ui:TextBlock Text="已保存渠道" FontTypography="BodyStrong" VerticalAlignment="Center"/></DockPanel>
        <ListBox ItemsSource="{Binding Channels}" SelectedItem="{Binding SelectedChannel,Mode=TwoWay}" MinHeight="160" MaxHeight="280" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已保存渠道">
@@ -20,19 +20,27 @@
        <ui:Button Content="删除所选渠道" Command="{Binding DeleteChannelCommand}" Appearance="Transparent" HorizontalAlignment="Stretch"/>
       </StackPanel>
       <StackPanel Grid.Column="2">
-       <ui:TextBlock Text="渠道名称" Margin="0,0,0,6"/>
-       <ui:TextBox Text="{Binding ChannelName,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" PlaceholderText="例如：主用中转、本地模型、备用渠道" AutomationProperties.Name="渠道名称"/>
-       <ui:TextBlock Text="翻译引擎" Margin="0,12,0,6"/>
-       <ComboBox ItemsSource="{Binding Services}" SelectedItem="{Binding Service,Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="翻译服务"/>
+       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <StackPanel><ui:TextBlock Text="渠道名称" FontTypography="Caption" Margin="0,0,0,6"/><ui:TextBox Text="{Binding ChannelName,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" PlaceholderText="例如：主用渠道" AutomationProperties.Name="渠道名称"/></StackPanel>
+        <StackPanel Grid.Column="2"><ui:TextBlock Text="翻译引擎" FontTypography="Caption" Margin="0,0,0,6"/><ComboBox ItemsSource="{Binding Services}" SelectedItem="{Binding Service,Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="翻译服务"/></StackPanel>
+       </Grid>
        <ui:TextBlock Text="API 地址" Margin="0,12,0,6"/>
        <ui:TextBox Text="{Binding BaseUrl,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" PlaceholderText="兼容地址一般以 /v1 结尾" AutomationProperties.Name="API 地址"/>
        <ui:TextBlock Text="API 密钥" Margin="0,12,0,6"/>
        <ui:PasswordBox x:Name="ApiKey" PasswordChanged="KeyChanged" RevealButtonEnabled="False" PlaceholderText="留空保留本渠道密钥" AutomationProperties.Name="新的 API 密钥"/>
        <ui:TextBlock Text="{Binding ApiKeyState}" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,8"/>
        <ui:ToggleSwitch Content="清除此渠道已存密钥" IsChecked="{Binding ClearChannelKey,Mode=TwoWay}" Margin="0,0,0,12"/>
-       <ui:TextBlock Text="模型（可探测，也可手动输入）" Margin="0,0,0,6"/>
-       <ComboBox x:Name="ModelInput" ItemsSource="{Binding DetectedModels}" Text="{Binding Model,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="模型名称"/>
-       <WrapPanel Margin="0,12,0,4"><ui:Button Content="探测模型" Command="{Binding DiscoverModelsCommand}" Margin="0,0,8,8"/><ui:Button Content="测试渠道" Command="{Binding TestChannelCommand}" Margin="0,0,8,8"/><ui:Button Content="保存并使用" Appearance="Primary" Command="{Binding SaveChannelCommand}" Margin="0,0,0,8"/></WrapPanel>
+       <ui:TextBlock Text="模型" Margin="0,0,0,6"/>
+       <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <ui:AutoSuggestBox x:Name="ModelInput" OriginalItemsSource="{Binding DetectedModels}" Text="{Binding Model,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索已探测模型或输入 ID" SuggestionChosen="ModelSuggestionChosen" UpdateTextOnSelect="True" ClearButtonEnabled="True" MaxSuggestionListHeight="240" AutomationProperties.Name="模型名称"/>
+        <ui:Button Grid.Column="1" x:Name="ShowModelsButton" Content="模型列表" Click="ShowModels" IsEnabled="{Binding DetectedModels.Count,Converter={StaticResource HasItems}}" Margin="8,0,0,0"/>
+       </Grid>
+       <WrapPanel Margin="0,12,0,4">
+        <ui:Button x:Name="DiscoverModelsButton" Content="{Binding DiscoverModelsCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=探测模型|探测中…}" Command="{Binding DiscoverModelsCommand}" MinWidth="94" Margin="0,0,8,8"/>
+        <ui:Button x:Name="TestChannelButton" Content="{Binding TestChannelCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=测试渠道|测试中…}" Command="{Binding TestChannelCommand}" MinWidth="94" Margin="0,0,8,8"/>
+        <ui:Button Content="{Binding SaveChannelCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=保存并使用|保存中…}" Appearance="Primary" Command="{Binding SaveChannelCommand}" MinWidth="108" Margin="0,0,0,8"/>
+       </WrapPanel>
        <ui:TextBlock Text="测试发送一条简短请求；探测草稿不会切换当前渠道。" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
        <ui:InfoBar IsOpen="True" IsClosable="False" Severity="Informational" Message="{Binding ChannelState}" Margin="0,12,0,0"/>
       </StackPanel>
@@ -97,7 +105,7 @@
    </StackPanel>
   </ScrollViewer>
   <DockPanel Grid.Row="2" Margin="0,12,0,0">
-   <ui:Button DockPanel.Dock="Right" Content="保存设置" Icon="{ui:SymbolIcon Save24}" Appearance="Primary" Command="{Binding SaveSettingsCommand}"/>
+   <ui:Button DockPanel.Dock="Right" Content="{Binding SaveSettingsCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=保存设置|保存中…}" Icon="{ui:SymbolIcon Save24}" Appearance="Primary" Command="{Binding SaveSettingsCommand}" MinWidth="110"/>
    <ui:TextBlock Text="保存后将核对实际生效值，下次翻译使用新配置。" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontTypography="Caption" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
   </DockPanel>
  </Grid>

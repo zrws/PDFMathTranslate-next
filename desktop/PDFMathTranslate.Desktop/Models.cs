@@ -45,6 +45,8 @@ public sealed class TaskRow : ObservableObject
     public string Id => value.GetProperty("id").GetString()!;
     public string Filename => value.GetProperty("filename").GetString() ?? "";
     public string Status => Text("status");
+    public string Phase => Text("phase");
+    public IReadOnlyList<TaskStep> Steps => TaskStep.For(Status,Phase);
     public string Stage => Text("stage");
     public string Message => Text("message");
     public string Error => Text("error");

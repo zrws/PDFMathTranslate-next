@@ -41,7 +41,8 @@ for i in range(int(sys.argv[2])):
 doc.save(sys.argv[1])
 """
     for number,pages in enumerate((7,2,1),1):
-        folder=sandbox/('source-'+str(number));folder.mkdir();path=folder/('论文'+str(number)+'.pdf')
+        name='论文'+str(number) if number!=3 else '论文3：跨区域长期观测数据的分组验证与复现记录'.replace('：','-')
+        folder=sandbox/('source-'+str(number));folder.mkdir();path=folder/(name+'.pdf')
         subprocess.run([str(python),'-c',generator,str(path),str(pages)],env=env,check=True,capture_output=True)
         samples.append(path)
     calls=[];slow_started=threading.Event();slow_released=threading.Event()
@@ -57,7 +58,8 @@ doc.save(sys.argv[1])
             if self.path.endswith('/models'):
                 if self.path.startswith('/slow/'):slow_started.set();slow_released.wait(10)
                 model='owned-model-b' if self.path.startswith('/b/') else 'owned-model-a'
-                self.send_data({'data':[{'id':model,'object':'model'}]});return
+                models=[model,'owned-vision-b'] if model.endswith('-b') else [model]
+                self.send_data({'data':[{'id':m,'object':'model'} for m in models]});return
             self.send_data({'error':'unknown fixture path'},404)
         def do_POST(self):
             body=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
@@ -67,6 +69,7 @@ doc.save(sys.argv[1])
             valid=self.headers.get('Authorization')=='Bearer owned-ui-channel-secret-'+prefix.upper()
             calls.append({'prefix':prefix,'model':body.get('model'),'probe':is_probe,'authorization_match':valid,'text_length':len(text),'mentions_page_seven':'page 7' in text.lower() or 'page seven' in text.lower()})
             if not valid:self.send_data({'error':'owned fixture authentication rejected'},401);return
+            if self.path.startswith('/b/unavailable/'):self.send_data({'error':'owned provider failure fixture'},503);return
             value='OK' if is_probe else '科学论文译文保留公式与页面结构，逐页记录实验结果和有效配置。'
             self.send_data({'id':'owned-local-fixture','object':'chat.completion','created':int(time.time()),'model':body.get('model'),'choices':[{'index':0,'message':{'role':'assistant','content':value},'finish_reason':'stop'}],'usage':{'prompt_tokens':12,'completion_tokens':16,'total_tokens':28}})
     provider=ThreadingHTTPServer(('127.0.0.1',0),Provider)

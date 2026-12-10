@@ -1,0 +1,12 @@
+D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\App.xaml.cs(65,25): warning CS0168: 声明了变量“error”，但从未使用过 [D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\PDFMathTranslate.Desktop_zebcuq0t_wpftmp.csproj]
+D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\App.xaml.cs(65,25): warning CS0168: 声明了变量“error”，但从未使用过 [D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\PDFMathTranslate.Desktop.csproj]
+  PDFMathTranslate.Desktop -> D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\bin\Release\net10.0-windows\win-x64\PDFMathTranslate.dll
+
+已成功生成。
+
+D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\App.xaml.cs(65,25): warning CS0168: 声明了变量“error”，但从未使用过 [D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\PDFMathTranslate.Desktop_zebcuq0t_wpftmp.csproj]
+D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\App.xaml.cs(65,25): warning CS0168: 声明了变量“error”，但从未使用过 [D:\student\翻译\PDFMathTranslate-next\desktop\PDFMathTranslate.Desktop\PDFMathTranslate.Desktop.csproj]
+    2 个警告
+    0 个错误
+
+已用时间 00:00:03.99

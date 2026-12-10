@@ -1,0 +1,30 @@
+[
+  {
+    "task_id": "996340be8a24446c",
+    "kind": "mono",
+    "pages": 7,
+    "sha256": "bbd5f8f2d7999190715c5b5770376af37b73f6e6c9c2dc446a2082ac4a7d0805",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "03c831bb2d9f4d49",
+    "kind": "dual",
+    "pages": 1,
+    "sha256": "34d01a98ff7ed1ae174d6bbe4407f1097d658aa8d8a2e7189e7e8a0de47ff11f",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "1c5cf5dbdb8c4b86",
+    "kind": "dual",
+    "pages": 2,
+    "sha256": "6a9f34a07f50c94ec29d61bcd00d602bff6ea6859e63f76c3ef302e88ed1bab1",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "fb0e67fc1d8e40e9",
+    "kind": "dual",
+    "pages": 7,
+    "sha256": "58a1dbad055c7f434fc43d8f01e4131f014270d493803aa9e7ce7ccd2c7b6bae",
+    "last_page_has_chinese": true
+  }
+]

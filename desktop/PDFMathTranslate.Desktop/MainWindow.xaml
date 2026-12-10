@@ -14,20 +14,20 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
     <ui:SymbolIcon Symbol="Translate24" FontSize="26" Margin="0,0,12,0"/>
-    <StackPanel><ui:TextBlock Text="PDFMathTranslate Next" FontTypography="BodyStrong"/><ui:TextBlock Text="论文翻译，公式与排版如初" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/></StackPanel>
+   <StackPanel><ui:TextBlock Text="PDFMathTranslate Next" FontTypography="BodyStrong"/><ui:TextBlock Text="论文翻译工作区" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/></StackPanel>
    </StackPanel>
    <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,20,0">
     <ui:TextBlock Text="{Binding ServiceState}" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" MaxWidth="350"/>
     <ui:TextBlock Text="{Binding SyncState}" FontTypography="Caption" HorizontalAlignment="Right" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
    </StackPanel>
    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-    <ui:Button x:Name="TopSaveButton" Content="保存设置" Icon="{ui:SymbolIcon Save24}" Command="{Binding SaveSettingsCommand}" Margin="0,0,8,0"/>
+    <ui:Button x:Name="TopSaveButton" Content="{Binding SaveSettingsCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=保存设置|保存中…}" Icon="{ui:SymbolIcon Save24}" Command="{Binding SaveSettingsCommand}" MinWidth="108" Margin="0,0,8,0"/>
     <ui:Button Content="{Binding Appearance.ThemeAction}" Icon="{ui:SymbolIcon WeatherMoon24}" Command="{Binding Appearance.ToggleThemeCommand}" Margin="0,0,8,0"/>
     <ui:HyperlinkButton Content="GitHub" Foreground="{DynamicResource TextFillColorPrimaryBrush}" NavigateUri="https://github.com/zrws/PDFMathTranslate-next"/>
    </StackPanel>
   </Grid>
   <ui:NavigationView x:Name="Navigation" Grid.Row="2" PaneDisplayMode="Left"
-    IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="216"
+    IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="192"
     Transition="None">
    <ui:NavigationView.PaneHeader><ui:TextBlock Text="工作区" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="24,16,0,12"/></ui:NavigationView.PaneHeader>
    <ui:NavigationView.MenuItems>

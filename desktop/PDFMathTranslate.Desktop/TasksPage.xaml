@@ -6,10 +6,10 @@
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <DockPanel Margin="0,0,0,20">
    <ui:Badge DockPanel.Dock="Right" Content="{Binding Store.Summary}" Appearance="Light" VerticalAlignment="Center"/>
-   <StackPanel><ui:TextBlock x:Name="Heading" Text="任务队列" FontTypography="Title"/><ui:TextBlock Text="查看当前阶段、翻译进度和任务记录。" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0"/></StackPanel>
+   <StackPanel><ui:TextBlock x:Name="Heading" Text="任务队列" FontTypography="Subtitle"/><ui:TextBlock Text="查看当前阶段、翻译进度和任务记录。" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,4,0,0"/></StackPanel>
   </DockPanel>
   <WrapPanel Grid.Row="1" Margin="0,0,0,12">
-   <ui:Button Content="保存结果" Icon="{ui:SymbolIcon ArrowDownload24}" Appearance="Primary" Command="{Binding ExportCommand}" Margin="0,0,8,8"/>
+   <ui:Button Content="{Binding ExportCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=保存结果|保存中…}" Icon="{ui:SymbolIcon ArrowDownload24}" Appearance="Primary" Command="{Binding ExportCommand}" MinWidth="108" Margin="0,0,8,8"/>
    <ui:Button Content="取消任务" Command="{Binding CancelCommand}" Margin="0,0,8,8"/>
    <ui:Button Content="按原配置重试" Icon="{ui:SymbolIcon ArrowSync24}" Command="{Binding RetryCommand}" Margin="0,0,8,8"/>
    <ui:Button Content="打开结果目录" Icon="{ui:SymbolIcon FolderOpen24}" Click="OpenFolderClicked" Margin="0,0,8,8"/>
@@ -38,7 +38,10 @@
   </Grid>
   <ui:CardExpander Grid.Row="3" Icon="{ui:SymbolIcon DocumentCopy24}" IsExpanded="True" Margin="0,16,0,12">
    <ui:CardExpander.Header><ui:TextBlock Text="任务详情" FontTypography="BodyStrong"/></ui:CardExpander.Header>
-   <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto"><ui:TextBlock Text="{Binding SelectedTask.Detail,TargetNullValue=选中任务可查看阶段、错误信息和保存路径。,FallbackValue=选中任务可查看阶段、错误信息和保存路径。}" TextWrapping="Wrap" AutomationProperties.Name="选中任务详情"/></ScrollViewer>
+   <StackPanel>
+    <ItemsControl ItemsSource="{Binding SelectedTask.Steps}" Margin="0,0,0,12"><ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate><DataTemplate><ui:Badge Content="{Binding Label}" Appearance="{Binding State,Converter={StaticResource TaskAppearance}}" Margin="0,0,8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+    <ScrollViewer MaxHeight="92" VerticalScrollBarVisibility="Auto"><ui:TextBlock Text="{Binding SelectedTask.Detail,TargetNullValue=选中任务可查看阶段、错误信息和保存路径。,FallbackValue=选中任务可查看阶段、错误信息和保存路径。}" TextWrapping="Wrap" AutomationProperties.Name="选中任务详情"/></ScrollViewer>
+   </StackPanel>
   </ui:CardExpander>
   <DockPanel Grid.Row="4">
    <ui:Button DockPanel.Dock="Right" Content="清除终态历史" Command="{Binding ClearHistoryCommand}" Appearance="Transparent"/>

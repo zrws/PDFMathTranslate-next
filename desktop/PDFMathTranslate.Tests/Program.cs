@@ -8,6 +8,12 @@ if(args.Length>0&&args[0]=="--legacy-port-probe"){await PDFMathTranslateLauncher
 
 var checks=new List<string>();
 void Check(string name,bool condition){if(!condition)throw new Exception(name);checks.Add(name);}
+Check("queued phase never looks completed",TaskStep.For("queued","preparing").All(x=>x.State=="queued"));
+Check("running phase highlights translation and layout",TaskStep.For("running","running").Select(x=>x.State).SequenceEqual(new[]{"done","running","queued","queued"}));
+Check("finalizing phase does not claim completion",TaskStep.For("running","finalizing").Select(x=>x.State).SequenceEqual(new[]{"done","done","running","queued"}));
+Check("failed phase keeps failure and future steps pending",TaskStep.For("failed","running").Select(x=>x.State).SequenceEqual(new[]{"done","failed","queued","queued"}));
+Check("cancelled preparation cannot imply translation",TaskStep.For("cancelled","preparing").Select(x=>x.State).SequenceEqual(new[]{"cancelled","queued","queued","queued"}));
+Check("completed task marks all stages completed",TaskStep.For("done","finalizing").All(x=>x.State=="done"));
 JsonElement Json(object obj)=>JsonSerializer.SerializeToElement(obj);
 object TaskData(int revision,string status,double progress=0)=>new{id="task",filename="科学论文.pdf",status,progress,revision,stage="测试阶段",lang_in="en",lang_out="zh-CN",outputs=new{},saved_paths=Array.Empty<string>()};
 JsonElement Envelope(string instance,int seq,object data)=>Json(new{instance_id=instance,event_id=seq,data});

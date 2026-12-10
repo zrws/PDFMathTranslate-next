@@ -1,0 +1,49 @@
+{
+  "api_ready": true,
+  "real_window_visible": true,
+  "window_handle": 1051644,
+  "window_ready_ms": 3279.4212,
+  "api_ready_ms": 13629.1522,
+  "render_kind": "actual running WPF visual tree, RenderTargetBitmap; not OS input automation",
+  "ui_dll_sha256": "A915034095B6FF9F366AAFBB1150CF2A54252F42DEE04FBFD99AA483C336AFB1",
+  "library_motion_enabled": true,
+  "library_animation_runs_when_enabled": true,
+  "reduce_motion_resets_opacity": true,
+  "named_channel_A_saved": true,
+  "named_channel_B_saved": true,
+  "probe_button_shows_real_pending_state": true,
+  "late_model_probe_does_not_modify_other_channel": true,
+  "model_discovery_is_real": true,
+  "model_picker_uses_discovered_items": true,
+  "model_picker_keeps_two_way_binding": true,
+  "channel_test_is_real": true,
+  "channels_and_directory_survive_backend_restart": true,
+  "protected_key_restored_after_restart": true,
+  "actual_output_controls_update_viewmodel": true,
+  "all_pages_is_default": true,
+  "three_real_files_imported": true,
+  "compact_batch_layout": {
+    "SubmitButton": {
+      "x": 224.8,
+      "y": 560,
+      "width": 296,
+      "height": 44
+    },
+    "SourceLanguageInput": {
+      "x": 241.8,
+      "y": 417.64,
+      "width": 117,
+      "height": 35.78
+    },
+    "TargetLanguageInput": {
+      "x": 386.8,
+      "y": 417.64,
+      "width": 117,
+      "height": 35.78
+    }
+  },
+  "three_pending_rows_not_clipped": true,
+  "passed": true,
+  "completed_at": "2026-12-10T21:11:48.5098497+08:00",
+  "process_id": 11948
+}
