@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MotionConfig } from 'framer-motion';
+import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
 import { BookOpen, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
-import { Sidebar, SidebarTrigger, type SidebarSection } from './components/ui/sidebar';
+import { GlassNavbar } from './components/ui/GlassNavbar';
+import { SpotlightCard } from './components/ui/SpotlightCard';
+import { motionTransitions } from './lib/motion-tokens';
 import { AnimatedFileUpload } from './components/ui/AnimatedFileUpload';
 import { AdvancedDataTable, type ColumnDef } from './components/ui/AdvancedDataTable';
 import { ExpandableDataRow, type DataRowItem } from './components/ui/ExpandableDataRow';
@@ -19,7 +21,7 @@ import { call, connect, upload, type State, type Task, type Choice } from './bri
 import {CallHistory} from './CallHistory';
 import './styles/entry.css';
 
-const navigation:SidebarSection[]=[{items:[
+const navigation=[
   {id:'workbench',label:'翻译工作台',icon:<PanelsTopLeft size={17}/>},
   {id:'results',label:'文档输出',icon:<Files size={17}/>},
   {id:'glossary',label:'术语表',icon:<BookOpen size={17}/>},
@@ -27,9 +29,9 @@ const navigation:SidebarSection[]=[{items:[
   {id:'channels',label:'模型渠道',icon:<Network size={17}/>},
   {id:'calls',label:'调用记录',icon:<History size={17}/>},
   {id:'settings',label:'设置',icon:<SettingsIcon size={17}/>},
-]}];
+];
 
-const sectionClass='border-t border-border py-5';
+const sectionClass='rounded-3xl border border-border bg-surface p-5 shadow-sm sm:p-6';
 const quiet='text-sm text-text-secondary';
 const command=(name:string)=>call<{success:boolean}|null>('command',{name});
 const field=(name:string,value:string|boolean)=>call('field',{field:name,value});
@@ -130,6 +132,7 @@ function Preview({state,task}:{state:State;task?:Task}) {
 
 function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>void}) {
   const hasDocument=Boolean(state.files.length || task);
+  const systemReduced=useReducedMotion();
   const destination=state.workSaveDestination || state.taskDirectory || state.saveDirectory;
   const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && '术语表'].filter(Boolean).join('、');
   const options=[
@@ -148,20 +151,20 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
          <Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button></>}
      </div>},
   ];
-  return <div className="grid min-w-0 items-start gap-y-8 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
-    <div className="grid min-w-0 gap-5 min-[900px]:pr-7 xl:pr-10">
+  return <div className="grid min-w-0 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
+    <div className="grid min-w-0 gap-5">
       <section aria-label="文件导入" className="grid gap-3">
-        {!hasDocument&&<h2 className="text-lg font-semibold">待译文档</h2>}
-        <div data-component="AnimatedFileUpload"><AnimatedFileUpload accept=".pdf" multiple maxFiles={500} maxSize={0}
+        <SpotlightCard data-component="SpotlightCard" {...(state.reduceMotion||systemReduced?{onMouseMove:()=>{}}:{})} className={hasDocument?'rounded-2xl p-2 shadow-sm':'rounded-3xl border-white/70 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-slate-900/80 sm:p-4'}>
+        <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
           variant={hasDocument?'compact':'standard'} disabled={state.importBusy} externalCompletedList
-          dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
-          uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div>
+          dropIcon={hasDocument?undefined:<Files aria-hidden className="size-8 text-blue-600 dark:text-blue-300" strokeWidth={1.5}/>} dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
+          uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div></SpotlightCard>
       </section>
       {hasDocument&&<Preview key={state.selectedFile || task?.id} state={state} task={task}/>}
       {task&&<section className="grid gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
       {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
     </div>
-    <aside className="grid min-w-0 content-start gap-6 border-t border-border pt-5 min-[900px]:border-l min-[900px]:border-t-0 min-[900px]:pl-6 min-[900px]:pt-0 xl:pl-8">
+    <aside className="grid min-w-0 content-start gap-6 rounded-3xl border border-border bg-surface p-5 shadow-sm sm:p-6">
       {state.files.length>0&&<section aria-label="待译文档" className="grid gap-2">
         <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">待译文档 <span className="text-text-muted">{state.files.length}</span></h2><Action name="clearFiles" variant="ghost" disabled={state.importBusy}>清空</Action></div>
         <ul className="min-w-0 max-h-64 space-y-1 overflow-x-hidden overflow-y-auto">{state.files.map(file=><li key={file.id} className="flex items-center gap-1">
@@ -233,8 +236,8 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
   const active=!!profile && profile.id===state.activeChannelId;
   const labels:Record<string,string>={OpenAICompatible:'OpenAI 兼容服务 / 自定义网关',AliyunDashScope:'阿里云百炼',Ollama:'Ollama（本地服务）'};
   const endpoint=guide?.defaultUrl || 'https://你的服务地址/v1';
-  return <div className="grid gap-4"><section className={`${sectionClass} grid gap-5 lg:grid-cols-[12rem_minmax(0,1fr)]`}>
-    <aside className="grid min-w-0 content-start gap-2"><div className="flex justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="min-w-0 justify-start [&>span]:truncate" aria-pressed={channel.id===state.selectedChannel} title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="block truncate">{channel.name}{channel.id===state.activeChannelId?' · 使用中':''}</span></Button>)}<Action name="activateChannel" disabled={!profile||active}>使用所选渠道</Action><Button variant="ghost" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} onClick={()=>{if(window.confirm('删除所选渠道？'))void command('deleteChannel').catch(report);}}>删除所选渠道</Button></aside>
+  return <div className="grid gap-4"><section className={`${sectionClass} grid gap-5 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-8`}>
+    <aside className="grid min-w-0 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5"><div className="flex justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="min-w-0 justify-start [&>span]:truncate" aria-pressed={channel.id===state.selectedChannel} title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="block truncate">{channel.name}{channel.id===state.activeChannelId?' · 使用中':''}</span></Button>)}<Action name="activateChannel" disabled={!profile||active}>使用所选渠道</Action><Button variant="ghost" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} onClick={()=>{if(window.confirm('删除所选渠道？'))void command('deleteChannel').catch(report);}}>删除所选渠道</Button></aside>
     <div className="grid min-w-0 gap-3" key={state.selectedChannel??'draft'}><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>{active&&<Badge tone="success">当前使用</Badge>}</div>
       <div className="grid gap-3 sm:grid-cols-2"><TextField name="channelName" label="渠道名称" value={state.channelName}/><Pick name="service" label="翻译引擎" value={state.service} options={state.services.map(code=>({code,label:labels[code]||code}))}/></div>
       <section className="grid gap-3" aria-label="服务连接">
@@ -270,7 +273,7 @@ function Glossary({state}:{state:State}) {
 function App() {
   const [state,setState]=useState<State>();
   const [page,setPage]=useState('workbench');
-  const [mobileNav,setMobileNav]=useState(false);
+  const systemReducedMotion=useReducedMotion();
   const [dismissedNotice,setDismissedNotice]=useState('');
   useEffect(()=>setDismissedNotice(''),[state?.notice]);
   const [callTask,setCallTask]=useState<Task>();
@@ -282,6 +285,7 @@ function App() {
     window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
   },[page]);
   const go=(next:string)=>{
+    document.querySelector('[data-motion]')?.scrollTo(0,0);
     if(page==='channels'&&next!==page)invoke('discardCredential');
     if(next!==page)setDismissedNotice(state?.notice??'');
     setCallTask(undefined);
@@ -294,27 +298,25 @@ function App() {
     if(page==='results'&&!task?.terminal&&firstResult)invoke('selectTask',{id:firstResult});
   },[page,task?.terminal,firstResult]);
   if(!state)return <main className="grid h-dvh place-items-center bg-background text-text-primary"><Alert>正在连接本机翻译工作区…</Alert></main>;
-  const title=navigation[0].items.find(item=>item.id===page)?.label;
+  const title=navigation.find(item=>item.id===page)?.label;
   const showNotice=state.notice && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
-  return <MotionConfig reducedMotion={state.reduceMotion?'always':'user'}><div className="flex h-dvh overflow-hidden bg-surface font-sans text-text-primary">
-    <Sidebar sections={navigation} activeId={page} onActiveChange={go} defaultCollapsed mobileOpen={mobileNav} onMobileOpenChange={setMobileNav}
-      header={<div className="flex items-center gap-2" title="PDFMathTranslate"><BookOpen size={20}/><span className="text-sm font-semibold">PDFMathTranslate</span></div>}/>
-    <main className="min-w-0 flex-1 overflow-y-auto" key={page}>
-      <header className="sticky top-0 z-20 border-b border-border bg-surface">
-        <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-4 px-5 py-4 min-[900px]:px-8 lg:px-10">
-          <div className="flex items-center gap-2"><SidebarTrigger aria-label="打开导航" onClick={()=>setMobileNav(true)}/><h1 className="text-2xl font-semibold tracking-tight">{title}</h1></div>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={16}/>:<Moon size={16}/>}</Button>
-            {page==='workbench'&&<AsyncAction name="submit" primary icon={<ArrowRight size={15}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>}
-          </div>
-        </div>
+  const reduced=state.reduceMotion||Boolean(systemReducedMotion);
+  const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
+  return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
+    <GlassNavbar activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
+      brand={<span className="flex items-center gap-2.5"><BookOpen className="size-5 text-accent-blue"/><span className="hidden font-semibold tracking-tight xl:inline">PDFMathTranslate</span></span>}
+      cta={<Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>}/>
+    <main key={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
+      <header className="flex items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
+        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
+        {page==='workbench'&&<AsyncAction name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>}
       </header>
-      <div className="mx-auto grid max-w-screen-2xl gap-4 px-5 py-6 min-[900px]:px-8 lg:px-10 lg:py-8">
+      <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 gap-4">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
         {showNotice&&<Alert key={state.notice} dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
         {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='channels'&&<Channels state={state} go={go}/>} {page==='calls'&&<CallHistory key={callTask?.id??'all'} taskId={callTask?.id??''} filename={callTask?.filename??''} running={state.tasks.some(t=>t.status==='running'&&(!callTask||t.id===callTask.id))} onClear={()=>setCallTask(undefined)}/>} {page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
-      </div>
+      </motion.div>
     </main>
   </div></MotionConfig>;
 }

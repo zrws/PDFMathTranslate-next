@@ -667,7 +667,7 @@ export function ModelPicker({
                 id={`${uid}-pop`}
                 role="dialog"
                 aria-label={`Choose ${label.toLowerCase()}`}
-                className="fixed z-[var(--z-dropdown)] flex flex-col overflow-hidden rounded-2xl bg-white shadow-xl ring-1 ring-black/[0.08] dark:bg-[#121213] dark:ring-white/[0.1]"
+                className="fixed z-[var(--z-dropdown)] flex flex-col overflow-hidden rounded-2xl bg-white/95 backdrop-blur-xl shadow-xl ring-1 ring-black/[0.08] dark:bg-slate-900/95 dark:ring-white/[0.1]"
                 style={{
                   left: pos.left,
                   width: pos.width,

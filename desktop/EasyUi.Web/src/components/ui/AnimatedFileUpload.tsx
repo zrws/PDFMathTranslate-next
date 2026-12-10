@@ -43,6 +43,7 @@ export interface AnimatedFileUploadProps {
   maxFiles?: number;
   /** Custom label for primary drop title */
   dropTitle?: string;
+  dropIcon?: React.ReactNode;
   /** Custom label for secondary browse action */
   dropSubtitle?: string;
   /** Layout mode: standard full-size or compact inline */
@@ -105,6 +106,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   maxSize = 25 * 1024 * 1024, // 25MB default
   maxFiles = 10,
   dropTitle = 'Drop files here',
+  dropIcon,
   dropSubtitle = 'or browse from your device',
   variant = 'standard',
   disabled = false,
@@ -372,9 +374,9 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
             scale: isDragOver ? 1.08 : 1,
           }}
           transition={motionTransitions.springSnappy}
-          className={cn('grid place-items-center text-text-secondary', isCompact ? 'size-5' : 'size-12 rounded-xl border border-border bg-surface mb-2')}
+          className={cn('grid place-items-center text-text-secondary', isCompact ? 'size-5' : 'size-16 rounded-2xl border border-white/80 bg-white/85 mb-3 shadow-sm dark:border-white/15 dark:bg-slate-800')}
         >
-          <Upload className={cn('w-5 h-5 transition-colors', isDragOver ? 'text-text-primary' : 'text-text-subtle')} />
+          {dropIcon ?? <Upload className={cn('w-5 h-5 transition-colors', isDragOver ? 'text-text-primary' : 'text-text-subtle')} />}
         </motion.div>
 
         <div className="space-y-1">

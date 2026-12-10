@@ -33,7 +33,18 @@ internal static class EasyUiVerification
         if(samples.Length!=3 || samples.Any(x=>!x.StartsWith(local,StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("示例必须位于测试目录。");
         await Until(()=>Has(core,"h1","翻译工作台"));
         await Capture(core,root,"02-easyui-workbench.png");
-        await Click(core,"nav button","模型渠道");
+        var glass=await core.ExecuteScriptAsync("getComputedStyle(document.querySelector('header[role=banner] > div')).backdropFilter.includes('blur')");
+        if(glass!="true") throw new InvalidOperationException("导航玻璃材质未生效。");
+        await Click(core,"nav a","设置");
+        var previousMotion=vm.Appearance.ReduceMotion;
+        vm.Appearance.ReduceMotion=true;
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('[data-motion]')?.dataset.motion==='reduced'")=="true");
+        await Click(core,"nav a","翻译工作台");
+        await Until(()=>Has(core,"h1","翻译工作台"));
+        await Capture(core,root,"13-glass-reduced-motion.png");
+        vm.Appearance.ReduceMotion=previousMotion;
+        checks["glass_navigation_and_reduced_motion"]=true;
+        await Click(core,"nav a","模型渠道");
         await Until(()=>Has(core,"h1","模型渠道"));
         await Click(core,"button","新建");
         await Until(()=>Task.FromResult(vm.SelectedChannel==null));
@@ -64,8 +75,8 @@ internal static class EasyUiVerification
         await Until(()=>Task.FromResult(vm.ActiveChannelName=="论文翻译渠道"));
         checks["official_model_picker_and_channel_commands"]=true;
         await Set(core,"API 密钥","owned-discarded-draft-on-navigation");
-        await Click(core,"button","翻译工作台");
-        await Click(core,"nav button","模型渠道");
+        await Click(core,"nav a","翻译工作台");
+        await Click(core,"nav a","模型渠道");
         await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('input[type=password]')?.value === ''")=="true");
         await Click(core,"button","测试渠道");
         await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功",StringComparison.Ordinal)));
@@ -73,16 +84,16 @@ internal static class EasyUiVerification
         window.ShowNativeInterface();
         if(!await window.ShowEasyUiAsync()) throw new InvalidOperationException(vm.Notice);
         await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('input[type=password]')?.value === ''")=="true");
-        await Click(core,"nav button","设置");
+        await Click(core,"nav a","设置");
         await Click(core,"button","保存设置");
         await Until(()=>Task.FromResult(vm.Notice.StartsWith("设置已保存",StringComparison.Ordinal)));
         if(vm.Service!="OpenAICompatible" || vm.Model!="owned-model-a") throw new InvalidOperationException("保存偏好改变了渠道草稿。");
-        await Click(core,"nav button","模型渠道");
+        await Click(core,"nav a","模型渠道");
         await Until(()=>Has(core,"h1","模型渠道"));
         await Click(core,"button","测试渠道");
         await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功",StringComparison.Ordinal)));
         checks["hidden_credential_drafts_discarded"]=true;
-        await Click(core,"button","翻译工作台");
+        await Click(core,"nav a","翻译工作台");
         await Until(()=>Has(core,"h1","翻译工作台"));
         await Until(()=>Task.FromResult(vm.AssetsReady),60);
         var dom=await DevTools(core,"DOM.getDocument",new{});
@@ -118,7 +129,7 @@ internal static class EasyUiVerification
         if(scenario.GetProperty("workflow_layout_only").GetBoolean()) return;
         await Click(core,"button","翻译全部 3 份");
         await Until(()=>Task.FromResult(vm.Store.Tasks.Count==3&&vm.Files.Count==0),75);
-        await Click(core,"button","任务队列");
+        await Click(core,"nav a","任务队列");
         await Until(()=>Has(core,"h1","任务队列"));
         await Capture(core,root,"06-easyui-task-table.png");
         var removed=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[2]));
@@ -156,7 +167,7 @@ internal static class EasyUiVerification
         await Until(()=>Has(core,"section[aria-label='文档预览'] h2",removed.Filename));
         await VerifySource(core,vm);
         checks["source_png_matches_after_pending_and_historical_selection"]=true;
-        await Click(core,"button","文档输出");
+        await Click(core,"nav a","文档输出");
         await Until(()=>Has(core,"h1","文档输出"));
         await Click(core,"[data-component=ExpandableDataRow] button[aria-expanded]","论文1");
         await Click(core,"button","查看版本");
@@ -176,7 +187,7 @@ internal static class EasyUiVerification
         await Until(async()=>await core.ExecuteScriptAsync("document.documentElement.classList.contains('dark')")=="true");
         await Capture(core,root,"08-easyui-output-dark.png");
         checks["three_real_translations_seven_pages_and_export_versions"]=true;
-        await Click(core,"nav button","调用记录");
+        await Click(core,"nav a","调用记录");
         await Until(()=>Has(core,"tr","文档翻译"));
         await Click(core,"[aria-label=切换浅色]","");
         await Until(async()=>await core.ExecuteScriptAsync("!document.documentElement.classList.contains('dark')")=="true");
@@ -186,7 +197,7 @@ internal static class EasyUiVerification
         await Click(core,"tr button[aria-expanded=false]","");
         await Until(()=>Has(core,"main","HTTP 401"));
         await Capture(core,root,"11-model-calls-failure.png");
-        await Click(core,"nav button","任务队列");
+        await Click(core,"nav a","任务队列");
         await ExpandTask(core,task.Filename);
         await Click(core,$"[data-task-id='{task.Id}'] button","查看调用记录");
         await Until(()=>Has(core,"h2",task.Filename));
@@ -208,7 +219,7 @@ internal static class EasyUiVerification
     {
         const string previewSwitch="[role=switch][aria-label='译文']";
         vm.SelectedTask=task;
-        await Click(core,"button","翻译工作台");
+        await Click(core,"nav a","翻译工作台");
         await Click(core,previewSwitch,"");
         await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('[role=switch][aria-label=译文]')?.getAttribute('aria-checked') === 'true' && document.querySelector('img[alt=\"PDF 第 1 页\"]')?.complete === true")=="true");
         await Set(core,"预览页码","7");
@@ -225,7 +236,7 @@ internal static class EasyUiVerification
 
     private static async Task OpenTaskPreview(CoreWebView2 core,string filename,string id)
     {
-        await Click(core,"nav button","任务队列");
+        await Click(core,"nav a","任务队列");
         await ExpandTask(core,filename);
         await Click(core,$"[data-task-id='{id}'] button","预览文档");
         await Until(()=>Has(core,"h1","翻译工作台"));
@@ -268,7 +279,7 @@ internal static class EasyUiVerification
     {
         try
         {
-            await Until(async()=>await core.ExecuteScriptAsync($"(()=>{{const e=Array.from(document.querySelectorAll({JsonSerializer.Serialize(selector)})).find(x=>!x.disabled&&(x.textContent.includes({JsonSerializer.Serialize(text)})||(x.getAttribute('aria-label')||'').includes({JsonSerializer.Serialize(text)})));if(!e)return false;e.click();return true;}})()")=="true");
+            await Until(async()=>await core.ExecuteScriptAsync($"(()=>{{const e=Array.from(document.querySelectorAll({JsonSerializer.Serialize(selector)})).find(x=>!x.disabled&&x.getClientRects().length>0&&(x.textContent.includes({JsonSerializer.Serialize(text)})||(x.getAttribute('aria-label')||'').includes({JsonSerializer.Serialize(text)})));if(!e)return false;e.click();return true;}})()")=="true");
         }
         catch(TimeoutException exception) {throw new InvalidOperationException("无法操作 EasyUI 控件："+text+" ("+selector+")",exception);}
     }
@@ -287,6 +298,8 @@ internal static class EasyUiVerification
     {
         await Task.Delay(450);
         var overflow=await core.ExecuteScriptAsync("['html','main','main aside','main aside ul','section[aria-label=文档预览]'].flatMap(s=>{const e=document.querySelector(s);return !e || e.scrollWidth>e.clientWidth+2 ? [[s,e?.scrollWidth,e?.clientWidth]] : []})");
+        var fits=await core.ExecuteScriptAsync("(()=>{const nav=document.querySelector('nav'), links=[...nav.querySelectorAll('a')].filter(x=>x.getClientRects().length);const box=nav.getBoundingClientRect();return links.every(x=>{const r=x.getBoundingClientRect();return r.left>=box.left-2 && r.right<=box.right+2;}) && nav.scrollWidth<=nav.clientWidth+2;})()");
+        if(fits!="true") throw new InvalidOperationException("玻璃导航超出工作区。");
         if(overflow!="[]") throw new InvalidOperationException("窗口内出现横向溢出 "+overflow);
     }
 

@@ -122,6 +122,25 @@
       ],
       "name": "smooth-accordion",
       "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/smooth-accordion.json"
+    },
+    {
+      "registry_sha256": "E6C989E4DDA8D3CD0DDADC455A6E7B303D3E3D20E71FCE2228F7E218FD6536C5",
+      "files": [
+        "src/components/ui/GlassNavbar.tsx",
+        "src/lib/utils.ts",
+        "src/lib/motion-tokens.ts"
+      ],
+      "name": "glass-navbar",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/glass-navbar.json"
+    },
+    {
+      "registry_sha256": "B95B42382E4501D2AE7D4F40CF1B752AB55306C812DA8BADE93CDFE12A1360ED",
+      "files": [
+        "src/components/ui/SpotlightCard.tsx",
+        "src/lib/utils.ts"
+      ],
+      "name": "spotlight-card",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/spotlight-card.json"
     }
   ],
   "files": [
@@ -210,6 +229,14 @@
     {
       "path": "EASYUI-LICENSE",
       "sha256": "44812848F920DD3A9BBE27918AE4E92D548AC788846955FE88B953E57E716E22"
+    },
+    {
+      "path": "src/components/ui/GlassNavbar.tsx",
+      "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766"
+    },
+    {
+      "path": "src/components/ui/SpotlightCard.tsx",
+      "sha256": "9B07FA4A6B46A6554088EBF1259DAD639094FACD7BBC56AF5E17811622459A92"
     }
   ],
   "upstream": "https://github.com/Surajmaurya1/easyui",

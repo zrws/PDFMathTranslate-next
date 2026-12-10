@@ -153,7 +153,7 @@ internal static class NativeWorkflowVerification
         await vm.RestartServiceCommand.ExecuteAsync(null);
         var health=await vm.TestApi.JsonAsync("api/health");await Wait(()=>vm.Store.InstanceId==health.GetProperty("instance_id").GetString());
         Check(checks,"final_preferences_and_channels_persist",vm.Ready&&vm.SaveDirectory==changed&&!vm.UseSourceDirectory&&vm.ActiveChannelName=="备用模型渠道"&&vm.Store.Tasks.Count==4);
-        foreach(var p in Directory.EnumerateFiles(vm.DataDirectory,"*",SearchOption.AllDirectories).Where(p=>new[]{".json",".jsonl",".toml",".txt"}.Contains(Path.GetExtension(p))&&new FileInfo(p).Length<20*1024*1024))
+        foreach(var p in Directory.EnumerateFiles(vm.DataDirectory,"*",new EnumerationOptions {RecurseSubdirectories=true,IgnoreInaccessible=false,AttributesToSkip=FileAttributes.ReparsePoint}).Where(p=>new[]{".json",".jsonl",".toml",".txt"}.Contains(Path.GetExtension(p))&&new FileInfo(p).Length<20*1024*1024))
         {
             var text=File.ReadAllText(p);if(text.Contains("owned-ui-channel-secret-A")||text.Contains("owned-ui-channel-secret-B"))throw new InvalidOperationException("本轮明文密钥出现在自有数据目录");
         }
