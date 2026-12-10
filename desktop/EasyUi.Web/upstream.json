@@ -157,8 +157,8 @@
     {
       "sha256": "6B2EB039D27C962F54727DF63579CD9C21EF7E3E3D2B4BF5C06A12EBB0536514",
       "path": "src/components/ui/AnimatedFileUpload.tsx",
-      "patched_sha256": "945CA6D6A952D2F22C5F6F7DBEC3E106794EE837043CADBE5A2DA9B8894814AA",
-      "adaptation": "Desktop file bridge, Chinese labels and compact dropzone; release completed file objects and let the host own the batch list."
+      "patched_sha256": "9E941E57EAA7D25DCB365AE57F19A0D873BA1465E4E381FC934AE7A744C55E95",
+      "adaptation": "Desktop file bridge, Chinese labels and compact dropzone; release completed file objects and let the host own the batch list. Use the desktop document icon and size its upload affordance for the glass workbench."
     },
     {
       "sha256": "3541DBC67CB5F592346DA57D46AB70A3DCFCA66EEEB79E14D168C7CB8BF06FE8",
@@ -181,8 +181,8 @@
     {
       "sha256": "4B12C4B3450CCC0D77B71844592EE9C892B5541792249CDABCB24D8D2B955535",
       "path": "src/components/ui/ModelPicker.tsx",
-      "patched_sha256": "9EC9502BB3773820BDC9B583956291C9315772BD146A5D540C66251DD6713B45",
-      "adaptation": "Chinese search placeholder"
+      "patched_sha256": "AA9EA76BC03E01A595FD3EF14C6BBF8AB19ED2B37F61113C16EC83085647CF87",
+      "adaptation": "Chinese search placeholder Apply the desktop frosted material to the model selection popover."
     },
     {
       "sha256": "79FC55F4CB00FFF2F6DCA1A87A0BA5B63E203F2E65E2EC3123455A152C44510F",
@@ -232,7 +232,9 @@
     },
     {
       "path": "src/components/ui/GlassNavbar.tsx",
-      "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766"
+      "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766",
+      "patched_sha256": "FF7542B20CB0F7AAA5964FC8C8542872EA35EBD5AFF034B12C62D95571D91A29",
+      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration, responsive sizing and theme-aware floating material."
     },
     {
       "path": "src/components/ui/SpotlightCard.tsx",
