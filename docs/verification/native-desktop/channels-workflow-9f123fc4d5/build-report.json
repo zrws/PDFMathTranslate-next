@@ -1,0 +1,88 @@
+{
+  "schema": 2,
+  "id": "2c6d02b7d9a7",
+  "version": "2.9.0",
+  "channel": "preview",
+  "source_commit": "153e58669fc3a91f8373efbf93a7682c87d881e7",
+  "source_dirty": false,
+  "sdk": "10.0.403",
+  "python": "Python 3.12.13",
+  "payload": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-2c6d02b7d9a7\\payload",
+  "payload_files": 16447,
+  "payload_bytes": 795527950.0,
+  "removed": [
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio"
+    },
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio_client"
+    },
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio_client-1.10.4.dist-info"
+    },
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio_pdf"
+    },
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio_pdf-0.0.22.dist-info"
+    },
+    {
+      "reason": "optional Gradio UI; same exclusion as prior slim build",
+      "path": "gradio-5.35.0.dist-info"
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "_pytest",
+      "bytes": 1309777.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "iniconfig",
+      "bytes": 13529.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "iniconfig-2.3.1.dist-info",
+      "bytes": 4992.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "pluggy",
+      "bytes": 74497.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "pluggy-1.7.0.dist-info",
+      "bytes": 7778.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "pytest",
+      "bytes": 5736.0
+    },
+    {
+      "reason": "test-only graph verified",
+      "path": "pytest-9.0.2.dist-info",
+      "bytes": 15611.0
+    },
+    {
+      "reason": "unused video codec; PDF image pipeline separately tested",
+      "path": "cv2/opencv_videoio_ffmpeg500_64.dll",
+      "bytes": 30876160,
+      "sha256": "7AABFF029D1FA47CF56EDE4DBBE05DC62DA3208F07CD16471D4C966A33F9AA31"
+    }
+  ],
+  "lock_sha256": "3EB8D21E800548391180C44594E2AF952EA36D071BDAD45BFCC30EFD5371E607",
+  "patch_lock_sha256": "069FF7E8D8972E5EB029AE8397845475251C9565A7040DBBF6B5CDE2E5A5055A",
+  "nuget_lock_sha256": "79A278430952C276402A439D04C71FB93BB73BFE0F0A27613577BC23B6FC4966",
+  "owned_manifest_sha256": "507E3E205AA8F5F6F4355F6017E814C18DBF5D58E1D0BC8416ED7D9DA8AB64EE",
+  "product_source_report_sha256": "66AA44C8471ACC4452DB6EBCEB62C28ABCEF1832AD8635F1820B60A91532BE35",
+  "installer": "D:\\student\\翻译\\PDFMathTranslate-next\\dist\\native-2c6d02b7d9a7\\PDFMathTranslate-Setup-2.9.0.exe",
+  "installer_bytes": 225917153,
+  "installer_sha256": "8AAE2B88FA6225677C55A2C27D39CAE9FC669F5AB96984C1A34344ABA4E9524D"
+}
