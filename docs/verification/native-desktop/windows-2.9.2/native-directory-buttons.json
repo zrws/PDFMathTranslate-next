@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "source_mode_saved_before_picker": true,
+  "native_dialog_opened": true,
+  "selection_completed_using_actual_picker": true,
+  "ui_readback_visible": true,
+  "persisted_save_mode": "custom",
+  "persisted_directory_name": "新默认译文目录",
+  "installer_sha256": "20E11AAD90B7EE89ECF5BABBE9585CA405BD638F519C130C2052D665093B1923",
+  "initial_automated_input_did_not_select_an_owned_directory": true,
+  "actual_selection": "Windows native folder dialog, interactively selected own fixture directory and read back disk preferences"
+}

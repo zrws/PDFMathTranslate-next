@@ -1,0 +1,34 @@
+{
+  "file_count": 4,
+  "files": [
+    {
+      "route": "source",
+      "name": "论文1_双语对照.pdf",
+      "article_dir": null,
+      "size": 41237,
+      "sha256": "CF23F1346FA17265F6254E003C218D33F454F8664916A374065BB6DE2940087E"
+    },
+    {
+      "route": "default",
+      "name": "论文1_译文.pdf",
+      "article_dir": "论文1",
+      "size": 32984,
+      "sha256": "2C97D29ABF243FC2B08CA964B29921D0B31426055970BF804934D747B75F2791"
+    },
+    {
+      "route": "custom",
+      "name": "论文1_译文.pdf",
+      "article_dir": "论文1",
+      "size": 32984,
+      "sha256": "2C97D29ABF243FC2B08CA964B29921D0B31426055970BF804934D747B75F2791"
+    },
+    {
+      "route": "custom",
+      "name": "论文1_译文_第2版.pdf",
+      "article_dir": "论文1",
+      "size": 32984,
+      "sha256": "2C97D29ABF243FC2B08CA964B29921D0B31426055970BF804934D747B75F2791"
+    }
+  ],
+  "source_file_preserved": true
+}

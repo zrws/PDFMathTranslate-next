@@ -1,0 +1,20 @@
+{
+  "workflow": "channels-workflow-b5d9497523",
+  "bench_scope": "Debug WebView2 with the final packaged Python payload and identical tested Web assets, including the app logo. Separately tested the installed 2.9.2 Release window.",
+  "covered_pages": 7,
+  "install_bytes": 192798617,
+  "web_assets": {
+    "app-mark-D1DAwggt.png": "82B8B73661B051EC53664C8BC4A4C513DE2B8CE80F0445CE23383820A75EBF63",
+    "index-buOT_8aa.js": "520C50C050EDD5FE352CABC86A64DF3D57E4FA183A4000A3AE788D7094913FB3",
+    "index-yHYz9W-l.css": "A3B69F0FF84D513A7A48196D6FCAB37A3FF33042E251D9B4E838988DEA6BAB86"
+  },
+  "product_files": 58,
+  "dotnet_checks": 33,
+  "upgrade_passed": true,
+  "candidate_build": "0d95f5d31165",
+  "packaged_workflow_passed": true,
+  "implementation": "5301e642b72684d25a8fa5e7970d49bc05b0c321",
+  "product_identity_passed": true,
+  "installer_sha256": "20E11AAD90B7EE89ECF5BABBE9585CA405BD638F519C130C2052D665093B1923",
+  "python_checks": 49
+}

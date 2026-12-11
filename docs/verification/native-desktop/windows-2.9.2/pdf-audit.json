@@ -1,0 +1,44 @@
+[
+  {
+    "task_id": "80a840dce1294dbd",
+    "kind": "dual",
+    "pages": 1,
+    "sha256": "6fc8a0f940360bd8f87aad6fbeaae225e1cde5848bb90923c45f8e1a68a370ba",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "80a840dce1294dbd",
+    "kind": "mono",
+    "pages": 1,
+    "sha256": "2934d9fe449a0e4aade28b8f9df8ab1c8ecf3249a4243b059282fd7a0b69ac32",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "5a6d93473a0f4624",
+    "kind": "dual",
+    "pages": 2,
+    "sha256": "97b88c5efef0a47161018eb13d9319d1e8bb6cf276d990a8b59de0ec98c51e71",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "5a6d93473a0f4624",
+    "kind": "mono",
+    "pages": 2,
+    "sha256": "0c14be495331bfab8fd761a2470430b2dd4a9803efdbe3fde32f4adfc5b640ed",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "923c7626eac64b6d",
+    "kind": "dual",
+    "pages": 7,
+    "sha256": "cf23f1346fa17265f6254e003c218d33f454f8664916a374065bb6de2940087e",
+    "last_page_has_chinese": true
+  },
+  {
+    "task_id": "923c7626eac64b6d",
+    "kind": "mono",
+    "pages": 7,
+    "sha256": "2c97d29abf243fc2b08ca964b29921d0b31426055970bf804934d747b75f2791",
+    "last_page_has_chinese": true
+  }
+]
