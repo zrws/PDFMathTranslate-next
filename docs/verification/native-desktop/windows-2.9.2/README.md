@@ -22,6 +22,8 @@
 
 2.9.2 安装包为 183.87 MiB，上一版为 183.13 MiB，按未舍入尺寸计算增加约 0.73 MiB。本轮保留同一套 Python 和 BabelDOC 运行依赖。[构建报告](build-report.json)
 
+[正式 Release](https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.9.2) · [公开更新清单和安装包核验](public-update.json) · [2.9.1 更新客户端实测](public-updater-client.json)
+
 ## 应用图标
 
 图标用 Codex 内置生图生成，以透明 PNG 为源转换为网页 PNG 和 Windows 多尺寸 ICO。同一图标用于 EasyUI 导航和页面图标、WPF 窗口和原生回退界面、应用可执行文件及安装器。[网页 PNG](../../../../desktop/EasyUi.Web/src/assets/app-mark.png) · [Windows ICO](../../../../launcher/Assets/app.ico)
@@ -35,4 +37,4 @@ Use case: logo-brand. Create one original centered Windows application icon for 
 
 实际安装和流程在一台 Windows 电脑验证。模型接入使用本机夹具，实际付费模型和不同屏幕缩放比例未覆盖。
 
-[中文安装欢迎页实拍](screens/setup-welcome.png) · [应用图标尺寸实拍](screens/logo-sizes.png)
+[中文安装欢迎页实拍](screens/setup-welcome.jpg) · [应用图标尺寸实拍](screens/logo-sizes.png)
