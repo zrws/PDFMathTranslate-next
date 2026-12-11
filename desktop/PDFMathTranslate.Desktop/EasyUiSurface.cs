@@ -318,6 +318,7 @@ internal sealed class EasyUiSurface : IDisposable
             case "defaultExport":vm.UseDefaultExportDirectoryCommand.Execute(null);break;
             case "dismissPending":vm.DismissPendingCommand.Execute(null);break;
             case "toggleTheme":vm.Appearance.ToggleThemeCommand.Execute(null);break;
+            case "showNativeInterface":window.ShowNativeInterface();break;
             case "installUpdate":vm.InstallUpdateCommand.Execute(null);break;
             default:throw new InvalidOperationException("未知的界面命令。");
         }

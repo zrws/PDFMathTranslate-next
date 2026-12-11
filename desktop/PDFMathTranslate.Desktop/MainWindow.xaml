@@ -7,9 +7,9 @@
  WindowStartupLocation="CenterScreen" ExtendsContentIntoTitleBar="True" WindowBackdropType="None"
  Background="{DynamicResource ApplicationBackgroundBrush}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
  FontFamily="Microsoft YaHei UI" FontSize="14">
- <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
+ <Grid Background="{Binding Background, RelativeSource={RelativeSource AncestorType=Window}}">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <ui:TitleBar Title="PDFMathTranslate Next" Height="42"/>
+  <ui:TitleBar x:Name="WindowControls" Title="PDFMathTranslate Next" Height="38"/>
   <Grid x:Name="NativeToolbar" Grid.Row="1" Margin="24,8,24,12">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -23,10 +23,10 @@
    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
     <ui:Button x:Name="TopSaveButton" Content="{Binding SaveSettingsCommand.IsRunning,Converter={StaticResource BusyLabel},ConverterParameter=保存设置|保存中…}" Icon="{ui:SymbolIcon Save24}" Command="{Binding SaveSettingsCommand}" MinWidth="108" Margin="0,0,8,0"/>
     <ui:Button Content="{Binding Appearance.ThemeAction}" Icon="{ui:SymbolIcon WeatherMoon24}" Command="{Binding Appearance.ToggleThemeCommand}" Margin="0,0,8,0"/>
+    <ui:Button x:Name="InterfaceButton" Content="返回 EasyUI" Click="SwitchInterface" Margin="0,0,8,0"/>
     <ui:HyperlinkButton Content="GitHub" Foreground="{DynamicResource TextFillColorPrimaryBrush}" NavigateUri="https://github.com/zrws/PDFMathTranslate-next"/>
    </StackPanel>
   </Grid>
-  <ui:Button x:Name="InterfaceButton" Grid.Row="0" Content="界面切换" Click="SwitchInterface" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,148,0"/>
   <ui:NavigationView x:Name="Navigation" Grid.Row="2" PaneDisplayMode="Left"
     IsBackButtonVisible="Collapsed" IsPaneToggleVisible="True" OpenPaneLength="192"
     Transition="None">

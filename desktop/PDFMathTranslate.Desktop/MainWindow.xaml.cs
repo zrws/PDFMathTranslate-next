@@ -1,7 +1,11 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Wpf.Ui.Appearance;
 using FluentWindow = Wpf.Ui.Controls.FluentWindow;
 
 namespace PDFMathTranslate.Desktop;
@@ -12,6 +16,11 @@ public partial class MainWindow : FluentWindow
     private readonly PageProvider pages;
     private EasyUiSurface? easyUi;
     private bool usingEasyUi;
+    private const int WindowBorderColor = 34; // DWMWA_BORDER_COLOR
+    private const uint NoWindowBorder = 0xFFFFFFFE;
+    private const uint DefaultWindowBorder = 0xFFFFFFFF;
+    private static readonly Brush EasyUiLightBackground = Brushes.WhiteSmoke;
+    private static readonly Brush EasyUiDarkBackground = Brushes.Black;
     internal double WindowReadyMs {get;private set;}
 #if DEBUG
     internal bool AutomatedClose {get;set;}
@@ -44,8 +53,7 @@ public partial class MainWindow : FluentWindow
     internal void ShowSettingsStorage(bool end)=>((SettingsPage)pages.GetService(typeof(SettingsPage))!).ScrollStorage(end);
     private async void SwitchInterface(object sender,RoutedEventArgs e)
     {
-        if(usingEasyUi) ShowNativeInterface();
-        else await ShowEasyUiAsync();
+        await ShowEasyUiAsync();
     }
     internal void ShowNativeInterface()
     {
@@ -55,7 +63,7 @@ public partial class MainWindow : FluentWindow
         EasyUiHost.Visibility=Visibility.Collapsed;
         Navigation.Visibility=NativeNotice.Visibility=NativeToolbar.Visibility=Visibility.Visible;
         if (Navigation.SelectedItem is null) Navigation.Navigate(typeof(WorkbenchPage));
-        InterfaceButton.Content="EasyUI 界面";
+        ApplyWindowAppearance();
     }
     internal async Task<bool> ShowEasyUiAsync()
     {
@@ -74,7 +82,7 @@ public partial class MainWindow : FluentWindow
             EasyUiHost.Visibility=Visibility.Visible;
             Navigation.Visibility=NativeNotice.Visibility=NativeToolbar.Visibility=Visibility.Collapsed;
             usingEasyUi=true;
-            InterfaceButton.Content="原生界面";
+            ApplyWindowAppearance();
             return true;
         }
         catch(Exception exception)
@@ -86,6 +94,44 @@ public partial class MainWindow : FluentWindow
         }
         finally { InterfaceButton.IsEnabled=true; }
     }
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        ViewModel.Appearance.PropertyChanged+=OnAppearanceChanged;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        ViewModel.Appearance.PropertyChanged-=OnAppearanceChanged;
+        base.OnClosed(e);
+    }
+
+    private void OnAppearanceChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if(e.PropertyName==nameof(DesktopAppearance.ThemeAction)) ApplyWindowAppearance();
+    }
+
+    private void ApplyWindowAppearance()
+    {
+        WindowControls.Height=usingEasyUi?32:38;
+        WindowControls.Title=usingEasyUi?string.Empty:Title;
+
+        var minimal=usingEasyUi&&!SystemParameters.HighContrast;
+        if(minimal)
+            Background=ApplicationThemeManager.GetAppTheme()==ApplicationTheme.Dark?EasyUiDarkBackground:EasyUiLightBackground;
+        else
+            SetResourceReference(BackgroundProperty,"ApplicationBackgroundBrush");
+
+        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
+        {
+            var color=minimal?NoWindowBorder:DefaultWindowBorder;
+            DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,WindowBorderColor,in color,sizeof(uint));
+        }
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window,int attribute,in uint value,int size);
+
 #if DEBUG
     internal EasyUiSurface EasyUiForTest=>easyUi??throw new InvalidOperationException("EasyUI 未启动。");
 #endif

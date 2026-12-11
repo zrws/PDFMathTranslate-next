@@ -74,6 +74,13 @@ internal static class EasyUiVerification
         await Click(core,"button","保存并使用");
         await Until(()=>Task.FromResult(vm.ActiveChannelName=="论文翻译渠道"));
         checks["official_model_picker_and_channel_commands"]=true;
+        if(!scenario.GetProperty("workflow_layout_only").GetBoolean())
+        {
+            await VerifyWorkbenchChannelLayout(window,vm,core,root,endpoint);
+            checks["saved_channels_switch_with_correct_models_and_fit_workbench"]=true;
+            await VerifyPrimaryPages(window,core,root);
+            checks["primary_pages_fit_at_both_widths_and_themes"]=true;
+        }
         await Set(core,"API 密钥","owned-discarded-draft-on-navigation");
         await Click(core,"nav a","翻译工作台");
         await Click(core,"nav a","模型渠道");
@@ -291,6 +298,123 @@ internal static class EasyUiVerification
         {
             if(DateTime.UtcNow>=deadline) throw new TimeoutException("等待 EasyUI 交互超时。");
             await Task.Delay(120);
+        }
+    }
+
+    private static async Task VerifyWorkbenchChannelLayout(
+        MainWindow window,WorkbenchViewModel vm,CoreWebView2 core,string root,Uri endpoint)
+    {
+        const string primaryName="论文翻译渠道";
+        const string primaryModel="owned-model-a";
+        string longName=string.Concat(Enumerable.Repeat("超长渠道名称",12));
+        string longModel="gateway/"+new string('M',220);
+        await Click(core,"button","新建");
+        await Until(()=>Task.FromResult(vm.SelectedChannel==null));
+        await Set(core,"渠道名称",longName);
+        await Set(core,"API 地址",new Uri(endpoint,"b/v1/chat/completions").AbsoluteUri);
+        await Set(core,"API 密钥","owned-ui-channel-secret-B");
+        await Set(core,"手动输入模型 ID",longModel);
+        await Click(core,"button","保存并使用");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("已保存并使用") &&
+            vm.ActiveChannelName==longName && vm.ActiveModel==longModel));
+        await Click(core,"button","测试渠道");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("成功")));
+        await ChooseSavedChannel(vm,core,primaryName,primaryModel);
+        await ChooseSavedChannel(vm,core,longName,longModel);
+        await Click(core,"nav a[href='#workbench']","翻译工作台");
+        await Until(()=>Has(core,"h1","翻译工作台"));
+        await Until(()=>Has(core,"main aside",longModel));
+        window.Width=980;
+        window.Height=720;
+        await Task.Delay(500);
+        await Capture(core,root,"14-workbench-after-long-channel.png");
+        var result=await core.ExecuteScriptAsync("""
+            (() => {
+              const aside=document.querySelector('main aside');
+              const action=[...aside.querySelectorAll('button')].find(x=>x.textContent.trim()==='渠道管理');
+              const label=[...aside.querySelectorAll('p[title]')].find(x=>x.title.startsWith('gateway/'));
+              const heading=document.querySelector('main h1');
+              const navigation=document.querySelector('header[role=banner]');
+              if(!action || !label || !heading || !navigation)return 'missing controls';
+              const button=action.getBoundingClientRect(), model=label.getBoundingClientRect();
+              const card=aside.getBoundingClientRect();
+              const issues=[];
+              if(model.right>button.left+1 && model.top<button.bottom && button.top<model.bottom)
+                issues.push('text and action overlap');
+              if(button.right>card.right || button.left<card.left || model.left<card.left)
+                issues.push('channel row overflows its card');
+              if(aside.scrollWidth>aside.clientWidth+2)issues.push('aside overflows');
+              if(heading.getBoundingClientRect().top<navigation.getBoundingClientRect().bottom)
+                issues.push('navigation covers heading');
+              if(document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth+2)
+                issues.push('page overflows');
+              return issues;
+            })()
+            """);
+        if(result!="[]") throw new InvalidOperationException("选择长渠道后工作台内容重叠："+result);
+        window.Width=1380;
+        window.Height=920;
+        await Click(core,"button","渠道管理");
+        await Until(()=>Has(core,"h1","模型渠道"));
+        await ChooseSavedChannel(vm,core,primaryName,primaryModel);
+    }
+
+    private static async Task ChooseSavedChannel(
+        WorkbenchViewModel vm,CoreWebView2 core,string name,string model)
+    {
+        await Click(core,"main aside button[aria-pressed]",name);
+        await Until(()=>Task.FromResult(vm.SelectedChannel?.Name==name));
+        await Click(core,"button","使用所选渠道");
+        await Until(()=>Task.FromResult(vm.ChannelState.Contains("已切换到") &&
+            vm.ActiveChannelName==name && vm.ActiveModel==model));
+    }
+
+    private static async Task VerifyPrimaryPages(MainWindow window,CoreWebView2 core,string root)
+    {
+        var pages=new (string Route,string Name)[]
+        {
+            ("workbench","翻译工作台"),("results","文档输出"),("glossary","术语表"),
+            ("tasks","任务队列"),("channels","模型渠道"),("calls","调用记录"),("settings","设置")
+        };
+        window.Width=980;
+        window.Height=720;
+        await CheckPages("14-ui-light-cards.png");
+        await Click(core,"[aria-label=切换深色]","");
+        await Until(async()=>await core.ExecuteScriptAsync("document.documentElement.classList.contains('dark')")=="true");
+        window.Width=1380;
+        window.Height=920;
+        await CheckPages("15-ui-dark-cards.png");
+        await Click(core,"[aria-label=切换浅色]","");
+        await Until(async()=>await core.ExecuteScriptAsync("!document.documentElement.classList.contains('dark')")=="true");
+        await Click(core,"nav a[href='#channels']","模型渠道");
+        await Until(()=>Has(core,"h1","模型渠道"));
+
+        async Task CheckPages(string screenshot)
+        {
+            foreach(var (route,name) in pages)
+            {
+                await Click(core,$"nav a[href='#{route}']",name);
+                await Until(()=>Has(core,"h1",name));
+                await Task.Delay(280);
+                var result=await core.ExecuteScriptAsync("""
+                    (() => {
+                      const main=document.querySelector('main');
+                      const nav=document.querySelector('nav');
+                      const heading=main.querySelector('h1');
+                      const issues=[];
+                      if(main.scrollWidth>main.clientWidth+2)issues.push('horizontal content overflow');
+                      if(nav.scrollWidth>nav.clientWidth+2)issues.push('navigation overflow');
+                      if(heading.getBoundingClientRect().top<document.querySelector('header[role=banner]').getBoundingClientRect().bottom)
+                        issues.push('heading behind navigation');
+                      const cards=[...main.querySelectorAll('section')].filter(e=>e.querySelector('h2'));
+                      if(heading.textContent==='设置' && cards.filter(e=>parseFloat(getComputedStyle(e).borderTopLeftRadius)>=16).length<3)
+                        issues.push('settings cards missing');
+                      return issues;
+                    })()
+                    """);
+                if(result!="[]") throw new InvalidOperationException($"{name} 页面布局检查失败：{result}");
+            }
+            await Capture(core,root,screenshot);
         }
     }
 

@@ -130,6 +130,8 @@ doc.save(sys.argv[1])
                 translated=[row for row in rows if row['kind'] in ('translation','terminology')]
                 probes=[row for row in rows if row['kind']=='test']
                 rejected=[c for c in calls if not c['authorization_match']]
+                if not any(c['probe'] and c['prefix']=='b' and c['model'].startswith('gateway/') and c['authorization_match'] for c in calls):
+                    raise AssertionError('Second saved channel did not use its own endpoint, model and credential')
                 if len(rejected)!=1 or not rejected[0]['probe']:
                     raise AssertionError('Expected exactly one deliberately rejected probe')
                 if len(translated)!=sum(not c['probe'] for c in calls) or len(probes)!=sum(c['probe'] for c in calls):

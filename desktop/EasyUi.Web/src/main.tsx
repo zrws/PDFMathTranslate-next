@@ -180,7 +180,14 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
           <Pick name="source" label="源语言" value={state.source} options={state.languages}/><ArrowRight size={13} className="mb-3 text-text-muted"/><Pick name="target" label="目标语言" value={state.target} options={state.targets}/>
         </div>
         <SmoothAccordion items={options} allowMultiple className="divide-border rounded-none border-x-0 bg-transparent [&_button[aria-expanded]]:px-0 [&_button[aria-expanded]>div:first-child]:min-w-0 [&_button[aria-expanded]>div:first-child>div]:truncate"/>
-        <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-xs text-text-muted">翻译渠道</p><p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p>{state.activeModel&&<p className="truncate text-xs text-text-secondary" title={state.activeModel}>{state.activeModel}</p>}</div><Button variant="ghost" size="sm" onClick={()=>go('channels')}>渠道管理</Button></div>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+          <div className="min-w-0">
+            <p className="text-xs text-text-muted">翻译渠道</p>
+            <p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p>
+            {state.activeModel&&<p className="truncate text-xs text-text-secondary" title={state.activeModel}>{state.activeModel}</p>}
+          </div>
+          <Button variant="ghost" size="sm" className="whitespace-nowrap" onClick={()=>go('channels')}>渠道管理</Button>
+        </div>
       </section>
     </aside>
   </div>;
@@ -258,7 +265,10 @@ function Settings({state}:{state:State}) {
   return <div className="grid gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name="useSourceDirectory" label="默认保存到源 PDF 旁边" value={state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div><p className={`${quiet} break-all`}>{state.dataDirectory}</p></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid gap-3 sm:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求数（QPS）" value={state.qps}/></div><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><progress className="h-1.5 w-full" value={state.assetsProgress} max={100} aria-label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action><Action name="downloadUpdate" disabled={!state.canDownloadUpdate}>下载更新</Action><Action name="installUpdate" disabled={!state.canInstallUpdate}>安装已校验的更新</Action></div></section>
-  <div><AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
+  <div className="flex flex-wrap items-center justify-between gap-3">
+    <AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
+    <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>
+  </div>
   </div>;
 }
 
@@ -315,7 +325,7 @@ function App() {
       <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 gap-4">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
-        {showNotice&&<Alert key={state.notice} dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
+        {showNotice&&<Alert key={state.notice} className="wrap-anywhere" dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
         {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='channels'&&<Channels state={state} go={go}/>} {page==='calls'&&<CallHistory key={callTask?.id??'all'} taskId={callTask?.id??''} filename={callTask?.filename??''} running={state.tasks.some(t=>t.status==='running'&&(!callTask||t.id===callTask.id))} onClear={()=>setCallTask(undefined)}/>} {page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
       </motion.div>
     </main>
