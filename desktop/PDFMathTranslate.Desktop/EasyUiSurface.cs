@@ -31,7 +31,7 @@ internal sealed class EasyUiSurface : IDisposable
     {
         this.window=window;
         this.vm=vm;
-        pump=new DispatcherTimer(TimeSpan.FromMilliseconds(160),DispatcherPriority.Background,(_,_)=>SendState(),window.Dispatcher);
+        pump=new DispatcherTimer(TimeSpan.FromMilliseconds(160),DispatcherPriority.Background,(_,_)=>{pump!.Stop();SendState();},window.Dispatcher);
         pump.Stop();
         vm.SettingsSaved+=ResetKey;
         vm.ChannelDraftReset+=ResetKey;
@@ -51,7 +51,7 @@ internal sealed class EasyUiSurface : IDisposable
         set
         {
             active=value;
-            if(value){dirty=true;pump.Start();SendState();}
+            if(value){dirty=true;SendState();}
             else pump.Stop();
         }
     }
@@ -60,8 +60,8 @@ internal sealed class EasyUiSurface : IDisposable
     {
         var folder=Path.Combine(AppContext.BaseDirectory,"easyui");
         if(!File.Exists(Path.Combine(folder,"index.html"))) throw new FileNotFoundException();
-        var home=vm.DataDirectory.Length>0?vm.DataDirectory:RuntimePaths.OptionalEnvironment("PDF2ZH_HOME");
-        if(string.IsNullOrWhiteSpace(home)) throw new InvalidOperationException("应用数据目录尚未就绪。");
+        var root=RuntimePaths.OptionalEnvironment("PDF2ZH_APP_ROOT") ?? AppContext.BaseDirectory;
+        var home=BackendSupervisor.ResolveHome(root);
         var data=Path.Combine(home,"easyui-webview");
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var environment=await CoreWebView2Environment.CreateAsync(userDataFolder:data).WaitAsync(timeout.Token);
@@ -147,9 +147,15 @@ internal sealed class EasyUiSurface : IDisposable
         task.ArticleKey,task.ArticleTitle,task.CreatedLabel,task.ChannelName,task.Languages,task.Kinds,task.SavedFiles
     };
 
-    private void Invalidate(object? sender,PropertyChangedEventArgs args)=>dirty=true;
-    private void InvalidateCollection(object? sender,NotifyCollectionChangedEventArgs args)=>dirty=true;
-    private void ResetKey(){keyReset++;dirty=true;}
+    private void ScheduleState()
+    {
+        dirty=true;
+        if(active&&!pump.IsEnabled) pump.Start();
+    }
+
+    private void Invalidate(object? sender,PropertyChangedEventArgs args)=>ScheduleState();
+    private void InvalidateCollection(object? sender,NotifyCollectionChangedEventArgs args)=>ScheduleState();
+    private void ResetKey(){keyReset++;ScheduleState();}
 
     private async void Receive(object? sender,CoreWebView2WebMessageReceivedEventArgs args)
     {

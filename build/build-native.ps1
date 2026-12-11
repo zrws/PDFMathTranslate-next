@@ -55,11 +55,17 @@ if($LASTEXITCODE){throw '哈希锁依赖同步失败'}
 if($LASTEXITCODE){throw '锁定 NuGet 还原失败'}
 & $DotnetExe publish desktop/PDFMathTranslate.Desktop -c Release -r win-x64 --self-contained false --no-restore -o $payload
 if($LASTEXITCODE){throw 'WPF Release 构建失败'}
-function Copy-Tree([string]$From,[string]$To,[string[]]$Extra=@()){
-    & robocopy $From $To /E /MT:4 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XF *.pyc *.map /XD __pycache__ .pytest_cache tests test @Extra
+function Copy-Tree([string]$From,[string]$To,[string[]]$OmittedDirectories=@(),[string[]]$OmittedFiles=@()){
+    & robocopy $From $To /E /MT:4 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XF *.pyc *.map @OmittedFiles /XD __pycache__ .pytest_cache tests test @OmittedDirectories
     if($LASTEXITCODE -lt 0 -or $LASTEXITCODE -ge 8){throw "复制失败：$From，退出码 $LASTEXITCODE"}
 }
-Copy-Tree $PythonRoot (Join-Path $payload ('uv-python/'+(Split-Path -Leaf $PythonRoot)))
+# This WPF distribution runs preinstalled Python modules. The CPython SDK and
+# Tcl/Tk development tools are not used at runtime.
+$pythonOmittedDirs=@('include','libs','tcl','Lib/idlelib','Lib/tkinter','Lib/ensurepip') |
+    ForEach-Object {Join-Path $PythonRoot $_}
+$pythonOmittedFiles=@('_tkinter.pyd','tcl86t.dll','tk86t.dll') |
+    ForEach-Object {Join-Path $PythonRoot ('DLLs/'+$_)}
+Copy-Tree $PythonRoot (Join-Path $payload ('uv-python/'+(Split-Path -Leaf $PythonRoot))) $pythonOmittedDirs $pythonOmittedFiles
 $packages=Join-Path $payload 'uv-tools/pdf2zh-next/Lib/site-packages'
 Copy-Tree (Join-Path $venv 'Lib/site-packages') $packages
 & $python build/apply-engine-patches.py --site-packages $packages
@@ -68,7 +74,7 @@ if($LASTEXITCODE){throw 'BabelDOC 锁定补丁失败'}
 if($LASTEXITCODE){throw '产品源码集合或哈希核验失败'}
 # The optional Gradio UI is not the shipped native interface. This matches the
 # previous slim distribution; it is not counted as a new size reduction.
-$removed=@()
+$removed=@(@{path='uv-python CPython SDK and Tcl/Tk';reason='WPF uses the locked, preinstalled Python runtime';omitted=@('include','libs','tcl','Lib/idlelib','Lib/tkinter','Lib/ensurepip','DLLs/_tkinter.pyd','DLLs/tcl86t.dll','DLLs/tk86t.dll')})
 & (Join-Path $venv 'Scripts/python.exe') build/package-audit.py --site-packages $packages --output (Join-Path $output 'dependency-graph.json')
 if($LASTEXITCODE){throw '运行依赖图审计失败'}
 Get-ChildItem -LiteralPath $packages -Directory | Where-Object {$_.Name -in @('gradio','gradio_client','gradio_pdf') -or $_.Name -match '^gradio(-|_client-|_pdf-).*\.dist-info$'} | ForEach-Object {

@@ -171,7 +171,7 @@ async def probe(profile,key,models=False,record=None):
     if not base:raise ValueError('请先填写该渠道的 API 地址。')
     if not models and not profile.get('model'):raise ValueError('请先探测并选择模型，或手动填写模型名称。')
     if not PROBE_SLOTS.acquire(blocking=False):raise ValueError('已有渠道探测正在进行，请稍后重试。')
-    started=time.monotonic()
+    started=time.perf_counter()
     event={'started':time.time(),'status':'error','code':'invalid_response'}
     ollama = service == 'Ollama'
     try:
@@ -213,7 +213,7 @@ async def probe(profile,key,models=False,record=None):
             ids=sorted({p[key_field] for p in data[field] if isinstance(p,dict) and isinstance(p.get(key_field),str) and 0<len(p[key_field])<=256})[:500]
             if not ids:raise ValueError('渠道没有提供可用模型，请手动填写模型或检查权限。')
             event.update(status='ok',code='')
-            return {'models':ids,'message':f'已发现 {len(ids)} 个模型。','latency_ms':round((time.monotonic()-started)*1000)}
+            return {'models':ids,'message':f'已发现 {len(ids)} 个模型。','latency_ms':round((time.perf_counter()-started)*1000)}
         choices=data.get('choices') if isinstance(data,dict) else None
         message=choices[0].get('message') if isinstance(choices,list) and choices and isinstance(choices[0],dict) else None
         if ollama and isinstance(data,dict):
@@ -226,12 +226,12 @@ async def probe(profile,key,models=False,record=None):
             event.update(input_tokens=data.get('prompt_eval_count'),output_tokens=data.get('eval_count'))
         elif isinstance(usage,dict):
             event.update(input_tokens=usage.get('prompt_tokens'),output_tokens=usage.get('completion_tokens'))
-        return {'message':'渠道与所选模型测试成功。','latency_ms':round((time.monotonic()-started)*1000)}
+        return {'message':'渠道与所选模型测试成功。','latency_ms':round((time.perf_counter()-started)*1000)}
     except asyncio.CancelledError:
         event.update(status='cancelled',code='cancelled')
         raise
     finally:
         PROBE_SLOTS.release()
         if record is not None:
-            event['duration']=round((time.monotonic()-started)*1000)
+            event['duration']=round((time.perf_counter()-started)*1000)
             record(event)

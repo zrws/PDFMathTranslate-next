@@ -9,7 +9,7 @@ namespace PDFMathTranslate.Desktop;
 public partial class MainWindow : FluentWindow
 {
     public WorkbenchViewModel ViewModel { get; } = new();
-    private readonly SettingsPage settingsPage;
+    private readonly PageProvider pages;
     private EasyUiSurface? easyUi;
     private bool usingEasyUi;
     internal double WindowReadyMs {get;private set;}
@@ -19,28 +19,29 @@ public partial class MainWindow : FluentWindow
     public MainWindow()
     {
         InitializeComponent(); DataContext=ViewModel;
-        settingsPage=new SettingsPage(ViewModel);
-        var pages=new Dictionary<Type,object> { [typeof(WorkbenchPage)]=new WorkbenchPage(ViewModel),[typeof(TasksPage)]=new TasksPage(ViewModel),[typeof(ResultsPage)]=new ResultsPage(ViewModel),[typeof(SettingsPage)]=settingsPage,[typeof(GlossaryPage)]=new GlossaryPage(ViewModel) };
-        foreach(var page in pages.Values.Cast<Page>()) page.SetBinding(FrameworkElement.HeightProperty,new Binding(nameof(ActualHeight)){Source=Navigation,Mode=BindingMode.OneWay});
-        Navigation.SetServiceProvider(new PageProvider(pages));
+        pages=new PageProvider(this);
+        Navigation.SetServiceProvider(pages);
         Navigation.Navigating+=(_,_)=>{if(!usingEasyUi) ViewModel.DiscardChannelCredentialDraft();};
         Loaded+=async (_,_)=> {
             WindowReadyMs=(DateTime.UtcNow-System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime()).TotalMilliseconds;
-            Navigation.Navigate(typeof(WorkbenchPage)); await ViewModel.InitializeAsync();
 #if DEBUG
             var args=Environment.GetCommandLineArgs(); var index=Array.IndexOf(args,"--ui-test");
             if(index>=0 && index+1<args.Length)
             {
+                Navigation.Navigate(typeof(WorkbenchPage));
+                await ViewModel.InitializeAsync();
                 await NativeUiVerification.RunAsync(this,ViewModel,args[index+1]);
                 return;
             }
 #endif
+            var backend = ViewModel.InitializeAsync();
             await ShowEasyUiAsync();
+            await backend;
         };
         Closing+=OnClosing;
     }
     internal void ShowPage(Type page)=>Navigation.Navigate(page);
-    internal void ShowSettingsStorage(bool end)=>settingsPage.ScrollStorage(end);
+    internal void ShowSettingsStorage(bool end)=>((SettingsPage)pages.GetService(typeof(SettingsPage))!).ScrollStorage(end);
     private async void SwitchInterface(object sender,RoutedEventArgs e)
     {
         if(usingEasyUi) ShowNativeInterface();
@@ -53,6 +54,7 @@ public partial class MainWindow : FluentWindow
         usingEasyUi=false;
         EasyUiHost.Visibility=Visibility.Collapsed;
         Navigation.Visibility=NativeNotice.Visibility=NativeToolbar.Visibility=Visibility.Visible;
+        if (Navigation.SelectedItem is null) Navigation.Navigate(typeof(WorkbenchPage));
         InterfaceButton.Content="EasyUI 界面";
     }
     internal async Task<bool> ShowEasyUiAsync()
@@ -95,5 +97,23 @@ public partial class MainWindow : FluentWindow
         if(ViewModel.Store.Tasks.Any(x=>!x.Terminal) && MessageBox.Show("仍有任务尚未完成。退出会中断翻译，是否退出？","退出 PDFMathTranslate",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes) { e.Cancel=true;return; }
         easyUi?.Dispose();ViewModel.Dispose();
     }
-    private sealed class PageProvider(Dictionary<Type,object> pages) : IServiceProvider { public object? GetService(Type type)=>pages.GetValueOrDefault(type); }
+    private sealed class PageProvider(MainWindow window) : IServiceProvider
+    {
+        private readonly Dictionary<Type, Page> cache = [];
+        public object? GetService(Type type)
+        {
+            if (cache.TryGetValue(type, out var cached)) return cached;
+            var vm = window.ViewModel;
+            Page? page = type == typeof(WorkbenchPage) ? new WorkbenchPage(vm)
+                : type == typeof(TasksPage) ? new TasksPage(vm)
+                : type == typeof(ResultsPage) ? new ResultsPage(vm)
+                : type == typeof(SettingsPage) ? new SettingsPage(vm)
+                : type == typeof(GlossaryPage) ? new GlossaryPage(vm) : null;
+            if (page is null) return null;
+            page.SetBinding(FrameworkElement.HeightProperty, new Binding(nameof(ActualHeight))
+                { Source=window.Navigation, Mode=BindingMode.OneWay });
+            cache.Add(type, page);
+            return page;
+        }
+    }
 }

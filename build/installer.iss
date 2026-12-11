@@ -49,7 +49,7 @@ OutputDir={#InstallerOutputDir}
 OutputBaseFilename=PDFMathTranslate-Setup-{#AppVersion}
 SetupIconFile=..\launcher\Assets\app.ico
 Compression=lzma2/normal
-SolidCompression=no
+SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=no
@@ -106,8 +106,9 @@ Name: "startmenu"; Description: "创建开始菜单快捷方式"; GroupDescripti
 
 [Files]
 ; 精简便携运行环境（新界面、单套 Python、运行依赖和 version.json）
-Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
+; PrepareToInstall reads this file before extraction, so keep it at the front of the stream.
 Source: "{#PayloadRoot}\owned-files.tsv"; Flags: dontcopy
+Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall sortfilesbyextension
 
 [Icons]
 Name: "{group}\PDFMathTranslate"; Filename: "{app}\PDFMathTranslate.exe"; Tasks: startmenu

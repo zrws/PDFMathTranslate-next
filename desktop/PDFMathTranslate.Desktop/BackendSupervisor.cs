@@ -23,14 +23,16 @@ public sealed class BackendSupervisor : IDisposable
         catch{Dispose();throw;}
         finally{startup.Release();}
     }
+    internal static string ResolveHome(string root) => Path.GetFullPath(
+        RuntimePaths.OptionalEnvironment("PDF2ZH_HOME") ?? (File.Exists(Path.Combine(root, "portable.marker"))
+            ? Path.Combine(root, "home") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PDFMathTranslate")));
+
     private async Task<BackendClient> StartCoreAsync(CancellationToken ct)
     {
         Dispose();
         var root = RuntimePaths.OptionalEnvironment("PDF2ZH_APP_ROOT") ?? AppContext.BaseDirectory;
         var runtime = RuntimePaths.OptionalEnvironment("PDF2ZH_RUNTIME_ROOT") ?? root;
-        Home = RuntimePaths.OptionalEnvironment("PDF2ZH_HOME") ?? (File.Exists(Path.Combine(root, "portable.marker"))
-            ? Path.Combine(root, "home") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PDFMathTranslate"));
-        Home = Path.GetFullPath(Home);
+        Home = ResolveHome(root);
         Directory.CreateDirectory(Home);
         var candidates = Directory.Exists(Path.Combine(runtime, "uv-python")) ? Directory.GetDirectories(Path.Combine(runtime, "uv-python")) : [];
         var python = candidates.Where(x => Version.TryParse(Path.GetFileName(x).Split('-').ElementAtOrDefault(1), out var v) && v.Build >= 0)

@@ -49,7 +49,7 @@ def translation_call(translator, text):
     if _emit is None or text is None:
         yield
         return
-    started = time.monotonic()
+    started = time.perf_counter()
     event = {"type": "model_call", "kind": getattr(translator, "desktop_call_kind", "translation"), "model": getattr(translator, "model", "") or "",
              "started": time.time(), "status": "ok"}
     token = _in_flight.set(event)
@@ -60,7 +60,7 @@ def translation_call(translator, text):
         raise
     finally:
         _in_flight.reset(token)
-        event["duration"] = round((time.monotonic() - started) * 1000)
+        event["duration"] = round((time.perf_counter() - started) * 1000)
         with suppress(OSError, ValueError):
             _emit(event)
 

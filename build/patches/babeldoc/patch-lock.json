@@ -15,7 +15,7 @@
       "file": "0002-native-worker-thread-budgets.patch",
       "files": [
         {
-          "patched_sha256": "E56941E27BA259CFE13DD60539F5057D31EBE34A9AFF793C56EA18400D25ED9D",
+          "patched_sha256": "4C03A4D98FA72EAEFAA0B6D5EA2D2860A5D9D30BE789585C2E0D346AD876B6B0",
           "original_sha256": "1D4F19D4038DF4AB19B82636C8581992917CA32E8B4A4237F67540244617A6DE",
           "path": "babeldoc/docvision/doclayout.py"
         },
@@ -25,10 +25,16 @@
           "path": "babeldoc/format/pdf/document_il/midend/layout_parser.py"
         }
       ]
-    }
-    ,{
-      "file":"0003-native-lightweight-pdf-spawn.patch",
-      "files":[{"path":"babeldoc/format/pdf/document_il/backend/pdf_creater.py","original_sha256":"67572926C787A2AF47D51C639EFB965245B08F1B6000BEC5262BAB1B04B4BFB5","patched_sha256":"E478B59421097D58E8D14C95261ECC3FB5774D050668682DF3F5262C3CD1F043"}]
+    },
+    {
+      "file": "0003-native-lightweight-pdf-spawn.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/backend/pdf_creater.py",
+          "original_sha256": "67572926C787A2AF47D51C639EFB965245B08F1B6000BEC5262BAB1B04B4BFB5",
+          "patched_sha256": "E478B59421097D58E8D14C95261ECC3FB5774D050668682DF3F5262C3CD1F043"
+        }
+      ]
     }
   ]
 }
