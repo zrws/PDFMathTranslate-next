@@ -1,0 +1,21 @@
+{
+  "exe": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\升级293验收-cd220d6ba0\\PDFMathTranslate.exe",
+  "pid": 14084,
+  "baseline": false,
+  "passed": true,
+  "assets_ready": true,
+  "dwm_border_status": -2147024809,
+  "dwm_border_color": 0,
+  "top_drag_hit": 2,
+  "visible_bounds": [
+    70,
+    40,
+    1640,
+    984
+  ],
+  "left_resize_hit": 10,
+  "window_state_verified": true,
+  "native_fallback_visible": true,
+  "easyui_restored": true,
+  "exit": 0
+}

@@ -12,3 +12,8 @@
 
 - 从 GitHub 重新下载公开 2.9.2，核对发布资产和更新清单的 SHA-256 与字节数，再用原安装标识安装到隔离目录。[公开基线](public-baseline.json) · [正式 2.9.2 安装](baseline-install.json) · [2.9.2 首次检查更新](baseline-window-current.json)
 - 发布前在隔离目录执行 2.9.2 到候选包的覆盖安装，不指定新安装位置，核对安装后的程序文件、用户测试文件和正常启动，最后验证中文卸载。[覆盖安装记录](upgrade.json) · [独立复审](independent-review.md)
+
+## 公开发布和更新源
+
+- [GitHub Release](https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.9.3) 的标签指向本次修复提交，更新清单列出正式安装包的 SHA-256 和大小。[匿名下载校验](public-update.json) · [更新服务从 2.9.2 下载验证](public-updater-client.json)
+- 单独用实际安装的 2.9.2 在已开启自动检查更新的情况下演练。从启动自动发现、后台下载和校验，到使用「安装已校验的更新」触发安装、检查同目录的 2.9.3，以及再次启动和卸载。[应用内更新记录](updater-ui.json) · [最终安装检查](public-upgrade.json) · [正式版启动记录](public-upgrade-window.json)

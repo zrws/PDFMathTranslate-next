@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "from_version": "2.9.2",
+  "to_version": "2.9.3",
+  "baseline_exe_sha256": "7AF113A2AEE290B9D2C8B430A2A303825578DBC6F2646EB18B2438F791F8C464",
+  "baseline_dll_sha256": "2CE55C82E60DF8EE061C1C72C125B5FFA57D363CC46145780FB885E1B719A5B4",
+  "installer_sha256": "09DBB4DAA14F331445F48AE6C40C2BDF28919A3760C8A4F60B155E51DA095354",
+  "app_pid": 24956,
+  "startup_check_discovered": true,
+  "discovery_text": "发现 2.9.3，可下载更新。",
+  "download_text": "更新已下载并通过校验，可安装。",
+  "download_size": 192805277,
+  "got_verified_github_asset": true,
+  "installer_name": "PDFMathTranslate-Setup-2.9.3-d5a5f3d92e324ff9ad8002ff9d30906f.exe",
+  "old_process_exit": 0,
+  "registered_version": "2.9.3",
+  "same_install_directory": true
+}
