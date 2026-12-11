@@ -19,6 +19,8 @@ internal sealed class EasyUiSurface : IDisposable
     private readonly MainWindow window;
     private readonly WorkbenchViewModel vm;
     private readonly DispatcherTimer pump;
+    // Upload IDs include an eight-character prefix, up to 176 Unicode characters and the PDF suffix.
+    private const int MaxDocumentIdLength = 400;
     private CancellationTokenSource? preview;
     private string? previousSnapshot;
     private bool connected;
@@ -192,8 +194,8 @@ internal sealed class EasyUiSurface : IDisposable
             case "modelCalls":
                 return await vm.ReadCallsAsync(Text(data,"taskId",80),data.GetProperty("before").GetInt64(),data.GetProperty("failures").GetBoolean());
             case "field": SetField(Text(data,"field",40),data.GetProperty("value"));break;
-            case "selectFile": vm.SelectedFile=vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80));break;
-            case "removeFile": vm.RemoveFileCommand.Execute(vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",80)));break;
+            case "selectFile": vm.SelectedFile=vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",MaxDocumentIdLength));break;
+            case "removeFile": vm.RemoveFileCommand.Execute(vm.Files.FirstOrDefault(x=>x.Id==Text(data,"id",MaxDocumentIdLength)));break;
             case "previewTask":
                 var taskToPreview=vm.Store.Tasks.FirstOrDefault(x=>x.Id==Text(data,"id",80));
                 if(taskToPreview==null) throw new InvalidOperationException("找不到要预览的任务。");
@@ -242,7 +244,7 @@ internal sealed class EasyUiSurface : IDisposable
             case "preview":
                 var translated=data.GetProperty("output").GetBoolean();
                 var identity=vm.SelectedFile?.Id ?? vm.SelectedTask?.Id;
-                if(identity!=Text(data,"identity",80) || translated && (vm.SelectedFile!=null || vm.SelectedTask?.Status!="done"))
+                if(identity!=Text(data,"identity",MaxDocumentIdLength) || translated && (vm.SelectedFile!=null || vm.SelectedTask?.Status!="done"))
                     throw new InvalidOperationException("预览目标已变更。");
                 preview?.Cancel();
                 preview?.Dispose();

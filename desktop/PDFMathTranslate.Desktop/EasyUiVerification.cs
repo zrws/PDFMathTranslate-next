@@ -117,6 +117,7 @@ internal static class EasyUiVerification
         await Until(()=>Task.FromResult(vm.Files.Count==3&&!vm.ImportBusy),90);
         checks["official_file_input_imports_three_real_pdfs"]=vm.Files.All(x=>Path.IsPathFullyQualified(x.SourceDirectory));
         if(!(bool)checks["official_file_input_imports_three_real_pdfs"]) throw new InvalidOperationException("PDF 原路径丢失。");
+        await VerifyLongPdf(window,vm,core,root,samples,checks);
         await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[1]));
         await Until(()=>Has(core,"section[aria-label='文档预览'] h2",Path.GetFileName(samples[1])));
         await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[0]));
@@ -258,6 +259,71 @@ internal static class EasyUiVerification
         checks["third_party_gateway_scoped_usage_failure_filter"]=true;
         var result=await vm.TestApi.JsonAsync("api/tasks");
         File.WriteAllText(Path.Combine(root,"actual-tasks.json"),result.GetRawText());
+    }
+
+    private static async Task VerifyLongPdf(MainWindow window,WorkbenchViewModel vm,CoreWebView2 core,
+        string root,string[] samples,Dictionary<string,object> checks)
+    {
+        const string preview="section[aria-label='文档预览']";
+        var filename=Path.GetFileName(samples[2]);
+        var longFile=vm.Files.Single(f=>f.Filename==filename);
+        await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[1]));
+        await Until(()=>Task.FromResult(vm.SelectedFile?.Id!=longFile.Id));
+        await Click(core,"button[aria-label]","预览 "+filename);
+        await Until(()=>Task.FromResult(vm.SelectedFile?.Id==longFile.Id));
+        await VerifySource(core,vm);
+        await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('img[alt=\"PDF 第 1 页\"]')?.naturalWidth > 0")=="true");
+        foreach(var width in new[]{980,1380})
+        {
+            window.Width=width;
+            window.Height=920;
+            await CheckLayout(core);
+            var issues=await core.ExecuteScriptAsync("""
+                (() => {
+                    const preview=document.querySelector('section[aria-label="文档预览"]');
+                    const upload=document.querySelector('section[aria-label="文件导入"]');
+                    const sidebar=preview.parentElement.nextElementSibling.getBoundingClientRect();
+                    const outside = [...preview.children, upload.firstElementChild].some(node => {
+                        const box = node.getBoundingClientRect();
+                        return box.bottom>sidebar.top && box.top<sidebar.bottom && box.right>sidebar.left+1;
+                    });
+                    const title=preview.querySelector('h2');
+                    const heading=title.parentElement.getBoundingClientRect();
+                    const action=preview.querySelector('button[aria-label="适合宽度"]').getBoundingClientRect();
+                    return outside || action.right>heading.right+1 || title.getBoundingClientRect().right>action.left ||
+                        title.title!==title.textContent || title.scrollWidth<=title.clientWidth ||
+                        getComputedStyle(title).textOverflow!=='ellipsis';
+                })()
+                """);
+            if(issues!="false") throw new InvalidOperationException($"长文件名越过工作台列宽（{width}）。");
+            await Capture(core,root,$"16-long-filename-{width}.png");
+        }
+        checks["long_filename_selects_and_renders_inside_workbench"]=true;
+
+        // The upload belongs to the isolated test profile, never a user's source PDF.
+        var uploaded=Path.Combine(vm.DataDirectory,"work","uploads",longFile.Id);
+        var held=uploaded+".held";
+        await Click(core,"button[aria-label]","预览 "+Path.GetFileName(samples[1]));
+        await Until(()=>Task.FromResult(vm.SelectedFile?.Id!=longFile.Id));
+        File.Move(uploaded,held);
+        try
+        {
+            await Click(core,"button[aria-label]","预览 "+filename);
+            await Until(()=>Has(core,preview,"暂时无法预览这一页。"));
+            var controls=await core.ExecuteScriptAsync("document.querySelector('section[aria-label=文档预览] form')===null");
+            if(controls!="true") throw new InvalidOperationException("预览失败时显示了页码控件。");
+            await Capture(core,root,"17-preview-retry.png");
+        }
+        finally { File.Move(held,uploaded); }
+        await Click(core,preview+" button","重试预览");
+        await VerifySource(core,vm);
+        checks["preview_retry_recovers_without_invalid_page_count"]=true;
+
+        await Click(core,"button[aria-label]","移除 "+filename);
+        await Until(()=>Task.FromResult(vm.Files.Count==2 && vm.Files.All(f=>f.Id!=longFile.Id)));
+        await vm.ImportAsync([samples[2]]);
+        await Until(()=>Task.FromResult(vm.Files.Count==3 && vm.SelectedFile?.Filename==filename));
+        checks["long_filename_can_be_removed_and_reimported"]=true;
     }
 
     private static async Task VerifyTranslatedPreview(CoreWebView2 core,WorkbenchViewModel vm,TaskRow task,string root,Dictionary<string,object> checks)

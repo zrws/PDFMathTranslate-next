@@ -90,7 +90,8 @@ function Preview({state,task}:{state:State;task?:Task}) {
   const [output,setOutput]=useState(false);
   const [fitWidth,setFitWidth]=useState(false);
   const [frame,setFrame]=useState<{image:string;page:number;pages:number}|null>(null);
-  const [error,setError]=useState('');
+  const [failed,setFailed]=useState(false);
+  const [retry,setRetry]=useState(0);
   const [pageInput,setPageInput]=useState('1');
   const file=state.files.find(item=>item.id===state.selectedFile);
   const translated=output && !file && task?.status==='done';
@@ -99,35 +100,43 @@ function Preview({state,task}:{state:State;task?:Task}) {
   useEffect(()=>{setPage(1);},[identity,output]);
   useEffect(()=>{setPageInput(String(frame?.page??page));},[page,frame?.page]);
   useEffect(()=>{
-    let cancelled=false;setFrame(null);setError('');
-    if(valid) void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity}).then(value=>{if(!cancelled)setFrame(value);}).catch(()=>{if(!cancelled)setError('暂时无法预览这一页。');});
+    setFrame(null);
+    setFailed(false);
+    if(!valid)return;
+    let cancelled=false;
+    void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity}).then(value=>{
+      if(cancelled)return;
+      if(value)setFrame(value);
+      else setFailed(true);
+    }).catch(()=>{if(!cancelled)setFailed(true);});
     return()=>{cancelled=true;};
-  },[valid,identity,page,translated]);
+  },[valid,identity,page,translated,retry]);
   const title=file?.filename || task?.filename || '文档预览';
-  return <section className="grid min-w-0 gap-3" aria-label="文档预览">
-    <div className="flex min-h-9 items-center justify-between gap-4">
+  return <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" aria-label="文档预览">
+    <div className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
       <h2 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h2>
       <div className="flex shrink-0 items-center gap-2">
         {!file && task?.status==='done' && <StretchSwitch checked={translated} onChange={setOutput} label="译文"/>}
         <Button size="icon" variant="ghost" aria-label={fitWidth?'适合整页':'适合宽度'} title={fitWidth?'适合整页':'适合宽度'} onClick={()=>setFitWidth(!fitWidth)}>{fitWidth?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</Button>
       </div>
     </div>
-    <div className={"h-[clamp(20rem,56vh,48rem)] overflow-auto rounded-lg bg-surface-raised p-4 " + (fitWidth ? "" : "flex items-center justify-center")}>
-      {frame?<img className={fitWidth ? "mx-auto block h-auto w-full shadow-sm" : "block max-h-full max-w-full object-contain shadow-sm"} src={frame.image} alt={`PDF 第 ${frame.page} 页`}/>:<p className="text-sm text-text-secondary">{error||'正在读取预览…'}</p>}
+    <div className={"min-w-0 h-[clamp(20rem,56vh,48rem)] overflow-auto rounded-lg bg-surface-raised p-4 " + (fitWidth && frame && !failed ? "" : "flex items-center justify-center")}>
+      {frame && !failed?<img className={fitWidth ? "mx-auto block h-auto w-full shadow-sm" : "block max-h-full max-w-full object-contain shadow-sm"} src={frame.image} alt={`PDF 第 ${frame.page} 页`} onError={()=>setFailed(true)}/>
+        :failed?<Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={()=>setRetry(value=>value+1)}>重试预览</Button>}>暂时无法预览这一页。</Alert>
+        :<p role="status" className="text-sm text-text-secondary">{valid?'正在读取预览…':'请选择要预览的文档。'}</p>}
     </div>
-    <form className="flex items-center justify-center gap-2" onSubmit={event=>{
+    {frame && !failed && <form className="flex items-center justify-center gap-2" onSubmit={event=>{
       event.preventDefault();
-      if(!frame)return;
       const requested=/^\d+$/.test(pageInput)?Number(pageInput):frame.page;
       const next=Math.max(1,Math.min(requested,frame.pages));
       setPageInput(String(next));setPage(next);
     }}>
-      <Button type="button" size="icon" variant="secondary" aria-label="上一页" disabled={!frame||frame.page<=1} onClick={()=>setPage(frame!.page-1)}><ChevronLeft size={16}/></Button>
-      <div className="w-16 shrink-0"><Input className="text-center tabular-nums" aria-label="预览页码" inputMode="numeric" maxLength={6} value={pageInput} disabled={!frame} onChange={event=>setPageInput(event.target.value)}/></div>
-      <span className="whitespace-nowrap text-sm tabular-nums">/ {frame?.pages??0}</span>
-      <Button className="whitespace-nowrap" type="submit" size="sm" variant="secondary" disabled={!frame}>跳转</Button>
-      <Button type="button" size="icon" variant="secondary" aria-label="下一页" disabled={!frame||frame.page>=frame.pages} onClick={()=>setPage(frame!.page+1)}><ChevronRight size={16}/></Button>
-    </form>
+      <Button type="button" size="icon" variant="secondary" aria-label="上一页" disabled={frame.page<=1} onClick={()=>setPage(frame.page-1)}><ChevronLeft size={16}/></Button>
+      <div className="w-16 shrink-0"><Input className="text-center tabular-nums" aria-label="预览页码" inputMode="numeric" maxLength={6} value={pageInput} onChange={event=>setPageInput(event.target.value)}/></div>
+      <span className="whitespace-nowrap text-sm tabular-nums">/ {frame.pages}</span>
+      <Button className="whitespace-nowrap" type="submit" size="sm" variant="secondary">跳转</Button>
+      <Button type="button" size="icon" variant="secondary" aria-label="下一页" disabled={frame.page>=frame.pages} onClick={()=>setPage(frame.page+1)}><ChevronRight size={16}/></Button>
+    </form>}
   </section>;
 }
 
@@ -153,8 +162,8 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
      </div>},
   ];
   return <div className="grid min-w-0 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
-    <div className="grid min-w-0 gap-5">
-      <section aria-label="文件导入" className="grid gap-3">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+      <section aria-label="文件导入" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
         <SpotlightCard data-component="SpotlightCard" {...(state.reduceMotion||systemReduced?{onMouseMove:()=>{}}:{})} className={hasDocument?'rounded-2xl p-2 shadow-sm':'rounded-3xl border-white/70 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-slate-900/80 sm:p-4'}>
         <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
           variant={hasDocument?'compact':'standard'} disabled={!state.ready || state.importBusy} externalCompletedList

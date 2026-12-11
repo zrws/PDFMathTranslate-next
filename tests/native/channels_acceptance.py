@@ -43,7 +43,7 @@ for i in range(int(sys.argv[2])):
 doc.save(sys.argv[1])
 """
     for number,pages in enumerate((7,2,1),1):
-        name='论文'+str(number) if number!=3 else '论文3：跨区域长期观测数据的分组验证与复现记录'.replace('：','-')
+        name='论文'+str(number) if number!=3 else ('Chen_DSL-FIQA_Assessing_Facial_Image_Quality_via_Dual-Set_Degradation_Learning_and_CVPR_2024_paper')
         folder=sandbox/('source-'+str(number));folder.mkdir();path=folder/(name+'.pdf')
         subprocess.run([str(python),'-c',generator,str(path),str(pages),str(number)],env=env,check=True,capture_output=True)
         samples.append(path)
