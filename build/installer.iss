@@ -52,6 +52,7 @@ Compression=lzma2/normal
 SolidCompression=yes
 ; Use the native controls and Windows appearance, with the same brand asset as EasyUI.
 WizardStyle=modern dynamic windows11 hidebevels
+DisableWelcomePage=no
 WizardSmallImageFile=..\desktop\EasyUi.Web\src\assets\app-mark.png
 WizardSmallImageFileDynamicDark=..\desktop\EasyUi.Web\src\assets\app-mark.png
 WizardImageFile=assets\wizard-light.png
