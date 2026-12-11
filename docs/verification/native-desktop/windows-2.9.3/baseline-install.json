@@ -1,0 +1,14 @@
+{
+  "passed": true,
+  "official_version": "2.9.2",
+  "baseline_sha256": "20e11aad90b7ee89ecf5babbe9585ca405bd638f519c130c2052d665093b1923",
+  "installation_exit": 0,
+  "seconds": 205.88,
+  "install_dir": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\升级293验收-cd220d6ba0",
+  "registration": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{7C1F9A3E-52B4-4D6E-9F0A-1B2C3D4E5F60}_is1",
+  "profile": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\升级293验收-cd220d6ba0\\home",
+  "sentinel_sha256": "33A757B73A765F9FF19F7F275489027C88EE405E2DBFEE8F98D77334F2718036",
+  "pdf_sha256": "BE7D8BF6E8B6576A8E58E0BDAD9780392C375EC44A371418A11570D08D82003C",
+  "registry_scope": "current user",
+  "language": "chinesesimplified"
+}

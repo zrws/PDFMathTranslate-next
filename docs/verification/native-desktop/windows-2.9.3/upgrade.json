@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "phase": "preflight",
+  "baseline": "2.9.2",
+  "target": "2.9.3",
+  "official_sha256": "20e11aad90b7ee89ecf5babbe9585ca405bd638f519c130c2052d665093b1923",
+  "candidate_sha256": "09DBB4DAA14F331445F48AE6C40C2BDF28919A3760C8A4F60B155E51DA095354",
+  "isolated_install": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\升级293验收-cd220d6ba0",
+  "language": "chinesesimplified",
+  "baseline_install": 0,
+  "upgrade": {
+    "seconds": 214.31,
+    "code": 0
+  },
+  "version": {
+    "version": "2.9.3",
+    "channel": "stable"
+  },
+  "verified_installed_files": [
+    "PDFMathTranslate.exe",
+    "PDFMathTranslate.dll",
+    "owned-files.tsv",
+    "easyui/index.html",
+    "easyui/assets/app-mark-D1DAwggt.png",
+    "easyui/assets/index-Bx-xp0Fx.js",
+    "easyui/assets/index-DdBZEfma.css"
+  ],
+  "unknown_program_files": 0,
+  "saved_directory_retained": true,
+  "documents_retained": true,
+  "windows_start_verified": true,
+  "uninstall_exit": 0,
+  "user_files_survived_uninstall": true,
+  "uninstall_registration_removed": true,
+  "program_removed": true,
+  "reinstalled_baseline": {
+    "seconds": 145.79,
+    "code": 0
+  },
+  "reinstalled_original_binary": true
+}

@@ -1,0 +1,18 @@
+{
+  "implementation": "92ac4fb8b770a6a506c4279a07ed19fe143d0057",
+  "candidate_build": "8d6cd9b1e331",
+  "workflow": "channels-workflow-5dd9aa96bf",
+  "packaged_workflow_passed": true,
+  "product_identity_passed": true,
+  "installer_sha256": "09DBB4DAA14F331445F48AE6C40C2BDF28919A3760C8A4F60B155E51DA095354",
+  "installer_bytes": 192805277,
+  "official_2_9_2_bytes": 192798617,
+  "product_files": 58,
+  "sampled_python_files": 14,
+  "web_assets": {
+    "app-mark-D1DAwggt.png": "82B8B73661B051EC53664C8BC4A4C513DE2B8CE80F0445CE23383820A75EBF63",
+    "index-Bx-xp0Fx.js": "7E1868AA8521141E27E9E3D0733374D05B32A875A69B12E1C5D9AEAB46F00E38",
+    "index-DdBZEfma.css": "C87A24368B2F95A8CB8A484C6F1C6CB6D3DD528C27505A4172141888B4C03347"
+  },
+  "scope": "Real WPF Debug verification host with the measured bundle and actual final packaged Python"
+}

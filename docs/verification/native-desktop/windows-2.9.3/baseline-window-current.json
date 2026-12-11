@@ -1,0 +1,8 @@
+{
+  "passed": true,
+  "from_version": "2.9.2",
+  "baseline_exe_sha256": "7AF113A2AEE290B9D2C8B430A2A303825578DBC6F2646EB18B2438F791F8C464",
+  "baseline_dll_sha256": "2CE55C82E60DF8EE061C1C72C125B5FFA57D363CC46145780FB885E1B719A5B4",
+  "app_pid": 23216,
+  "installed_2_9_2_uses_public_feed": true
+}
