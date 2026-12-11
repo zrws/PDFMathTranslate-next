@@ -1,0 +1,9 @@
+{
+  "product_commit": "ce73b08dae3d023e4c93b8d033d536a25aaa74ea",
+  "installer_sha256": "ce3f526fcda4bf3295d46e4d5a2451e984e249c32324a7433793c06f376742c2",
+  "installer_size": 192029284,
+  "published_at": "2026-12-11T09:12:17Z",
+  "tag": "v2.9.1",
+  "release_url": "https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.9.1",
+  "feature_branch_head": "3b107710ed47b00de376d9d1b785fb9e2c12448a"
+}

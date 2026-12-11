@@ -22,3 +22,5 @@ BabelDOC 将模型文件直接交给 ONNX Runtime，并从其会话读取原有�
 性能数值为本机受控测试结果。单页 ONNX 合成图未产生检测框，六次的类别和步长元数据一致；三份实际生成的 PDF 用于独立验证工作流。三份 PDF 的回环模型服务用于验证任务、排版和调用记录；线上模型耗时、真实论文翻译质量和 GPU 使用不在本轮测量范围内。
 
 公开 2.9.0 没有程序文件归属清单。覆盖后实测仍保留约 386.72 MiB 的旧文件，中文卸载后隔离安装目录只剩测试 home。下载体积降幅和全新解压载荷不代表覆盖安装当下释放了同等磁盘空间。
+
+正式 v2.9.1 已发布，tag 指向产品源码 ce73b08。公开更新清单和下载安装包均已独立做 SHA-256 对照，生产更新客户端也通过了从正式源发现、下载和校验的流程。[GitHub Release](https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.9.1) · [公开产物校验](public-update.json) · [更新客户端实测](public-updater-client.json) · [独立复审](independent-review.md)

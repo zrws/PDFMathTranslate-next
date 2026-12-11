@@ -1,0 +1,11 @@
+{
+  "installer": "https://github.com/zrws/PDFMathTranslate-next/releases/download/v2.9.1/PDFMathTranslate-Setup-2.9.1.exe",
+  "tag": "v2.9.1",
+  "release": "https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.9.1",
+  "published_at": "2026-12-11T09:12:17Z",
+  "version": "2.9.1",
+  "public_download_verified": true,
+  "sha256": "ce3f526fcda4bf3295d46e4d5a2451e984e249c32324a7433793c06f376742c2",
+  "manifest_url": "https://github.com/zrws/PDFMathTranslate-next/releases/download/v2.9.1/latest.json",
+  "size": 192029284
+}
