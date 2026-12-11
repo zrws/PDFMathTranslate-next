@@ -16,6 +16,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="../../launcher/Assets/app.ico" Link="Assets/app.ico" />
     <PackageReference Include="WPF-UI" Version="[4.3.0]" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
     <PackageReference Include="XamlFlair.WPF" Version="[1.2.13]" />

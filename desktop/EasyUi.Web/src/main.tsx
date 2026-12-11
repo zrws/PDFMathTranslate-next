@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
 import { BookOpen, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
 import { GlassNavbar } from './components/ui/GlassNavbar';
+import appMark from './assets/app-mark.png';
 import { SpotlightCard } from './components/ui/SpotlightCard';
 import { motionTransitions } from './lib/motion-tokens';
 import { AnimatedFileUpload } from './components/ui/AnimatedFileUpload';
@@ -315,7 +316,7 @@ function App() {
   const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
   return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
     <GlassNavbar activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
-      brand={<span className="flex items-center gap-2.5"><BookOpen className="size-5 text-accent-blue"/><span className="hidden font-semibold tracking-tight xl:inline">PDFMathTranslate</span></span>}
+      brand={<span className="flex items-center gap-2.5"><img src={appMark} alt="" width={28} height={28} className="shrink-0"/><span className="hidden font-semibold tracking-tight xl:inline">PDFMathTranslate</span></span>}
       cta={<Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>}/>
     <main key={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
       <header className="flex items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">

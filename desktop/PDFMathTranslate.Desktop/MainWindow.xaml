@@ -3,7 +3,7 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
  xmlns:local="clr-namespace:PDFMathTranslate.Desktop"
- Title="PDFMathTranslate Next" Width="1380" Height="920" MinWidth="980" MinHeight="680"
+ Title="PDFMathTranslate Next" Icon="Assets/app.ico" Width="1380" Height="920" MinWidth="980" MinHeight="680"
  WindowStartupLocation="CenterScreen" ExtendsContentIntoTitleBar="True" WindowBackdropType="None"
  Background="{DynamicResource ApplicationBackgroundBrush}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
  FontFamily="Microsoft YaHei UI" FontSize="14">
@@ -13,7 +13,7 @@
   <Grid x:Name="NativeToolbar" Grid.Row="1" Margin="24,8,24,12">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-    <ui:SymbolIcon Symbol="Translate24" FontSize="26" Margin="0,0,12,0"/>
+    <Image Source="Assets/app.ico" Width="26" Height="26" Margin="0,0,12,0"/>
    <StackPanel><ui:TextBlock Text="PDFMathTranslate Next" FontTypography="BodyStrong"/><ui:TextBlock Text="论文翻译工作区" FontTypography="Caption" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/></StackPanel>
    </StackPanel>
    <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,20,0">
