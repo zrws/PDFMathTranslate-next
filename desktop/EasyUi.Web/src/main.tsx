@@ -156,7 +156,7 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
       <section aria-label="文件导入" className="grid gap-3">
         <SpotlightCard data-component="SpotlightCard" {...(state.reduceMotion||systemReduced?{onMouseMove:()=>{}}:{})} className={hasDocument?'rounded-2xl p-2 shadow-sm':'rounded-3xl border-white/70 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-slate-900/80 sm:p-4'}>
         <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
-          variant={hasDocument?'compact':'standard'} disabled={state.importBusy} externalCompletedList
+          variant={hasDocument?'compact':'standard'} disabled={!state.ready || state.importBusy} externalCompletedList
           dropIcon={hasDocument?undefined:<Files aria-hidden className="size-8 text-blue-600 dark:text-blue-300" strokeWidth={1.5}/>} dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
           uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div></SpotlightCard>
       </section>
@@ -235,6 +235,7 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
   const profile=state.channels.find(item=>item.id===state.selectedChannel);
   const active=!!profile && profile.id===state.activeChannelId;
   const labels:Record<string,string>={OpenAICompatible:'OpenAI 兼容服务 / 自定义网关',AliyunDashScope:'阿里云百炼',Ollama:'Ollama（本地服务）'};
+  if(!state.ready)return <Alert>翻译服务就绪后可编辑模型渠道。</Alert>;
   const endpoint=guide?.defaultUrl || 'https://你的服务地址/v1';
   return <div className="grid gap-4"><section className={`${sectionClass} grid gap-5 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-8`}>
     <aside className="grid min-w-0 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5"><div className="flex justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="min-w-0 justify-start [&>span]:truncate" aria-pressed={channel.id===state.selectedChannel} title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="block truncate">{channel.name}{channel.id===state.activeChannelId?' · 使用中':''}</span></Button>)}<Action name="activateChannel" disabled={!profile||active}>使用所选渠道</Action><Button variant="ghost" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} onClick={()=>{if(window.confirm('删除所选渠道？'))void command('deleteChannel').catch(report);}}>删除所选渠道</Button></aside>
@@ -281,9 +282,9 @@ function App() {
   useEffect(()=>{connect(setState);const listener=(event:Event)=>setError((event as CustomEvent<string>).detail);window.addEventListener('desktop-error',listener);return()=>window.removeEventListener('desktop-error',listener);},[]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',Boolean(state?.dark));},[state?.dark]);
   useEffect(()=>{
-    const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();invoke('browsePdf');}};
+    const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();if(state?.ready)invoke('browsePdf');}};
     window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
-  },[page]);
+  },[page,state?.ready]);
   const go=(next:string)=>{
     document.querySelector('[data-motion]')?.scrollTo(0,0);
     if(page==='channels'&&next!==page)invoke('discardCredential');
