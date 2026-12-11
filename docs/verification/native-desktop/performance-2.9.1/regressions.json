@@ -1,0 +1,12 @@
+{
+  "source_commit": "ce73b08dae3d023e4c93b8d033d536a25aaa74ea",
+  "focused_python_report_sha256": "8DB302B542506584385F72C7E83A71F5AB48EB443D6EAD704F47E72353F402E3",
+  "dotnet_report_sha256": "2F433392AD4C6ECC2DE3DA64C38D585AFB54F382D6163AA30614613A47588CF9",
+  "focused_python_tests": 49,
+  "dotnet_checks": 33,
+  "previous_completed_glass_acceptance": "channels-workflow-1031a19d4e",
+  "new_baseline_repeat": "channels-workflow-0a37c0e285",
+  "new_baseline_repeat_passed": false,
+  "new_baseline_repeat_failure": "论文3-跨区域长期观测数据的分组验证与复现记录.pdf: 翻译完成 ；论文3-跨区域长期观测数据的分组验证与复现记录.pdf: 已取消 ；论文2.pdf: 翻译完成 ；论文1.pdf: 失败 引擎启动或响应超时，请检查服务设置后重试。",
+  "benchmark_workflow_baseline_repeat_used_for_speedup": false
+}

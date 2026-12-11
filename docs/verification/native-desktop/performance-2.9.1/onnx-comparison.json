@@ -1,0 +1,171 @@
+{
+  "scope": "Six fresh Windows Python processes, same locked layout model with four local threads. Import and session init, one synthetic 600x800 page, then a one-second wait included in cumulative CPU.",
+  "results_match": true,
+  "model_sha256": "fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21",
+  "medians": {
+    "old": {
+      "load_ms": 8320.8,
+      "infer_ms": 3030.77,
+      "cpu_ms_running_and_idle": 10796.88,
+      "process_peak_working_set": 445116416
+    },
+    "new": {
+      "load_ms": 6475.37,
+      "infer_ms": 2766.03,
+      "cpu_ms_running_and_idle": 9046.88,
+      "process_peak_working_set": 364929024
+    }
+  },
+  "runs": [
+    {
+      "load_ms": 27533.48,
+      "infer_ms": 3290.73,
+      "cpu_ms_running_and_idle": 10796.88,
+      "process_peak_working_set": 445116416,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "old",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-4l_op0pw",
+      "doclayout_sha256": "e56941e27ba259cfe13dd60539f5057d31ebe34a9aff793c56ea18400d25ed9d"
+    },
+    {
+      "load_ms": 6140.43,
+      "infer_ms": 2766.03,
+      "cpu_ms_running_and_idle": 8671.88,
+      "process_peak_working_set": 364662784,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "new",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-v8hc6gyf",
+      "doclayout_sha256": "4c03a4d98fa72eaefaa0b6d5ea2d2860a5d9d30be789585c2e0d346ad876b6b0"
+    },
+    {
+      "load_ms": 9821.71,
+      "infer_ms": 3545.28,
+      "cpu_ms_running_and_idle": 9125.0,
+      "process_peak_working_set": 364929024,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "new",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-0lpoifhu",
+      "doclayout_sha256": "4c03a4d98fa72eaefaa0b6d5ea2d2860a5d9d30be789585c2e0d346ad876b6b0"
+    },
+    {
+      "load_ms": 8320.8,
+      "infer_ms": 3030.77,
+      "cpu_ms_running_and_idle": 11218.75,
+      "process_peak_working_set": 445521920,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "old",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-zsxkt7kk",
+      "doclayout_sha256": "e56941e27ba259cfe13dd60539f5057d31ebe34a9aff793c56ea18400d25ed9d"
+    },
+    {
+      "load_ms": 7030.46,
+      "infer_ms": 2907.79,
+      "cpu_ms_running_and_idle": 10687.5,
+      "process_peak_working_set": 445030400,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "old",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-1hjlwr7_",
+      "doclayout_sha256": "e56941e27ba259cfe13dd60539f5057d31ebe34a9aff793c56ea18400d25ed9d"
+    },
+    {
+      "load_ms": 6475.37,
+      "infer_ms": 2739.88,
+      "cpu_ms_running_and_idle": 9046.88,
+      "process_peak_working_set": 365944832,
+      "inference": [
+        []
+      ],
+      "names": {
+        "0": "title",
+        "1": "plain text",
+        "2": "abandon",
+        "3": "figure",
+        "4": "figure_caption",
+        "5": "table",
+        "6": "table_caption",
+        "7": "table_footnote",
+        "8": "isolate_formula",
+        "9": "formula_caption"
+      },
+      "stride": 32,
+      "build": "new",
+      "owned_home": "D:\\student\\\u7ffb\u8bd1\\PDFMathTranslate-next\\.local\\perf-layout-profile-mjmvjl1d",
+      "doclayout_sha256": "4c03a4d98fa72eaefaa0b6d5ea2d2860a5d9d30be789585c2e0d346ad876b6b0"
+    }
+  ]
+}

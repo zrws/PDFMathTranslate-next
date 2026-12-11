@@ -1,0 +1,41 @@
+{
+  "runs": [
+    {
+      "dll_sha256": "2F6E18D2A5C722F33E2EC2FF86E7CAABEDD37DD7CA5370077B0ECC6EF39D67C2",
+      "easyui_ms": 16398.0,
+      "wpf_ms": 2795.0,
+      "build": "old"
+    },
+    {
+      "dll_sha256": "46C8B078020911607B1C932FBCD7EFDBC0E55179F4618DFA397EA659A2456547",
+      "easyui_ms": 7153.0,
+      "wpf_ms": 2208.0,
+      "build": "new"
+    },
+    {
+      "dll_sha256": "46C8B078020911607B1C932FBCD7EFDBC0E55179F4618DFA397EA659A2456547",
+      "easyui_ms": 6398.0,
+      "wpf_ms": 2685.0,
+      "build": "new"
+    },
+    {
+      "dll_sha256": "2F6E18D2A5C722F33E2EC2FF86E7CAABEDD37DD7CA5370077B0ECC6EF39D67C2",
+      "easyui_ms": 13004.0,
+      "wpf_ms": 3137.0,
+      "build": "old"
+    },
+    {
+      "dll_sha256": "2F6E18D2A5C722F33E2EC2FF86E7CAABEDD37DD7CA5370077B0ECC6EF39D67C2",
+      "easyui_ms": 9877.0,
+      "wpf_ms": 1733.0,
+      "build": "old"
+    },
+    {
+      "dll_sha256": "46C8B078020911607B1C932FBCD7EFDBC0E55179F4618DFA397EA659A2456547",
+      "easyui_ms": 5509.0,
+      "wpf_ms": 1654.0,
+      "build": "new"
+    }
+  ],
+  "scope": "Six process-cold production launches with isolated WebView profiles and warm OS caches; alternate control and candidate. EasyUI time is the first appearance of the Model Channels navigation hyperlink through UI Automation."
+}

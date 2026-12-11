@@ -1,0 +1,43 @@
+{
+  "source_commit": "ce73b08dae3d023e4c93b8d033d536a25aaa74ea",
+  "workflow": "channels-workflow-ac03615f12",
+  "web_assets": {
+    "index-BePkhi5k.js": "3BDD212A3FC020D2816350521CCA1BF56754CA684BB1D3D7C8EEC980E1E530E8",
+    "index-CTXLT9fb.css": "B15AD7B62AB4FDE21E1C5A922B17B1E0F76F73E080B13730718748AE8F1C14CC"
+  },
+  "official_2_9_0_download_bytes": 326685853,
+  "baseline_glass_download_bytes": 225925261,
+  "candidate_download_bytes": 192029284,
+  "installer_bytes_saved_vs_glass": 33895977,
+  "installer_percent_saved_vs_glass": 15.0,
+  "installer_percent_saved_vs_official": 41.22,
+  "baseline_glass_payload_bytes": 795563282.0,
+  "candidate_payload_bytes": 779477843.0,
+  "startup_web_ui_median_ms": {
+    "baseline": 13004.0,
+    "candidate": 6398.0
+  },
+  "startup_wpf_median_ms": {
+    "baseline": 2795.0,
+    "candidate": 2208.0
+  },
+  "layout_model_medians": {
+    "old": {
+      "load_ms": 8320.8,
+      "infer_ms": 3030.77,
+      "cpu_ms_running_and_idle": 10796.88,
+      "process_peak_working_set": 445116416
+    },
+    "new": {
+      "load_ms": 6475.37,
+      "infer_ms": 2766.03,
+      "cpu_ms_running_and_idle": 9046.88,
+      "process_peak_working_set": 364929024
+    }
+  },
+  "full_workflow_baseline_attempt": "channels-workflow-0a37c0e285 had one translation startup timeout; excluded from improvement comparisons",
+  "size_reduction_passed": true,
+  "early_close_passed": true,
+  "packaged_workflow_passed": true,
+  "upgrade_passed": true
+}

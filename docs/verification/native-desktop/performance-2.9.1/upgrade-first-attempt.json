@@ -1,0 +1,17 @@
+{
+  "passed": false,
+  "official_sha256": "23409b22287dfbe9bbd97aac083d25522ea99effd963cd76d20f061f08728124",
+  "candidate_sha256": "CE3F526FCDA4BF3295D46E4D5A2451E984E249C32324A7433793C06F376742C2",
+  "language": "chinesesimplified",
+  "install_dir": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\性能升级验收-ed9f8f5ea9",
+  "baseline": {
+    "code": 0,
+    "seconds": 225.1
+  },
+  "official_had_owned_manifest": false,
+  "upgrade": {
+    "code": 1,
+    "seconds": 3.12
+  },
+  "error": "升级安装失败"
+}

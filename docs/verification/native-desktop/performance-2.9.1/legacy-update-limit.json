@@ -1,0 +1,7 @@
+{
+  "scope": "legacy updater source extracted from the public tag and compiled with local HTTP fixture; not an execution of the published launcher binary",
+  "tag_source_sha256": "5555A13327A0E9EFB14A2C39792B26BB528422EC59269F8A61C1E7D79E7436AF",
+  "win32_code": 32,
+  "sharing_violation_reproduced": true,
+  "public_tag": "99013fee13202845d84aafad584b5e397b6194a7"
+}

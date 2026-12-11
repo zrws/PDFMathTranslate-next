@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "id": "071788f6695d",
+  "version": "2.9.1",
+  "channel": "stable",
+  "source_commit": "ce73b08dae3d023e4c93b8d033d536a25aaa74ea",
+  "source_dirty": false,
+  "sdk": "10.0.403",
+  "python": "Python 3.12.13",
+  "payload": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\build-native-071788f6695d\\payload",
+  "payload_files": 14824,
+  "payload_bytes": 779477843.0,
+  "removed": [
+    {
+      "omitted": [
+        "include",
+        "libs",
+        "tcl",
+        "Lib/idlelib",
+        "Lib/tkinter",
+        "Lib/ensurepip",
+        "DLLs/_tkinter.pyd",
+        "DLLs/tcl86t.dll",
+        "DLLs/tk86t.dll"
+      ],
+      "reason": "WPF uses the locked, preinstalled Python runtime",
+      "path": "uv-python CPython SDK and Tcl/Tk"
+    },
+    {
+      "path": "gradio",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "path": "gradio_client",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "path": "gradio_client-1.10.4.dist-info",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "path": "gradio_pdf",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "path": "gradio_pdf-0.0.22.dist-info",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "path": "gradio-5.35.0.dist-info",
+      "reason": "optional Gradio UI; same exclusion as prior slim build"
+    },
+    {
+      "bytes": 1309777.0,
+      "reason": "test-only graph verified",
+      "path": "_pytest"
+    },
+    {
+      "bytes": 13529.0,
+      "reason": "test-only graph verified",
+      "path": "iniconfig"
+    },
+    {
+      "bytes": 4992.0,
+      "reason": "test-only graph verified",
+      "path": "iniconfig-2.3.1.dist-info"
+    },
+    {
+      "bytes": 74497.0,
+      "reason": "test-only graph verified",
+      "path": "pluggy"
+    },
+    {
+      "bytes": 7778.0,
+      "reason": "test-only graph verified",
+      "path": "pluggy-1.7.0.dist-info"
+    },
+    {
+      "bytes": 5736.0,
+      "reason": "test-only graph verified",
+      "path": "pytest"
+    },
+    {
+      "bytes": 15611.0,
+      "reason": "test-only graph verified",
+      "path": "pytest-9.0.2.dist-info"
+    },
+    {
+      "bytes": 30876160,
+      "reason": "unused video codec; PDF image pipeline separately tested",
+      "sha256": "7AABFF029D1FA47CF56EDE4DBBE05DC62DA3208F07CD16471D4C966A33F9AA31",
+      "path": "cv2/opencv_videoio_ffmpeg500_64.dll"
+    }
+  ],
+  "lock_sha256": "3EB8D21E800548391180C44594E2AF952EA36D071BDAD45BFCC30EFD5371E607",
+  "patch_lock_sha256": "178D401966A25A1AD0AD8519478F449346EEA185862A1C64A75758D5A425AF9D",
+  "nuget_lock_sha256": "79A278430952C276402A439D04C71FB93BB73BFE0F0A27613577BC23B6FC4966",
+  "owned_manifest_sha256": "FCE1BD5E21C50AAA0DDE6DFF576C8D8DA648054033385CA64309AF7BD192354C",
+  "product_source_report_sha256": "A04ADAE01CA5B0678EB0CE8337CCBCC8F3DB9CBACC91F9E2CCCB84F4691D5A6A",
+  "installer": "D:\\student\\翻译\\PDFMathTranslate-next\\dist\\native-071788f6695d\\PDFMathTranslate-Setup-2.9.1.exe",
+  "installer_bytes": 192029284,
+  "installer_sha256": "CE3F526FCDA4BF3295D46E4D5A2451E984E249C32324A7433793C06F376742C2"
+}

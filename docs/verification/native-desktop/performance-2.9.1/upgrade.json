@@ -1,0 +1,29 @@
+{
+  "passed": true,
+  "official_sha256": "23409b22287dfbe9bbd97aac083d25522ea99effd963cd76d20f061f08728124",
+  "candidate_sha256": "CE3F526FCDA4BF3295D46E4D5A2451E984E249C32324A7433793C06F376742C2",
+  "language": "chinesesimplified",
+  "install_dir": "D:\\student\\翻译\\PDFMathTranslate-next\\.local\\性能升级验收-ed9f8f5ea9",
+  "baseline": {
+    "code": 0,
+    "seconds": 225.1
+  },
+  "baseline_reused": true,
+  "official_had_owned_manifest": false,
+  "upgrade": {
+    "code": 0,
+    "seconds": 169.81
+  },
+  "version": {
+    "channel": "stable",
+    "version": "2.9.1"
+  },
+  "unowned_files_after_upgrade": 20468,
+  "unowned_bytes_after_upgrade": 405509905.0,
+  "upgrade_user_data_preserved": true,
+  "release_ui_passed": true,
+  "uninstall_exit": 0,
+  "uninstall_registration_removed": true,
+  "uninstall_data_preserved": true,
+  "uninstalled_owned_exe": true
+}
