@@ -236,7 +236,7 @@ internal sealed class EasyUiSurface : IDisposable
                 {
                     if(target=="export"){vm.ExportDirectory=folder.FolderName;vm.ExportToSource=false;}
                     else if(target=="task") vm.TaskDirectory=folder.FolderName;
-                    else {vm.SaveDirectory=folder.FolderName;await Execute(vm.SaveDirectoryCommand);}
+                    else {vm.SaveDirectory=folder.FolderName;vm.UseSourceDirectory=false;await Execute(vm.SaveDirectoryCommand);}
                 }
                 break;
             case "preview":

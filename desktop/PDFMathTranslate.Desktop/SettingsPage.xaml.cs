@@ -41,5 +41,5 @@ public partial class SettingsPage : Page
         var point=StorageSection.TransformToAncestor((Visual)SettingsScroll.Content).Transform(new Point());
         SettingsScroll.ScrollToVerticalOffset(point.Y);
     }
-    private async void ChooseFolder(object sender,RoutedEventArgs e){var dialog=new OpenFolderDialog {Title="选择默认保存目录"};if(dialog.ShowDialog()==true){vm.SaveDirectory=dialog.FolderName;await vm.SaveDirectoryCommand.ExecuteAsync(null);}}
+    private async void ChooseFolder(object sender,RoutedEventArgs e){var dialog=new OpenFolderDialog {Title="选择默认保存目录"};if(dialog.ShowDialog()==true){vm.SaveDirectory=dialog.FolderName;vm.UseSourceDirectory=false;await vm.SaveDirectoryCommand.ExecuteAsync(null);}}
 }

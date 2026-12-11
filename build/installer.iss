@@ -1,4 +1,4 @@
-﻿; PDFMathTranslate Inno Setup 安装脚本
+; PDFMathTranslate Inno Setup 安装脚本
 ;
 ; 用法（通常由 build-release.ps1 调用）：
 ;   ISCC.exe /DAppVersion=2.9.0 /DPayloadRoot="..\dist\payload" installer.iss
@@ -50,7 +50,12 @@ OutputBaseFilename=PDFMathTranslate-Setup-{#AppVersion}
 SetupIconFile=..\launcher\Assets\app.ico
 Compression=lzma2/normal
 SolidCompression=yes
-WizardStyle=modern
+; Use the native controls and Windows appearance, with the same brand asset as EasyUI.
+WizardStyle=modern dynamic windows11 hidebevels
+WizardSmallImageFile=..\desktop\EasyUi.Web\src\assets\app-mark.png
+WizardSmallImageFileDynamicDark=..\desktop\EasyUi.Web\src\assets\app-mark.png
+WizardImageFile=assets\wizard-light.png
+WizardImageFileDynamicDark=assets\wizard-dark.png
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=no
 AppMutex=Global\PDFMathTranslateNextSingleInstance
@@ -67,7 +72,7 @@ UninstallAppFullTitle=卸载 %1
 WelcomeLabel1=欢迎使用 %1 安装向导
 WelcomeLabel2=即将把 [name/ver] 安装到你的电脑。%n%n建议关闭其他应用程序后继续。
 WizardSelectDir=选择安装位置
-SelectDirDesc=要将 [name] 安装到哪里？
+SelectDirDesc=选择程序文件的保存位置。
 SelectDirLabel3=安装程序将把 [name] 安装到以下文件夹。
 SelectDirBrowseLabel=点击“下一步”继续；如需更换目录，请点击“浏览”。
 DiskSpaceGBLabel=至少需要 [gb] GB 可用磁盘空间。
@@ -96,7 +101,7 @@ ButtonBrowse=浏览(&R)...
 ButtonYes=是(&Y)
 ButtonNo=否(&N)
 ButtonOK=确定
-ConfirmUninstall=确定要完全卸载 %1 及其所有组件吗？
+ConfirmUninstall=卸载 %1？%n%n已保存的译文和个人数据将保留。
 UninstallStatusLabel=正在从电脑中移除 %1，请稍候…
 UninstalledAll=%1 已成功卸载。
 

@@ -92,6 +92,14 @@ internal static class EasyUiVerification
         if(!await window.ShowEasyUiAsync()) throw new InvalidOperationException(vm.Notice);
         await Until(async()=>await core.ExecuteScriptAsync("document.querySelector('input[type=password]')?.value === ''")=="true");
         await Click(core,"nav a","设置");
+        var defaultDirectory=Path.Combine(root,"默认译文目录");
+        await Set(core,"默认保存目录",defaultDirectory);
+        await Click(core,"button","保存目录与方式");
+        await Until(()=>Task.FromResult(vm.Notice.StartsWith("保存方式与默认目录已保存",StringComparison.Ordinal)));
+        var prefs=await vm.TestApi.JsonAsync("api/prefs");
+        if(prefs.GetProperty("download_dir").GetString()!=defaultDirectory || prefs.GetProperty("save_mode").GetString()!="custom")
+            throw new InvalidOperationException("默认目录或保存方式没有写入后台。");
+        checks["save_directory_button_persists_backend_preferences"]=true;
         await Click(core,"button","保存设置");
         await Until(()=>Task.FromResult(vm.Notice.StartsWith("设置已保存",StringComparison.Ordinal)));
         if(vm.Service!="OpenAICompatible" || vm.Model!="owned-model-a") throw new InvalidOperationException("保存偏好改变了渠道草稿。");
@@ -120,6 +128,11 @@ internal static class EasyUiVerification
         await Click(core,"button[aria-expanded]","页码与输出");
         await Click(core,"[role=switch]","仅译文");
         await Until(()=>Task.FromResult(!vm.Mono&&vm.Dual));
+        if(!scenario.GetProperty("workflow_layout_only").GetBoolean())
+        {
+            await Click(core,"[role=switch]","仅译文");
+            await Until(()=>Task.FromResult(vm.Mono&&vm.Dual));
+        }
         await Click(core,"button[aria-expanded]","页码与输出");
         await Click(core,"button[aria-expanded]","保存位置");
         await Click(core,"[role=switch]","直接保存到源 PDF 旁边");
@@ -153,7 +166,7 @@ internal static class EasyUiVerification
             throw new InvalidOperationException("取消或重试影响了其他任务。");
         checks["task_actions_use_row_identity"]=true;
         await Until(()=>Task.FromResult(vm.Store.Tasks.All(t=>t.Terminal)),900);
-        if(vm.Store.Tasks.Where(t=>t.Id!=removed.Id).Any(t=>t.Status!="done"||!t.Kinds.SequenceEqual(["dual"])))
+        if(vm.Store.Tasks.Where(t=>t.Id!=removed.Id).Any(t=>t.Status!="done"||!t.Kinds.ToHashSet().SetEquals(["dual","mono"])))
             throw new InvalidOperationException(string.Join("；",vm.Store.Tasks.Select(t=>$"{t.Filename}: {t.StatusLabel} {t.Error}")));
         var task=vm.Store.Tasks.Single(x=>x.Filename==Path.GetFileName(samples[0]));
         await VerifyTranslatedPreview(core,vm,task,root,checks);
@@ -178,17 +191,42 @@ internal static class EasyUiVerification
         await Until(()=>Has(core,"h1","文档输出"));
         await Click(core,"[data-component=ExpandableDataRow] button[aria-expanded]","论文1");
         await Click(core,"button","查看版本");
+        await Click(core,"[role=switch]","仅译文");
+        await Until(()=>Task.FromResult(vm.ExportToSource && vm.SelectedExportKinds.SequenceEqual(["dual"])));
         await Click(core,"button","保存选中结果");
         await Until(()=>Task.FromResult(task.SavedFiles.Count==1));
-        if(Path.GetDirectoryName(task.SavedFiles[0].FullPath)!=Path.GetDirectoryName(samples[0])||!task.SavedFiles[0].Filename.EndsWith("_双语对照.pdf"))
-            throw new InvalidOperationException("源目录输出不符合选择。");
-        await Click(core,"[role=switch]","直接保存到源 PDF 旁边");
-        await Set(core,"保存目录",Path.Combine(root,"自定义目录"));
+        var sourceFolder=Path.GetDirectoryName(samples[0])!;
+        if(Path.GetDirectoryName(task.SavedFiles[0].FullPath)!=sourceFolder ||
+           !task.SavedFiles[0].Filename.EndsWith("_双语对照.pdf") ||
+           !File.Exists(task.SavedFiles[0].FullPath) ||
+           Directory.GetFiles(sourceFolder,"*.pdf").Length!=2)
+            throw new InvalidOperationException("源目录必须只有原文和本次选中的双语对照。");
+
+        await Click(core,"button","使用默认目录");
+        await Until(()=>Task.FromResult(!vm.ExportToSource&&vm.ExportDirectory==defaultDirectory));
+        await Click(core,"[role=switch]","仅译文");
+        await Until(()=>Task.FromResult(vm.ExportMono));
+        await Click(core,"[role=switch]","双语对照");
+        await Until(()=>Task.FromResult(vm.SelectedExportKinds.SequenceEqual(["mono"])));
         await Click(core,"button","保存选中结果");
         await Until(()=>Task.FromResult(task.SavedFiles.Count==2));
+        if(Directory.GetFiles(defaultDirectory,"*.pdf",SearchOption.AllDirectories) is not [var mono]
+           || !mono.EndsWith("_译文.pdf") || !task.SavedFiles.Any(x=>x.FullPath==mono))
+            throw new InvalidOperationException("默认目录必须只生成本次勾选的仅译文。");
+        checks["source_and_default_buttons_save_only_the_selected_pdf"]=true;
+
+        var customDirectory=Path.Combine(root,"自定义目录");
+        await Set(core,"保存目录",customDirectory);
         await Click(core,"button","保存选中结果");
         await Until(()=>Task.FromResult(task.SavedFiles.Count==3));
-        if(!task.SavedFiles.Any(x=>x.Filename.EndsWith("_第2版.pdf"))) throw new InvalidOperationException("未保留保存版本。");
+        await Click(core,"button","保存选中结果");
+        await Until(()=>Task.FromResult(task.SavedFiles.Count==4));
+        var versions=Directory.GetFiles(customDirectory,"*.pdf",SearchOption.AllDirectories);
+        if(versions.Length!=2 || !versions.Any(x=>x.EndsWith("_译文.pdf")) ||
+           !versions.Any(x=>x.EndsWith("_译文_第2版.pdf")) ||
+           versions.Any(path=>!task.SavedFiles.Any(file=>file.FullPath==path)))
+            throw new InvalidOperationException("自定义目录未保留两份仅译文及其版本。");
+        checks["typed_custom_directory_saves_two_real_versions"]=true;
         await Capture(core,root,"07-easyui-article-output.png");
         await Click(core,"[aria-label=切换深色]","");
         await Until(async()=>await core.ExecuteScriptAsync("document.documentElement.classList.contains('dark')")=="true");
