@@ -86,6 +86,8 @@ def math_breaks(core):
     assert flags("(see x) or (12) or |abc|") == "x||"
     assert flags("([x]) (x]") == "([x])x"
     assert flags("(x is the answer)") == "x"
+    assert flags("the det (x) and lim x") == "det (x)lim x"
+    assert flags("determinant x and logs (x)") == "x(x)"
 
 
 def assignments(core):

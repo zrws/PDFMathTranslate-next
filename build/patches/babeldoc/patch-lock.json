@@ -116,6 +116,26 @@
           "patched_sha256": "A2E51988A339AC74575EC15E7AC63756609BFB68BD1FD23BE331EED1669C6397"
         }
       ]
+    },
+    {
+      "file": "0011-native-parser-reflow.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/new_parser/native_page_interpreter.py",
+          "original_sha256": "D106C6FA11C147E819F329291C13004F2DA96C1B78E8334BE4221D5180BBCF3B",
+          "patched_sha256": "44B531A892D53B7BBF74F98755885386FA46C3F6B2F4918645169A5BBED71398"
+        },
+        {
+          "path": "babeldoc/format/pdf/new_parser/tokenizer.py",
+          "original_sha256": "89BE4874EC7466A31E2884AF8769E318B668C9239596FEF50758425D5B0D0739",
+          "patched_sha256": "9A245068838E5ECA5DD5AE73C36B0063BDEADB440DA90A1568264A3E5FE16B97"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/typesetting.py",
+          "original_sha256": "F37FACE07F2A4FB3B0283DC9AE44A18DF195D59FBB1783B8D00BA9CD05A8566E",
+          "patched_sha256": "9D4C0B2FEEE512ED46693BA10E8C03DFB933907AE72049C7B88B9C2DFB83FAB5"
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,98 @@
+diff --git a/babeldoc/format/pdf/new_parser/native_page_interpreter.py b/babeldoc/format/pdf/new_parser/native_page_interpreter.py
+--- a/babeldoc/format/pdf/new_parser/native_page_interpreter.py
++++ b/babeldoc/format/pdf/new_parser/native_page_interpreter.py
+@@ -19,7 +19,8 @@
+     resource_runtime: PageResourceRuntime,
+     config: object | None = None,
+ ) -> PageInterpreter:
+-    _ = config
++    from pdf2zh_next.desktop.native_pdf import parsing
++    from pdf2zh_next.desktop.native_glyphs import positioner
+
+     class _NativePageInterpreter:
+         def begin_page(self, page: PreparedPdfPage, pageno: int) -> None:
+@@ -39,18 +40,21 @@
+             resource_bundle = resource_runtime.build_page_resource_bundle(
+                 page.resource_tree,
+             )
+-            events, resource_bundle, base_operations = (
+-                interpret_page_with_resource_bundle(
+-                    page,
+-                    resource_bundle,
++            with parsing(getattr(config, "native_math", None)):
++                events, resource_bundle, base_operations = (
++                    interpret_page_with_resource_bundle(
++                        page,
++                        resource_bundle,
++                    )
+                 )
+-            )
+             emit_native_text_events_to_legacy_sink(
+                 events,
+                 resource_bundle,
+                 sink,
+                 xobject_end_operations=base_operations.xobject_end_operations,
+-                text_run_positioner=text_run_positioner,
++                text_run_positioner=positioner(
++                    getattr(config, "native_math", None), text_run_positioner, events, resource_bundle
++                ),
+             )
+             x0, y0, x1, y1 = page_base_operation_cropbox(page)
+             return wrap_page_base_operation(
+diff --git a/babeldoc/format/pdf/new_parser/tokenizer.py b/babeldoc/format/pdf/new_parser/tokenizer.py
+--- a/babeldoc/format/pdf/new_parser/tokenizer.py
++++ b/babeldoc/format/pdf/new_parser/tokenizer.py
+@@ -689,4 +689,9 @@
+
+
+ def tokenize_operations(data: bytes) -> list[PdfOperation]:
++    from pdf2zh_next.desktop.native_pdf import content_operations
++
++    operations = content_operations(data)
++    if operations is not None:
++        return operations
+     return ContentStreamTokenizer(data).iter_operations()
+diff --git a/babeldoc/format/pdf/document_il/midend/typesetting.py b/babeldoc/format/pdf/document_il/midend/typesetting.py
+--- a/babeldoc/format/pdf/document_il/midend/typesetting.py
++++ b/babeldoc/format/pdf/document_il/midend/typesetting.py
+@@ -970,17 +970,32 @@
+         expand_space_flag = 0
+         final_typeset_units = None
+
++        from pdf2zh_next.desktop.native_pdf import prepare
++
++        native_plan = prepare(self, typesetting_units)
+         while scale >= min_scale:
+             try:
+                 # 尝试布局排版单元
+-                typeset_units, all_units_fit = self._layout_typesetting_units(
+-                    typesetting_units,
+-                    box,
+-                    scale,
+-                    line_skip,
+-                    paragraph,
+-                    use_english_line_break,
+-                )
++                planned = None
++                if native_plan is not None:
++                    try:
++                        planned = native_plan.layout(
++                            box, scale, line_skip, paragraph, use_english_line_break, apply_layout
++                        )
++                    except (ArithmeticError, AttributeError, IndexError, TypeError, ValueError):
++                        native_plan.core.fallback_layouts += 1
++                        native_plan = None
++                if planned is None:
++                    typeset_units, all_units_fit = self._layout_typesetting_units(
++                        typesetting_units,
++                        box,
++                        scale,
++                        line_skip,
++                        paragraph,
++                        use_english_line_break,
++                    )
++                else:
++                    typeset_units, all_units_fit = planned
+
+                 # 如果所有单元都放得下
+                 if all_units_fit:

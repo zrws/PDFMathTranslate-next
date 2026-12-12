@@ -47,8 +47,8 @@ def _load():
             ct.c_void_p,
         )
         dll.math_assign_v1.restype = ct.c_int
-        dll.math_enclose_v1.argtypes = (ct.c_void_p, ct.c_size_t)
-        dll.math_enclose_v1.restype = ct.c_int
+        dll.math_enclose_v2.argtypes = (ct.c_void_p, ct.c_size_t)
+        dll.math_enclose_v2.restype = ct.c_int
         dll.math_tensor_v1.argtypes = (
             ct.c_void_p,
             ct.c_void_p,
@@ -65,6 +65,29 @@ def _load():
         dll.math_term_zh_v1.restype = ct.c_size_t
         dll.math_fraction_v1.argtypes = (ct.c_void_p, ct.c_size_t)
         dll.math_fraction_v1.restype = ct.c_int
+        dll.math_stream_v1.argtypes = (
+            ct.c_char_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+        )
+        dll.math_stream_v1.restype = ct.c_int
+        dll.math_reflow_v1.argtypes = (
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_void_p,
+        )
+        dll.math_reflow_v1.restype = ct.c_int
+        dll.math_glyphs_v1.argtypes = (
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_void_p,
+        )
+        dll.math_glyphs_v1.restype = ct.c_int
         dll.layout_v1.argtypes = (
             ct.c_char_p,
             ct.c_size_t,
@@ -108,6 +131,9 @@ class Core:
         self.matrices = 0
         self.assigned = self.enclosed = self.rectangular = 0
         self.terms = 0
+        self.streams = self.fallback_streams = self.operations = 0
+        self.layouts = self.fallback_layouts = self.placed = 0
+        self.glyphs = self.fallback_runs = 0
 
     def math_term(self, text, context=0):
         """Only complete English runs. Use the caller's provider for every miss."""
@@ -196,8 +222,12 @@ class Core:
         if (
             not font_ids
             or not 0 < len(tagged) <= 32768
-            or not any(
-                c.char_unicode in ("(", "[", "|", "∣", "‖", "∥") for c, _, _ in tagged
+            or (
+                not any(
+                    math and c.pdf_style and c.pdf_style.font_id in font_ids
+                    for c, math, _ in tagged
+                )
+                and [c.char_unicode for c, _, _ in tagged[:3]] != ["m", "o", "d"]
             )
         ):
             return
@@ -206,10 +236,14 @@ class Core:
             value = char.char_unicode or " "
             if value in ("(", ")", "[", "]"):
                 tags[i] = ord(value)
+            elif math and value == "≡":
+                tags[i] = 4
             elif math and char.pdf_style and char.pdf_style.font_id in font_ids:
                 tags[i] = 124 if value in ("|", "∣", "‖", "∥") else 2
+            elif math and len(value) == 1 and value.isascii() and value.isdigit():
+                tags[i] = 5
             elif len(value) == 1 and value.isascii() and value.isalpha():
-                tags[i] = 118
+                tags[i] = ord(value)
             elif any(c.isalpha() for c in value):
                 tags[i] = 3
             elif math:
@@ -218,7 +252,7 @@ class Core:
                 tags[i] = ord(value)
             else:
                 tags[i] = 3
-        if self.dll.math_enclose_v1(
+        if self.dll.math_enclose_v2(
             (ct.c_ubyte * len(tags)).from_buffer(tags), len(tags)
         ):
             return

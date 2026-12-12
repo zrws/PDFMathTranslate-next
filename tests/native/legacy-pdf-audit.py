@@ -36,6 +36,23 @@ CASES = {
     ),
 }
 FONTS = re.compile(r"^(?:CM(?:MI|EX|SY)|MS[AB]M|EUFM|MATH)", re.IGNORECASE)
+OPERATORS = re.compile(
+    r"(?<![a-zA-Z])(?:det|lim|max|min|sin|cos|tan|log|exp|gcd|sgn|mod)(?![a-zA-Z])"
+)
+
+
+def roman_operators(page):
+    # Text spans keep the font boundary between e.g. upright det and an
+    # italic M. Include as diagnostics only: line breaks and prose such as
+    # "max- imal" can also produce isolated three-letter runs.
+    return collections.Counter(
+        name
+        for block in page.get_text("dict", flags=0)["blocks"]
+        for line in block.get("lines", [])
+        for span in line["spans"]
+        if span["font"].split("+")[-1].startswith("CMR")
+        for name in OPERATORS.findall(span["text"])
+    )
 
 
 def inventory(page):
@@ -83,6 +100,10 @@ def audit(raw, result):
             counts = [
                 (inventory(s), inventory(d)) for s, d in zip(src, dst, strict=True)
             ]
+            operators = [
+                (roman_operators(s), roman_operators(d))
+                for s, d in zip(src, dst, strict=True)
+            ]
             norms = (
                 [(bold_norms(s), bold_norms(d)) for s, d in zip(src, dst, strict=True)]
                 if key == "0302270"
@@ -99,6 +120,19 @@ def audit(raw, result):
                     "source_math": sum(a.total() for a, _ in counts),
                     "missing": sum((a - b).total() for a, b in counts),
                     "extra": sum((b - a).total() for a, b in counts),
+                    "roman": {
+                        "source": dict(
+                            sum((a for a, _ in operators), collections.Counter())
+                        ),
+                        "translated": dict(
+                            sum((b for _, b in operators), collections.Counter())
+                        ),
+                        "differences": [
+                            {"page": i, "missing": dict(a - b), "extra": dict(b - a)}
+                            for i, (a, b) in enumerate(operators, 1)
+                            if a != b
+                        ],
+                    },
                     "bold_norms": {
                         "source": sum(a for a, _ in norms),
                         "translated": sum(b for _, b in norms),
@@ -128,9 +162,28 @@ if __name__ == "__main__":
     cli.add_argument("originals", type=Path)
     cli.add_argument("translated", type=Path)
     cli.add_argument("--strict", action="store_true")
+    cli.add_argument(
+        "--check-operators",
+        action="store_true",
+        help="Require the same Roman math operators per page in these pinned papers.",
+    )
     args = cli.parse_args()
     rows = audit(args.originals, args.translated)
     print(json.dumps(rows, indent=2))
+    if args.check_operators:
+        # The one match on p.14 of 9902004 is the split prose word
+        # 'max- imal', not a maximum. This exception is bound to the input SHA.
+        for row in rows:
+            for diff in row["roman"]["differences"]:
+                if row["id"] == "9902004" and diff == {
+                    "page": 14,
+                    "missing": {"max": 1},
+                    "extra": {},
+                }:
+                    continue
+                raise SystemExit(
+                    f"Roman operator mismatch in {row['id']} on page {diff['page']}"
+                )
     if args.strict and any(
         row["missing"]
         or row["extra"]

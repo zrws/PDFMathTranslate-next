@@ -24,6 +24,7 @@ if __name__ == "__main__":
     )
     from babeldoc.format.pdf.document_il.midend.typesetting import Typesetting
     from babeldoc.format.pdf.high_level import translate
+    from babeldoc.format.pdf.new_parser import native_parse
     from babeldoc.format.pdf.translation_config import (
         TranslationConfig,
         WatermarkOutputMode,
@@ -50,6 +51,7 @@ if __name__ == "__main__":
         setattr(cls, method, run)
 
     for cls, method in [
+        (native_parse, "parse_prepared_pdf_with_new_parser_to_legacy_ir"),
         (ILTranslator, "translate"),
         (StylesAndFormulas, "process"),
         (Typesetting, "typesetting_document"),
@@ -82,6 +84,9 @@ if __name__ == "__main__":
             raise ValueError("Expected mode, new output name and one or more paper IDs")
     matched = 0
     if replay:
+        import verify_pdf
+
+        verify_pdf.install()
         from babeldoc.format.pdf.document_il.utils import layout_helper as ref
         from pdf2zh_next.desktop.native_engine import Core
 
@@ -176,6 +181,14 @@ if __name__ == "__main__":
             "enclosed": getattr(core, "enclosed", 0),
             "rectangular": getattr(core, "rectangular", 0),
             "terms": getattr(core, "terms", 0),
+            "streams": getattr(core, "streams", 0),
+            "operations": getattr(core, "operations", 0),
+            "fallback_streams": getattr(core, "fallback_streams", 0),
+            "layouts": getattr(core, "layouts", 0),
+            "placed": getattr(core, "placed", 0),
+            "glyphs": getattr(core, "glyphs", 0),
+            "fallback_runs": getattr(core, "fallback_runs", 0),
+            "fallback_layouts": getattr(core, "fallback_layouts", 0),
             "file": path.name,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "result": target.name,
@@ -194,6 +207,7 @@ if __name__ == "__main__":
         if replay:
             assert matched and matched == core.assigned and not info["requests"]
             info["geometry_verified"] = matched
+            info["pdf_verified"] = verify_pdf.finish(core)
         if sys.argv[1] == "pair" and info["requests"]:
             raise RuntimeError("MT cache incomplete. Run fill first.")
         (out / (source + ".json")).write_text(
