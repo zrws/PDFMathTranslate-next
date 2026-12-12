@@ -136,6 +136,36 @@
           "patched_sha256": "9D4C0B2FEEE512ED46693BA10E8C03DFB933907AE72049C7B88B9C2DFB83FAB5"
         }
       ]
+    },
+    {
+      "file": "0012-native-reading.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/paragraph_finder.py",
+          "original_sha256": "F215F6586B73770BB838622A3A2D344BB960CD552C7FE56DED0DBDA9B8633B33",
+          "patched_sha256": "E4DF394854C87A5978CB0A80E8DF94E0DAF1B748678839CDD91A09B13BAAC0AC"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/il_translator.py",
+          "original_sha256": "C0E496F03DD6D431227A7700DC9A50388A7291E109173667D33E850180A6F2B7",
+          "patched_sha256": "5A2F45B87620A9AFDDCC89716596C4778D93E1F62E1B8F01D80DC3AB3FFFB193"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/il_translator_llm_only.py",
+          "original_sha256": "F0F0447477B554A4C5F3399C28F961D3662D1E06DC7B3BE0D0E975F7BDE308CC",
+          "patched_sha256": "5CDEBA9E2572C92B1E317CD789CFDA8480C90F6989EA62B6DD5668609AAD2B96"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/layout_parser.py",
+          "original_sha256": "1B3E20A4E71DFB11F4E1AEBBB840E6027CFAF6BA90AA54D2EB2D99E037BADBBA",
+          "patched_sha256": "B09264E5B8ABF5D6CF6ECE72B733A76EB16F9A8BBB4E13A195AC28054C882C05"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/utils/layout_helper.py",
+          "original_sha256": "A2E51988A339AC74575EC15E7AC63756609BFB68BD1FD23BE331EED1669C6397",
+          "patched_sha256": "3AC168FCC640BDA2968A51725095988483D073DB692761C7D205021CECBC842B"
+        }
+      ]
     }
   ]
 }

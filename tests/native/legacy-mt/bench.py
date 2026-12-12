@@ -187,6 +187,20 @@ if __name__ == "__main__":
             "layouts": getattr(core, "layouts", 0),
             "placed": getattr(core, "placed", 0),
             "glyphs": getattr(core, "glyphs", 0),
+            **{
+                field: getattr(core, field, 0)
+                for field in (
+                    "line_blocks",
+                    "line_glyphs",
+                    "dense_blocks",
+                    "column_blocks",
+                    "joined_words",
+                    "hard_hyphens",
+                    "corrected",
+                    "vector_pages",
+                    "word_gaps",
+                )
+            },
             "fallback_runs": getattr(core, "fallback_runs", 0),
             "fallback_layouts": getattr(core, "fallback_layouts", 0),
             "file": path.name,

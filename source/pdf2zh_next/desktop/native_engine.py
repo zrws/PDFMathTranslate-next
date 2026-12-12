@@ -88,6 +88,34 @@ def _load():
             ct.c_void_p,
         )
         dll.math_glyphs_v1.restype = ct.c_int
+        dll.math_lines_v1.argtypes = (
+            ct.c_void_p,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_ubyte,
+            ct.c_void_p,
+        )
+        dll.math_lines_v1.restype = ct.c_int
+        dll.math_plain_v1.argtypes = (ct.c_void_p, ct.c_size_t, ct.c_void_p)
+        dll.math_plain_v1.restype = ct.c_int
+        dll.math_wrap_words_v1.argtypes = (
+            ct.c_char_p,
+            ct.c_size_t,
+            ct.c_char_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_size_t,
+        )
+        dll.math_wrap_words_v1.restype = ct.c_int
+        dll.math_correct_zh_v1.argtypes = (
+            ct.c_char_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_ubyte,
+        )
+        dll.math_correct_zh_v1.restype = ct.c_int
         dll.layout_v1.argtypes = (
             ct.c_char_p,
             ct.c_size_t,
@@ -134,6 +162,14 @@ class Core:
         self.streams = self.fallback_streams = self.operations = 0
         self.layouts = self.fallback_layouts = self.placed = 0
         self.glyphs = self.fallback_runs = 0
+        self.line_blocks = self.line_glyphs = self.dense_blocks = self.column_blocks = 0
+        self.joined_words = self.hard_hyphens = self.corrected = 0
+        self.word_repairs = {}
+        self.bylines = set()
+        self.vector_pages = 0
+        self.allow_vector = False
+        self.matrix_text = False
+        self.word_gaps = 0
 
     def math_term(self, text, context=0):
         """Only complete English runs. Use the caller's provider for every miss."""
@@ -151,6 +187,7 @@ class Core:
         # segment-based engine can opt into separately handling math runs.
         if (
             glossaries
+            or getattr(config, "custom_system_prompt", None)
             or source.original_placeholder_tokens
             or (config.lang_in or "").lower() != "en"
             or (config.lang_out or "").lower() not in ("zh-cn", "zh-hans")
@@ -516,6 +553,7 @@ def attach(config, *, ignore_cache=False):
     except (OSError, ValueError):
         return core
     local = copy.copy(model)
+    core.allow_vector = True
     local.predict = lambda image, *a, **kw: core.predict(
         model, directory, image, *a, **kw
     )

@@ -1,8 +1,10 @@
 """Out-of-band differential checks for an isolated replay process."""
 
 import math
+import re
 import time
 from collections import Counter
+from copy import copy
 
 from babeldoc.format.pdf.new_parser.tokenizer import ContentStreamTokenizer
 from pdf2zh_next.desktop import native_pdf
@@ -16,6 +18,42 @@ def _equal(left, right):
         math.isclose(a, b, rel_tol=0, abs_tol=1e-6)
         for a, b in zip(left, right, strict=True)
     )
+
+
+def calendar_reference(ref, units, width, scale):
+    """Run the upstream reference with independent date look-ahead.
+
+    The original function counts the current character twice. The expected
+    change is to measure just the remaining digits and date suffix. Do not
+    modify the original typesetter, which may be shared across pages.
+    """
+    text = []
+    for u in units:
+        value = u.try_get_unicode()
+        text.append(value if not u.formular and value and len(value) == 1 else " ")
+    overrides = {}
+    for m in re.finditer(r"(?<![0-9])[0-9]{1,4}[年月日]", "".join(text)):
+        items = units[m.start() : m.end()]
+        extent = items[-1].width * scale
+        for u in items[:-1]:
+            extent += u.relocate(0, 0, scale).box.x2
+        if extent <= width:
+            overrides[id(items[0])] = max(0.0, extent - items[0].width * scale)
+            for u in items[1:-1]:
+                overrides[id(u)] = 0.0
+    if not overrides:
+        return ref
+    checks["calendar_trials"] += 1
+    engine = copy(ref.__self__)
+    original = engine._get_width_before_next_break_point
+
+    def remaining(rest, scale):
+        if rest and id(rest[0]) in overrides:
+            return overrides[id(rest[0])]
+        return original(rest, scale)
+
+    engine._get_width_before_next_break_point = remaining
+    return engine._layout_typesetting_units
 
 
 def install():
@@ -69,7 +107,12 @@ def install():
         if result is None:
             return None
         start = time.perf_counter()
-        expected, fits = self.ref(self.units, box, scale, line_skip, paragraph, english)
+        reference = self.ref
+        if english and self.rows[:, 4].max() >= 512:
+            reference = calendar_reference(self.ref, self.units, box.x2 - box.x, scale)
+        expected, fits = reference(
+            self.units, box, scale, line_skip, paragraph, english
+        )
         checks["python_layout_s"] += time.perf_counter() - start
         # The engine catches Exception on trial scales. Record failures outside
         # the try block in the engine, then fail the benchmark at end of file.

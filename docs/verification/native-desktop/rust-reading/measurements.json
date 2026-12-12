@@ -1,0 +1,1626 @@
+{
+  "prior": {
+    "rows": [
+      {
+        "id": "9902004",
+        "pages": 67,
+        "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+        "cjk_pages": 67,
+        "source_math": 12776,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "det": 135,
+            "mod": 5,
+            "max": 1,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "translated": {
+            "det": 135,
+            "mod": 5,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "differences": [
+            {
+              "page": 14,
+              "missing": {
+                "max": 1
+              },
+              "extra": {}
+            }
+          ]
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 26,
+            "rect": [
+              65,
+              155,
+              515,
+              243
+            ],
+            "pixels": 0
+          },
+          {
+            "page": 26,
+            "rect": [
+              98,
+              395,
+              480,
+              485
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 67,
+          "protected": 369,
+          "assigned": 138744,
+          "enclosed": 868,
+          "rectangular": 67,
+          "terms": 192,
+          "streams": 67,
+          "operations": 64997,
+          "fallback_streams": 0,
+          "layouts": 1303,
+          "placed": 51856,
+          "glyphs": 142745,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 323,
+          "requests": 1564,
+          "elapsed": 754.1285067999852,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 5.6566680000396445,
+            "LayoutParser.process": 91.81538410001667,
+            "ParagraphFinder.process": 2.3893860999960452,
+            "StylesAndFormulas.process": 0.9795313000213355,
+            "ILTranslator.translate": 636.3592863000231,
+            "Typesetting.typesetting_document": 2.334970800031442,
+            "PDFCreater.subset_fonts_in_subprocess": 1.5086207000422291,
+            "PDFCreater.save_pdf_with_timeout": 1.6525958999991417,
+            "PDFCreater.write": 5.207214299996849
+          },
+          "mt_thread_seconds": 1269.887792200374
+        },
+        "visible_terms": {
+          "引理": 15,
+          "柠檬": 8,
+          "柠ma": 4,
+          "行列式": 0,
+          "决定因素": 315,
+          "三重积恒等式": 0,
+          "签名": 5,
+          "产品": 21,
+          "理论": 93
+        },
+        "han": 28505,
+        "unique_runs": 1556,
+        "broken_words_unique_runs": 122,
+        "title_missing_boundaries": 0
+      },
+      {
+        "id": "0209272",
+        "pages": 9,
+        "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+        "cjk_pages": 9,
+        "source_math": 3301,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "translated": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 7,
+            "rect": [
+              67,
+              123,
+              520,
+              248
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 9,
+          "protected": 29,
+          "assigned": 14913,
+          "enclosed": 104,
+          "rectangular": 9,
+          "terms": 31,
+          "streams": 9,
+          "operations": 16055,
+          "fallback_streams": 0,
+          "layouts": 139,
+          "placed": 4190,
+          "glyphs": 15411,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 21,
+          "requests": 182,
+          "elapsed": 74.43069639999885,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 2.6227407000260428,
+            "LayoutParser.process": 12.707071600016207,
+            "ParagraphFinder.process": 0.3156365000177175,
+            "StylesAndFormulas.process": 0.08617100003175437,
+            "ILTranslator.translate": 46.618425699998625,
+            "Typesetting.typesetting_document": 0.176269699994009,
+            "PDFCreater.subset_fonts_in_subprocess": 1.3409191999817267,
+            "PDFCreater.save_pdf_with_timeout": 1.290929100010544,
+            "PDFCreater.write": 2.890105800004676
+          },
+          "mt_thread_seconds": 92.98116710025351
+        },
+        "visible_terms": {
+          "引理": 2,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 4,
+          "三重积恒等式": 0,
+          "签名": 1,
+          "产品": 1,
+          "理论": 14
+        },
+        "han": 2448,
+        "unique_runs": 179,
+        "broken_words_unique_runs": 10,
+        "title_missing_boundaries": 1
+      },
+      {
+        "id": "0302270",
+        "pages": 14,
+        "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+        "cjk_pages": 14,
+        "source_math": 3566,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "translated": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 65,
+          "translated": 65,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 8,
+            "rect": [
+              115,
+              251,
+              500,
+              338
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 14,
+          "protected": 35,
+          "assigned": 23894,
+          "enclosed": 95,
+          "rectangular": 14,
+          "terms": 62,
+          "streams": 14,
+          "operations": 15240,
+          "fallback_streams": 0,
+          "layouts": 358,
+          "placed": 9467,
+          "glyphs": 26965,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 59,
+          "requests": 413,
+          "elapsed": 138.4231712000328,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 2.433256199990865,
+            "LayoutParser.process": 18.879438899981324,
+            "ParagraphFinder.process": 0.48923590005142614,
+            "StylesAndFormulas.process": 0.23251750000054017,
+            "ILTranslator.translate": 104.49149729998317,
+            "Typesetting.typesetting_document": 0.5287441999535076,
+            "PDFCreater.subset_fonts_in_subprocess": 1.3295321999466978,
+            "PDFCreater.save_pdf_with_timeout": 1.3711791000096127,
+            "PDFCreater.write": 3.0729394999798387
+          },
+          "mt_thread_seconds": 208.322610999865
+        },
+        "visible_terms": {
+          "引理": 0,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 1,
+          "三重积恒等式": 0,
+          "签名": 0,
+          "产品": 15,
+          "理论": 29
+        },
+        "han": 5324,
+        "unique_runs": 411,
+        "broken_words_unique_runs": 23,
+        "title_missing_boundaries": 1
+      }
+    ],
+    "totals": {
+      "elapsed": 966.9823744000169,
+      "requests": 2159,
+      "layout_hits": 0,
+      "layout_misses": 90,
+      "terms": 285,
+      "corrected": 0,
+      "word_gaps": 0,
+      "line_blocks": 0,
+      "dense_blocks": 0,
+      "line_glyphs": 0,
+      "hard_hyphens": 0,
+      "joined_words": 0,
+      "vector_pages": 0,
+      "glyphs": 185121,
+      "assigned": 177551
+    },
+    "stage": {
+      "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 10.712664900056552,
+      "LayoutParser.process": 123.4018946000142,
+      "ParagraphFinder.process": 3.194258500065189,
+      "StylesAndFormulas.process": 1.29821980005363,
+      "ILTranslator.translate": 787.4692093000049,
+      "Typesetting.typesetting_document": 3.039984699978959,
+      "PDFCreater.subset_fonts_in_subprocess": 4.179072099970654,
+      "PDFCreater.save_pdf_with_timeout": 4.3147041000192985,
+      "PDFCreater.write": 11.170259599981364
+    },
+    "ready_seconds": 24.15
+  },
+  "fresh": {
+    "rows": [
+      {
+        "id": "9902004",
+        "pages": 67,
+        "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+        "cjk_pages": 67,
+        "source_math": 12776,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "det": 135,
+            "mod": 5,
+            "max": 1,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "translated": {
+            "det": 135,
+            "mod": 5,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "differences": [
+            {
+              "page": 14,
+              "missing": {
+                "max": 1
+              },
+              "extra": {}
+            }
+          ]
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 26,
+            "rect": [
+              65,
+              155,
+              515,
+              243
+            ],
+            "pixels": 0
+          },
+          {
+            "page": 26,
+            "rect": [
+              98,
+              395,
+              480,
+              485
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 67,
+          "protected": 369,
+          "assigned": 138744,
+          "enclosed": 868,
+          "rectangular": 67,
+          "terms": 236,
+          "streams": 67,
+          "operations": 64997,
+          "fallback_streams": 0,
+          "layouts": 1284,
+          "placed": 51492,
+          "glyphs": 142745,
+          "line_blocks": 655,
+          "line_glyphs": 125446,
+          "dense_blocks": 0,
+          "column_blocks": 0,
+          "joined_words": 93,
+          "hard_hyphens": 4,
+          "corrected": 190,
+          "vector_pages": 0,
+          "word_gaps": 998,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 302,
+          "requests": 1540,
+          "elapsed": 669.7295108999824,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 5.59999900002731,
+            "LayoutParser.process": 88.27578359999461,
+            "ParagraphFinder.process": 2.3526743999682367,
+            "StylesAndFormulas.process": 0.9613694000290707,
+            "ILTranslator.translate": 556.5782729000202,
+            "Typesetting.typesetting_document": 2.1377579999971204,
+            "PDFCreater.subset_fonts_in_subprocess": 1.3983288999879733,
+            "PDFCreater.save_pdf_with_timeout": 1.6296724999556318,
+            "PDFCreater.write": 4.656184300023597
+          },
+          "mt_thread_seconds": 1110.7462531999336
+        },
+        "visible_terms": {
+          "引理": 59,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 293,
+          "决定因素": 41,
+          "三重积恒等式": 0,
+          "签名": 5,
+          "产品": 21,
+          "理论": 63
+        },
+        "han": 28343,
+        "unique_runs": 1532,
+        "broken_words_unique_runs": 26,
+        "title_missing_boundaries": 0
+      },
+      {
+        "id": "0209272",
+        "pages": 9,
+        "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+        "cjk_pages": 9,
+        "source_math": 3301,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "translated": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 7,
+            "rect": [
+              67,
+              123,
+              520,
+              248
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 9,
+          "protected": 29,
+          "assigned": 14913,
+          "enclosed": 104,
+          "rectangular": 9,
+          "terms": 35,
+          "streams": 9,
+          "operations": 16055,
+          "fallback_streams": 0,
+          "layouts": 139,
+          "placed": 4171,
+          "glyphs": 15411,
+          "line_blocks": 70,
+          "line_glyphs": 10868,
+          "dense_blocks": 0,
+          "column_blocks": 0,
+          "joined_words": 9,
+          "hard_hyphens": 0,
+          "corrected": 7,
+          "vector_pages": 0,
+          "word_gaps": 87,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 19,
+          "requests": 180,
+          "elapsed": 69.84796789998654,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 2.237044299952686,
+            "LayoutParser.process": 11.888999700022396,
+            "ParagraphFinder.process": 0.3015950000262819,
+            "StylesAndFormulas.process": 0.08265379996737465,
+            "ILTranslator.translate": 43.84581739996793,
+            "Typesetting.typesetting_document": 0.16973890003282577,
+            "PDFCreater.subset_fonts_in_subprocess": 1.309042499982752,
+            "PDFCreater.save_pdf_with_timeout": 1.443766999989748,
+            "PDFCreater.write": 3.0093393999850377
+          },
+          "mt_thread_seconds": 87.41644239978632
+        },
+        "visible_terms": {
+          "引理": 3,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 4,
+          "三重积恒等式": 0,
+          "签名": 0,
+          "产品": 0,
+          "理论": 9
+        },
+        "han": 2444,
+        "unique_runs": 177,
+        "broken_words_unique_runs": 1,
+        "title_missing_boundaries": 0
+      },
+      {
+        "id": "0302270",
+        "pages": 14,
+        "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+        "cjk_pages": 14,
+        "source_math": 3566,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "translated": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 65,
+          "translated": 65,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 8,
+            "rect": [
+              115,
+              251,
+              500,
+              338
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 0,
+          "layout_misses": 14,
+          "protected": 35,
+          "assigned": 23894,
+          "enclosed": 95,
+          "rectangular": 14,
+          "terms": 73,
+          "streams": 14,
+          "operations": 15240,
+          "fallback_streams": 0,
+          "layouts": 353,
+          "placed": 9397,
+          "glyphs": 26965,
+          "line_blocks": 159,
+          "line_glyphs": 22963,
+          "dense_blocks": 4,
+          "column_blocks": 0,
+          "joined_words": 14,
+          "hard_hyphens": 0,
+          "corrected": 18,
+          "vector_pages": 0,
+          "word_gaps": 186,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 54,
+          "requests": 406,
+          "elapsed": 130.46139349997975,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 2.249757400015369,
+            "LayoutParser.process": 18.04943720001029,
+            "ParagraphFinder.process": 0.5788616000209004,
+            "StylesAndFormulas.process": 0.2549218999920413,
+            "ILTranslator.translate": 97.44448080001166,
+            "Typesetting.typesetting_document": 0.4397148999851197,
+            "PDFCreater.subset_fonts_in_subprocess": 1.3379876000108197,
+            "PDFCreater.save_pdf_with_timeout": 1.4111315000336617,
+            "PDFCreater.write": 3.108880100015085
+          },
+          "mt_thread_seconds": 194.1966547999764
+        },
+        "visible_terms": {
+          "引理": 0,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 1,
+          "三重积恒等式": 10,
+          "签名": 0,
+          "产品": 5,
+          "理论": 17
+        },
+        "han": 5298,
+        "unique_runs": 403,
+        "broken_words_unique_runs": 9,
+        "title_missing_boundaries": 0
+      }
+    ],
+    "totals": {
+      "elapsed": 870.0388722999487,
+      "requests": 2126,
+      "layout_hits": 0,
+      "layout_misses": 90,
+      "terms": 344,
+      "corrected": 215,
+      "word_gaps": 1271,
+      "line_blocks": 884,
+      "dense_blocks": 4,
+      "line_glyphs": 159277,
+      "hard_hyphens": 4,
+      "joined_words": 116,
+      "vector_pages": 0,
+      "glyphs": 185121,
+      "assigned": 177551
+    },
+    "stage": {
+      "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 10.086800699995365,
+      "LayoutParser.process": 118.2142205000273,
+      "ParagraphFinder.process": 3.233131000015419,
+      "StylesAndFormulas.process": 1.2989450999884866,
+      "ILTranslator.translate": 697.8685710999998,
+      "Typesetting.typesetting_document": 2.747211800015066,
+      "PDFCreater.subset_fonts_in_subprocess": 4.045358999981545,
+      "PDFCreater.save_pdf_with_timeout": 4.4845709999790415,
+      "PDFCreater.write": 10.77440380002372
+    },
+    "ready_seconds": 6.34
+  },
+  "repeat": {
+    "rows": [
+      {
+        "id": "9902004",
+        "pages": 67,
+        "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+        "cjk_pages": 67,
+        "source_math": 12776,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "det": 135,
+            "mod": 5,
+            "max": 1,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "translated": {
+            "det": 135,
+            "mod": 5,
+            "sin": 1,
+            "lim": 4,
+            "cos": 2,
+            "tan": 1
+          },
+          "differences": [
+            {
+              "page": 14,
+              "missing": {
+                "max": 1
+              },
+              "extra": {}
+            }
+          ]
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 26,
+            "rect": [
+              65,
+              155,
+              515,
+              243
+            ],
+            "pixels": 0
+          },
+          {
+            "page": 26,
+            "rect": [
+              98,
+              395,
+              480,
+              485
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 65,
+          "layout_misses": 2,
+          "protected": 369,
+          "assigned": 138744,
+          "enclosed": 868,
+          "rectangular": 2,
+          "terms": 236,
+          "streams": 67,
+          "operations": 64997,
+          "fallback_streams": 0,
+          "layouts": 1284,
+          "placed": 51492,
+          "glyphs": 142745,
+          "line_blocks": 655,
+          "line_glyphs": 125446,
+          "dense_blocks": 0,
+          "column_blocks": 0,
+          "joined_words": 93,
+          "hard_hyphens": 4,
+          "corrected": 190,
+          "vector_pages": 0,
+          "word_gaps": 998,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 1842,
+          "requests": 0,
+          "elapsed": 60.456064000027254,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 15.278211100026965,
+            "LayoutParser.process": 8.861301700002514,
+            "ParagraphFinder.process": 9.61048919998575,
+            "StylesAndFormulas.process": 1.2191930999979377,
+            "ILTranslator.translate": 2.2484093000530265,
+            "Typesetting.typesetting_document": 3.7052381000248715,
+            "PDFCreater.subset_fonts_in_subprocess": 1.8187636000220664,
+            "PDFCreater.save_pdf_with_timeout": 1.939975699991919,
+            "PDFCreater.write": 5.94238469999982
+          },
+          "mt_thread_seconds": 0,
+          "geometry_verified": 138744,
+          "pdf_verified": {
+            "operations": 64997,
+            "glyphs": 142745,
+            "rust_layout_s": 1.2895749009912834,
+            "python_layout_s": 1.1218085015425459,
+            "layouts": 1284,
+            "placed": 51492,
+            "shifted": 13027,
+            "spaced_boundaries": 1862
+          }
+        },
+        "visible_terms": {
+          "引理": 59,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 293,
+          "决定因素": 41,
+          "三重积恒等式": 0,
+          "签名": 5,
+          "产品": 21,
+          "理论": 63
+        },
+        "han": 28343,
+        "changed_pages_72dpi": []
+      },
+      {
+        "id": "0209272",
+        "pages": 9,
+        "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+        "cjk_pages": 9,
+        "source_math": 3301,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "translated": {
+            "mod": 7,
+            "det": 5,
+            "sgn": 6,
+            "lim": 1
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 0,
+          "translated": 0,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 7,
+            "rect": [
+              67,
+              123,
+              520,
+              248
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 9,
+          "layout_misses": 0,
+          "protected": 29,
+          "assigned": 14913,
+          "enclosed": 104,
+          "rectangular": 0,
+          "terms": 35,
+          "streams": 9,
+          "operations": 16055,
+          "fallback_streams": 0,
+          "layouts": 139,
+          "placed": 4171,
+          "glyphs": 15411,
+          "line_blocks": 70,
+          "line_glyphs": 10868,
+          "dense_blocks": 0,
+          "column_blocks": 0,
+          "joined_words": 9,
+          "hard_hyphens": 0,
+          "corrected": 7,
+          "vector_pages": 0,
+          "word_gaps": 87,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 199,
+          "requests": 0,
+          "elapsed": 18.65014839998912,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 2.687418199959211,
+            "LayoutParser.process": 0.35369090002495795,
+            "ParagraphFinder.process": 0.9646686000050977,
+            "StylesAndFormulas.process": 0.10544979997212067,
+            "ILTranslator.translate": 0.203514399996493,
+            "Typesetting.typesetting_document": 0.2955575999803841,
+            "PDFCreater.subset_fonts_in_subprocess": 1.8809389999951236,
+            "PDFCreater.save_pdf_with_timeout": 1.730660600005649,
+            "PDFCreater.write": 4.017103899968788
+          },
+          "mt_thread_seconds": 0,
+          "geometry_verified": 14913,
+          "pdf_verified": {
+            "operations": 16055,
+            "glyphs": 15411,
+            "rust_layout_s": 0.10916180053027347,
+            "python_layout_s": 0.08248389989603311,
+            "layouts": 139,
+            "placed": 4171,
+            "shifted": 1703,
+            "spaced_boundaries": 234
+          }
+        },
+        "visible_terms": {
+          "引理": 3,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 4,
+          "三重积恒等式": 0,
+          "签名": 0,
+          "产品": 0,
+          "理论": 9
+        },
+        "han": 2444,
+        "changed_pages_72dpi": []
+      },
+      {
+        "id": "0302270",
+        "pages": 14,
+        "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+        "cjk_pages": 14,
+        "source_math": 3566,
+        "missing": 0,
+        "extra": 0,
+        "roman": {
+          "source": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "translated": {
+            "max": 7,
+            "lim": 1,
+            "sgn": 2
+          },
+          "differences": []
+        },
+        "bold_norms": {
+          "source": 65,
+          "translated": 65,
+          "mismatched_pages": []
+        },
+        "pixel_differences": [
+          {
+            "page": 8,
+            "rect": [
+              115,
+              251,
+              500,
+              338
+            ],
+            "pixels": 0
+          }
+        ],
+        "metrics": {
+          "layout_hits": 14,
+          "layout_misses": 0,
+          "protected": 35,
+          "assigned": 23894,
+          "enclosed": 95,
+          "rectangular": 0,
+          "terms": 73,
+          "streams": 14,
+          "operations": 15240,
+          "fallback_streams": 0,
+          "layouts": 353,
+          "placed": 9397,
+          "glyphs": 26965,
+          "line_blocks": 159,
+          "line_glyphs": 22963,
+          "dense_blocks": 4,
+          "column_blocks": 0,
+          "joined_words": 14,
+          "hard_hyphens": 0,
+          "corrected": 18,
+          "vector_pages": 0,
+          "word_gaps": 186,
+          "fallback_runs": 0,
+          "fallback_layouts": 0,
+          "hits": 460,
+          "requests": 0,
+          "elapsed": 24.338048100005835,
+          "stage": {
+            "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 3.659532699966803,
+            "LayoutParser.process": 0.4697518000029959,
+            "ParagraphFinder.process": 2.019285899994429,
+            "StylesAndFormulas.process": 0.3491972999763675,
+            "ILTranslator.translate": 0.4512195000424981,
+            "Typesetting.typesetting_document": 0.9105880999704823,
+            "PDFCreater.subset_fonts_in_subprocess": 1.9500531000085175,
+            "PDFCreater.save_pdf_with_timeout": 2.005757300008554,
+            "PDFCreater.write": 4.503189999959432
+          },
+          "mt_thread_seconds": 0,
+          "geometry_verified": 23894,
+          "pdf_verified": {
+            "operations": 15240,
+            "glyphs": 26965,
+            "rust_layout_s": 0.28148879879154265,
+            "python_layout_s": 0.24813840008573607,
+            "layouts": 353,
+            "placed": 9397,
+            "shifted": 3427,
+            "spaced_boundaries": 467
+          }
+        },
+        "visible_terms": {
+          "引理": 0,
+          "柠檬": 0,
+          "柠ma": 0,
+          "行列式": 0,
+          "决定因素": 1,
+          "三重积恒等式": 10,
+          "签名": 0,
+          "产品": 5,
+          "理论": 17
+        },
+        "han": 5298,
+        "changed_pages_72dpi": []
+      }
+    ],
+    "totals": {
+      "elapsed": 103.44426050002221,
+      "requests": 0,
+      "layout_hits": 88,
+      "layout_misses": 2,
+      "terms": 344,
+      "corrected": 215,
+      "word_gaps": 1271,
+      "line_blocks": 884,
+      "dense_blocks": 4,
+      "line_glyphs": 159277,
+      "hard_hyphens": 4,
+      "joined_words": 116,
+      "vector_pages": 0,
+      "glyphs": 185121,
+      "assigned": 177551
+    },
+    "stage": {
+      "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 21.62516199995298,
+      "LayoutParser.process": 9.684744400030468,
+      "ParagraphFinder.process": 12.594443699985277,
+      "StylesAndFormulas.process": 1.6738401999464259,
+      "ILTranslator.translate": 2.9031432000920177,
+      "Typesetting.typesetting_document": 4.911383799975738,
+      "PDFCreater.subset_fonts_in_subprocess": 5.6497557000257075,
+      "PDFCreater.save_pdf_with_timeout": 5.676393600006122,
+      "PDFCreater.write": 14.46267859992804
+    },
+    "ready_seconds": 5.92
+  },
+  "mixed": {
+    "mixedold": {
+      "seconds": 21.194314799970016,
+      "han": [
+        119,
+        59,
+        30,
+        29
+      ],
+      "missing": [],
+      "changed_channels": [
+        0
+      ],
+      "columns": [
+        28,
+        31
+      ],
+      "gutter_chars": 0,
+      "vector_pages": 0,
+      "hits": 0,
+      "misses": 4,
+      "joined": 0,
+      "hard": 0,
+      "requests": 14
+    },
+    "mixednew": {
+      "seconds": 16.999991499993484,
+      "han": [
+        124,
+        59,
+        29,
+        29
+      ],
+      "missing": [],
+      "changed_channels": [
+        0
+      ],
+      "columns": [
+        28,
+        31
+      ],
+      "gutter_chars": 0,
+      "vector_pages": 2,
+      "hits": 0,
+      "misses": 2,
+      "joined": 1,
+      "hard": 1,
+      "requests": 9
+    },
+    "mixdone": {
+      "seconds": 21.175857900001574,
+      "han": [
+        124,
+        59,
+        29,
+        29
+      ],
+      "missing": [],
+      "changed_channels": [
+        0
+      ],
+      "columns": [
+        28,
+        31
+      ],
+      "gutter_chars": 0,
+      "vector_pages": 2,
+      "hits": 0,
+      "misses": 2,
+      "joined": 1,
+      "hard": 1,
+      "requests": 9
+    }
+  },
+  "leaflet": {
+    "leafold": {
+      "sha256": "83b27ee6c832e3aa0e0f2bd4ad72ba668981939c51ac02d6a7992226379f54b5",
+      "seconds": 33.13445720000891,
+      "map_channels_changed": 0,
+      "regions": [
+        {
+          "missing_literals": [
+            [
+              "675"
+            ],
+            []
+          ],
+          "han": [
+            347,
+            253
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        },
+        {
+          "missing_literals": [
+            [
+              "675",
+              "90,000",
+              "3.5"
+            ],
+            [
+              "1902"
+            ]
+          ],
+          "han": [
+            414,
+            297
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        }
+      ],
+      "requests": 67,
+      "vector_pages": 0,
+      "hits": 0,
+      "misses": 2,
+      "broken_dates": [
+        1,
+        1
+      ],
+      "repeat_dates": 1
+    },
+    "leafnew": {
+      "sha256": "83b27ee6c832e3aa0e0f2bd4ad72ba668981939c51ac02d6a7992226379f54b5",
+      "seconds": 32.377558600041084,
+      "map_channels_changed": 0,
+      "regions": [
+        {
+          "missing_literals": [
+            [
+              "675"
+            ],
+            []
+          ],
+          "han": [
+            342,
+            253
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        },
+        {
+          "missing_literals": [
+            [
+              "675",
+              "90,000",
+              "3.5"
+            ],
+            [
+              "1902"
+            ]
+          ],
+          "han": [
+            448,
+            305
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        }
+      ],
+      "requests": 67,
+      "vector_pages": 0,
+      "hits": 0,
+      "misses": 2,
+      "broken_dates": [
+        1,
+        1
+      ],
+      "repeat_dates": 1
+    },
+    "leafdone": {
+      "sha256": "83b27ee6c832e3aa0e0f2bd4ad72ba668981939c51ac02d6a7992226379f54b5",
+      "seconds": 38.35717440000735,
+      "map_channels_changed": 0,
+      "regions": [
+        {
+          "missing_literals": [
+            [
+              "675"
+            ],
+            []
+          ],
+          "han": [
+            342,
+            176
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        },
+        {
+          "missing_literals": [
+            [
+              "675",
+              "90,000",
+              "3.5"
+            ],
+            []
+          ],
+          "han": [
+            458,
+            305
+          ],
+          "gutter_chars": 0,
+          "missing_localized": [
+            [],
+            []
+          ]
+        }
+      ],
+      "requests": 55,
+      "vector_pages": 0,
+      "hits": 0,
+      "misses": 2,
+      "broken_dates": [
+        0,
+        0
+      ],
+      "repeat_dates": 0
+    }
+  },
+  "build": {
+    "channel": "rust-preview",
+    "runtime_manifest_sha256": "FA5F49AE82AA678EBA57C3B65298CD00D3F827C3118674399C9B3148F44B1172",
+    "cargo_lock_sha256": "9ED6154ECCB05E94C3A076A7432EB67A37ABDAA629771D3A6AEE4D8EA2811F9F",
+    "patch_lock_sha256": "CB7B81EE902CAFA2993145C616110D7C74F1948526EFE5E791496CF3F054BC5E",
+    "host_sha256": "42C9BEA737152A3C6C67C7D62048576B931A83ACA1E965399DF90F045BCA370F",
+    "core_sha256": "17263F2E3085CDD0F8321A68FE5EE00870F31C418436C485391A6A8A6A602EDD",
+    "host_bytes": 1782272,
+    "owned_manifest_sha256": "FA628B84ED03A5E5A922662431517D283C14379178B8D88D1F85613B20F1AE08",
+    "payload_files": 14323,
+    "payload_bytes": 593525137,
+    "baseline_payload_bytes": 779773059,
+    "baseline_installer_bytes": 192805277
+  },
+  "calendar_build": {
+    "channel": "rust-preview",
+    "runtime_manifest_sha256": "FA5F49AE82AA678EBA57C3B65298CD00D3F827C3118674399C9B3148F44B1172",
+    "cargo_lock_sha256": "9ED6154ECCB05E94C3A076A7432EB67A37ABDAA629771D3A6AEE4D8EA2811F9F",
+    "patch_lock_sha256": "CB7B81EE902CAFA2993145C616110D7C74F1948526EFE5E791496CF3F054BC5E",
+    "host_sha256": "42C9BEA737152A3C6C67C7D62048576B931A83ACA1E965399DF90F045BCA370F",
+    "core_sha256": "05359E21CDFC0DB05C10C49EA32B046C0C7B3953DE0F19AFD5532181DF9CDCD2",
+    "host_bytes": 1782272,
+    "owned_manifest_sha256": "836FBE080B6E1400CE993D972D8F2C09BC4BDC70DD0EF07452427E50F01DEA4F",
+    "payload_files": 14323,
+    "payload_bytes": 593530486,
+    "baseline_payload_bytes": 779773059,
+    "baseline_installer_bytes": 192805277
+  },
+  "calendar": {
+    "9902004": {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 0,
+      "extra": 0,
+      "roman": {
+        "source": {
+          "det": 135,
+          "mod": 5,
+          "max": 1,
+          "sin": 1,
+          "lim": 4,
+          "cos": 2,
+          "tan": 1
+        },
+        "translated": {
+          "det": 135,
+          "mod": 5,
+          "sin": 1,
+          "lim": 4,
+          "cos": 2,
+          "tan": 1
+        },
+        "differences": [
+          {
+            "page": 14,
+            "missing": {
+              "max": 1
+            },
+            "extra": {}
+          }
+        ]
+      },
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 0
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ],
+      "metrics": {
+        "layout_hits": 65,
+        "layout_misses": 2,
+        "protected": 369,
+        "assigned": 138744,
+        "enclosed": 868,
+        "rectangular": 2,
+        "terms": 236,
+        "streams": 67,
+        "operations": 64997,
+        "fallback_streams": 0,
+        "layouts": 1284,
+        "placed": 51492,
+        "glyphs": 142745,
+        "line_blocks": 655,
+        "line_glyphs": 125446,
+        "dense_blocks": 0,
+        "column_blocks": 0,
+        "joined_words": 93,
+        "hard_hyphens": 4,
+        "corrected": 190,
+        "vector_pages": 0,
+        "word_gaps": 998,
+        "fallback_runs": 0,
+        "fallback_layouts": 0,
+        "hits": 1842,
+        "requests": 0,
+        "elapsed": 66.24965739995241,
+        "stage": {
+          "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 15.321120799984783,
+          "LayoutParser.process": 7.079222599975765,
+          "ParagraphFinder.process": 11.839359699981287,
+          "StylesAndFormulas.process": 1.5703766999649815,
+          "ILTranslator.translate": 4.222788900020532,
+          "Typesetting.typesetting_document": 4.595409600005951,
+          "PDFCreater.subset_fonts_in_subprocess": 2.1891195999924093,
+          "PDFCreater.save_pdf_with_timeout": 2.505626199999824,
+          "PDFCreater.write": 7.131373399985023
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 138744,
+        "pdf_verified": {
+          "operations": 64997,
+          "glyphs": 142745,
+          "rust_layout_s": 1.5819545001722872,
+          "python_layout_s": 1.6024294002563693,
+          "layouts": 1284,
+          "calendar_trials": 25,
+          "placed": 51492,
+          "shifted": 13027,
+          "spaced_boundaries": 1862
+        }
+      },
+      "changed_pages_72dpi": [
+        67
+      ],
+      "broken_dates_earlier": [
+        67
+      ],
+      "broken_dates_now": [],
+      "changed_text_no_spaces": []
+    },
+    "0209272": {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 0,
+      "extra": 0,
+      "roman": {
+        "source": {
+          "mod": 7,
+          "det": 5,
+          "sgn": 6,
+          "lim": 1
+        },
+        "translated": {
+          "mod": 7,
+          "det": 5,
+          "sgn": 6,
+          "lim": 1
+        },
+        "differences": []
+      },
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ],
+      "metrics": {
+        "layout_hits": 9,
+        "layout_misses": 0,
+        "protected": 29,
+        "assigned": 14913,
+        "enclosed": 104,
+        "rectangular": 0,
+        "terms": 35,
+        "streams": 9,
+        "operations": 16055,
+        "fallback_streams": 0,
+        "layouts": 139,
+        "placed": 4171,
+        "glyphs": 15411,
+        "line_blocks": 70,
+        "line_glyphs": 10868,
+        "dense_blocks": 0,
+        "column_blocks": 0,
+        "joined_words": 9,
+        "hard_hyphens": 0,
+        "corrected": 7,
+        "vector_pages": 0,
+        "word_gaps": 87,
+        "fallback_runs": 0,
+        "fallback_layouts": 0,
+        "hits": 199,
+        "requests": 0,
+        "elapsed": 22.81328050000593,
+        "stage": {
+          "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 3.428627500019502,
+          "LayoutParser.process": 0.3261220999993384,
+          "ParagraphFinder.process": 1.2215414000093006,
+          "StylesAndFormulas.process": 0.1450545000261627,
+          "ILTranslator.translate": 0.24479389999760315,
+          "Typesetting.typesetting_document": 0.39360400004079565,
+          "PDFCreater.subset_fonts_in_subprocess": 2.2414698000065982,
+          "PDFCreater.save_pdf_with_timeout": 2.1114477000082843,
+          "PDFCreater.write": 4.75618820003001
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 14913,
+        "pdf_verified": {
+          "operations": 16055,
+          "glyphs": 15411,
+          "rust_layout_s": 0.14146839955355972,
+          "python_layout_s": 0.13207909994525835,
+          "layouts": 139,
+          "calendar_trials": 8,
+          "placed": 4171,
+          "shifted": 1756,
+          "spaced_boundaries": 235
+        }
+      },
+      "changed_pages_72dpi": [
+        9
+      ],
+      "broken_dates_earlier": [
+        9
+      ],
+      "broken_dates_now": [],
+      "changed_text_no_spaces": []
+    },
+    "0302270": {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 0,
+      "extra": 0,
+      "roman": {
+        "source": {
+          "max": 7,
+          "lim": 1,
+          "sgn": 2
+        },
+        "translated": {
+          "max": 7,
+          "lim": 1,
+          "sgn": 2
+        },
+        "differences": []
+      },
+      "bold_norms": {
+        "source": 65,
+        "translated": 65,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ],
+      "metrics": {
+        "layout_hits": 14,
+        "layout_misses": 0,
+        "protected": 35,
+        "assigned": 23894,
+        "enclosed": 95,
+        "rectangular": 0,
+        "terms": 73,
+        "streams": 14,
+        "operations": 15240,
+        "fallback_streams": 0,
+        "layouts": 353,
+        "placed": 9397,
+        "glyphs": 26965,
+        "line_blocks": 159,
+        "line_glyphs": 22963,
+        "dense_blocks": 4,
+        "column_blocks": 0,
+        "joined_words": 14,
+        "hard_hyphens": 0,
+        "corrected": 18,
+        "vector_pages": 0,
+        "word_gaps": 186,
+        "fallback_runs": 0,
+        "fallback_layouts": 0,
+        "hits": 460,
+        "requests": 0,
+        "elapsed": 32.08574909996241,
+        "stage": {
+          "babeldoc.format.pdf.new_parser.native_parse.parse_prepared_pdf_with_new_parser_to_legacy_ir": 4.869701499992516,
+          "LayoutParser.process": 0.5770386999938637,
+          "ParagraphFinder.process": 2.2846441000001505,
+          "StylesAndFormulas.process": 0.41682440001750365,
+          "ILTranslator.translate": 0.5694380000350066,
+          "Typesetting.typesetting_document": 1.1325677999993786,
+          "PDFCreater.subset_fonts_in_subprocess": 3.2352851000032388,
+          "PDFCreater.save_pdf_with_timeout": 3.5414647000143304,
+          "PDFCreater.write": 7.734438000014052
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 23894,
+        "pdf_verified": {
+          "operations": 15240,
+          "glyphs": 26965,
+          "rust_layout_s": 0.33890550036448985,
+          "python_layout_s": 0.4818610996589996,
+          "layouts": 353,
+          "calendar_trials": 6,
+          "placed": 9397,
+          "shifted": 3427,
+          "spaced_boundaries": 467
+        }
+      },
+      "changed_pages_72dpi": [],
+      "broken_dates_earlier": [],
+      "broken_dates_now": [],
+      "changed_text_no_spaces": []
+    }
+  }
+}

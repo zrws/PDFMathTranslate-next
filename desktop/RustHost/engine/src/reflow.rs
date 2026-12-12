@@ -2,14 +2,37 @@
 //! with the caller. A formula (including its internal rules) is one box.
 use std::{collections::HashMap, slice};
 
-const SPACE: u8 = 1;
-const BREAK: u8 = 2;
-const HANG: u8 = 4;
-const KEEP_NEXT: u8 = 8;
-const CJK: u8 = 16;
-const NO_GAP: u8 = 32;
-const NO_GAP_AFTER: u8 = 64;
-const FORMULA: u8 = 128;
+const SPACE: u16 = 1;
+const BREAK: u16 = 2;
+const HANG: u16 = 4;
+const KEEP_NEXT: u16 = 8;
+const CJK: u16 = 16;
+const NO_GAP: u16 = 32;
+const NO_GAP_AFTER: u16 = 64;
+const FORMULA: u16 = 128;
+const DIGIT: u16 = 256;
+const DATE_UNIT: u16 = 512;
+
+// The legacy look-ahead includes the current advance twice, so varying
+// digit widths can break a year after its first digit. Reserve the run
+// and its calendar suffix once, unless the whole group exceeds a line.
+fn calendar_runs(units: &[Unit], ahead: &mut [f64], width: f64, scale: f64) {
+    let mut start = 0;
+    for (i, u) in units.iter().enumerate() {
+        let flags = u[4] as u16;
+        if flags & DIGIT != 0 {
+            continue;
+        }
+        if flags & DATE_UNIT != 0 && (1..=4).contains(&(i - start)) {
+            let extent: f64 = units[start..i].iter().map(|u| u[5]).sum::<f64>() + u[0] * scale;
+            if extent <= width && units[start..=i].iter().all(|u| u[2] == 0. && u[5] > 0.) {
+                ahead[start] = (extent - units[start][0] * scale).max(0.);
+                ahead[start + 1..i].fill(0.);
+            }
+        }
+        start = i + 1;
+    }
+}
 
 // Distribute only unused line width. Never move a line break, shrink a
 // formula, or change the relative position of glyphs inside a formula.
@@ -38,8 +61,8 @@ fn pad_formulas(units: &[Unit], positions: &mut [Position], right: f64, gap: f64
             if positions[end][1] != y {
                 break;
             }
-            let a = units[last][4] as u8;
-            let b = units[end][4] as u8;
+            let a = units[last][4] as u16;
+            let b = units[end][4] as u16;
             if (a | b) & (SPACE | NO_GAP | HANG) == 0
                 && a & NO_GAP_AFTER == 0
                 && ((a & FORMULA != 0 && b & CJK != 0) || (a & CJK != 0 && b & FORMULA != 0))
@@ -113,13 +136,16 @@ fn place(
         // Avoid building a new slice of the remaining paragraph at each glyph.
         let mut width = 0.;
         for (u, w) in units.iter().zip(&mut ahead).rev() {
-            width = if u[4] as u8 & BREAK != 0 {
+            width = if u[4] as u16 & BREAK != 0 {
                 0.
             } else {
                 width + u[0]
             };
             *w = width * scale;
         }
+    }
+    if units.iter().any(|u| u[4] as u16 & DATE_UNIT != 0) {
+        calendar_runs(units, &mut ahead, right - left, scale);
     }
     let mut x = left + indent * space * 4.;
     let mut y = top - heights.mode * scale;
@@ -130,7 +156,7 @@ fn place(
         units.iter().zip(ahead).zip(out.iter_mut())
     {
         *pos = [0.; 3];
-        let flags = flags as u8;
+        let flags = flags as u16;
         let (w, h) = (w * scale, h * scale);
         if x == left && flags & SPACE != 0 {
             continue;
@@ -173,7 +199,7 @@ fn place(
         previous = Some((flags, y + dy * scale, y + dy * scale + h));
         x += advance + dx * scale;
     }
-    if units.iter().any(|u| u[4] as u8 & FORMULA != 0) {
+    if units.iter().any(|u| u[4] as u16 & FORMULA != 0) {
         pad_formulas(units, out, right, space * 0.32, scale);
     }
     true
@@ -216,7 +242,7 @@ pub unsafe extern "C" fn math_reflow_v1(
         || params[3] < params[1]
         || units
             .iter()
-            .any(|u| u[1] < 0. || !(0.0..256.).contains(&u[4]) || u[4].fract() != 0.)
+            .any(|u| u[1] < 0. || !(0.0..768.).contains(&u[4]) || u[4].fract() != 0.)
     {
         return -1;
     }
@@ -226,6 +252,30 @@ pub unsafe extern "C" fn math_reflow_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proportional_calendar_digits_wrap_as_one() {
+        let units = [
+            [10., 10., 0., 0., 18., 10.],
+            [4., 10., 0., 0., 256., 4.],
+            [5., 10., 0., 0., 256., 5.],
+            [5., 10., 0., 0., 256., 5.],
+            [5., 10., 0., 0., 256., 5.],
+            [9., 10., 0., 0., 530., 9.],
+        ];
+        let mut out = [[0.; 3]; 6];
+        for english in [0., 1.] {
+            for width in [30., 33., 36., 39.] {
+                assert!(place(
+                    &units,
+                    [0., 0., width, 40., 1., 1.5, 5., 0., english],
+                    &mut out
+                ));
+                assert!(out[1..].iter().all(|p| p[1] == out[1][1]));
+                assert!(out[5][0] + 9. <= width);
+                assert_eq!(out[1][1], if width < 38. { 15. } else { 30. });
+            }
+        }
+    }
     #[test]
     fn math_gaps_use_only_remaining_space() {
         let units = [

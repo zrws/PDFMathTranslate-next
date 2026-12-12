@@ -1,0 +1,287 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+--- a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
++++ b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+@@ -205,6 +205,9 @@
+                 self.process_page(page)
+                 pbar.advance()
+
++            from pdf2zh_next.desktop.native_reading import prepare_words
++
++            prepare_words(self.translation_config, document)
+             total_paragraph_count = 0
+             for page in document.page:
+                 total_paragraph_count += len(page.pdf_paragraph)
+@@ -264,6 +267,10 @@
+         #         PdfParagraphComposition(pdf_line=new_line)
+         #     ]
+
++        from pdf2zh_next.desktop.native_reading import plan_lines
++
++        gaps = set()
++        planned = []
+         # 第二步：将段落内的字符拆分为行
+         for paragraph in paragraphs:
+             if (
+@@ -275,13 +282,21 @@
+                 ]
+             else:
+                 current_formula_font_ids = page_level_formula_font_ids
+-            self._split_paragraph_into_lines(paragraph, current_formula_font_ids)
++            groups = plan_lines(self, paragraph, current_formula_font_ids, generate_base58_id, gaps)
++            if groups is None:
++                self._split_paragraph_into_lines(paragraph, current_formula_font_ids)
++                planned.append(paragraph)
++            else:
++                planned.extend(groups)
++        paragraphs[:] = planned
+
+         # 第三步：处理段落中的空格
+         for paragraph in paragraphs:
+-            add_space_dummy_chars(paragraph)
++            before = len(gaps)
++            add_space_dummy_chars(paragraph, gaps)
++            if native:
++                native.word_gaps += before - len(gaps)
+             self.process_paragraph_spacing(paragraph)
+-            self.update_paragraph_data(paragraph)
+
+         # 第四步：计算所有行宽度的中位数
+         median_width = self.calculate_median_line_width(paragraphs)
+@@ -804,7 +819,7 @@
+             processed_chars = []
+             for char in line.pdf_character:
+                 if not char.char_unicode.isspace():
+-                    processed_chars = processed_chars + [char]
++                    processed_chars.append(char)
+                 elif processed_chars:  # 只有在有非空格字符后才考虑保留空格
+                     processed_chars.append(char)
+
+diff --git a/babeldoc/format/pdf/document_il/midend/il_translator.py b/babeldoc/format/pdf/document_il/midend/il_translator.py
+--- a/babeldoc/format/pdf/document_il/midend/il_translator.py
++++ b/babeldoc/format/pdf/document_il/midend/il_translator.py
+@@ -449,15 +449,15 @@
+         tracker: PageTranslateTracker = None,
+     ):
+         self.translation_config.raise_if_cancelled()
++        page_font_map = {}
++        for font in page.pdf_font:
++            page_font_map[font.font_id] = font
++        page_xobj_font_map = {}
++        for xobj in page.pdf_xobject:
++            page_xobj_font_map[xobj.xobj_id] = page_font_map.copy()
++            for font in xobj.pdf_font:
++                page_xobj_font_map[xobj.xobj_id][font.font_id] = font
+         for paragraph in page.pdf_paragraph:
+-            page_font_map = {}
+-            for font in page.pdf_font:
+-                page_font_map[font.font_id] = font
+-            page_xobj_font_map = {}
+-            for xobj in page.pdf_xobject:
+-                page_xobj_font_map[xobj.xobj_id] = page_font_map.copy()
+-                for font in xobj.pdf_font:
+-                    page_xobj_font_map[xobj.xobj_id][font.font_id] = font
+             # self.translate_paragraph(paragraph, pbar,tracker.new_paragraph(), page_font_map, page_xobj_font_map)
+             paragraph_token_count = self.calc_token_count(paragraph.unicode)
+             if paragraph.layout_label == "title":
+@@ -959,7 +959,9 @@
+         xobj_font_map: dict[int, dict[str, PdfFont]],
+     ):
+         """Pre-translation processing: prepare text for translation."""
+-        if paragraph.vertical:
++        from pdf2zh_next.desktop.native_reading import keep_byline
++
++        if paragraph.vertical or keep_byline(self, paragraph):
+             return None, None
+         tracker.set_pdf_unicode(paragraph.unicode)
+         if paragraph.xobj_id in xobj_font_map:
+@@ -975,6 +977,9 @@
+         )
+         if not translate_input:
+             return None, None
++        from pdf2zh_next.desktop.native_reading import normalize_input
++
++        normalize_input(getattr(self.translation_config, "native_math", None), paragraph, translate_input)
+         tracker.set_input(translate_input.unicode)
+         tracker.set_placeholders(translate_input.placeholders)
+         tracker.set_original_placeholders(
+@@ -996,6 +1001,9 @@
+         translated_text: str,
+     ):
+         """Post-translation processing: update paragraph with translated text."""
++        from pdf2zh_next.desktop.native_reading import refine_output
++
++        translated_text = refine_output(self, translate_input, translated_text)
+         tracker.set_output(translated_text)
+         if translated_text == translate_input:
+             if llm_translate_tracker := tracker.last_llm_translate_tracker():
+diff --git a/babeldoc/format/pdf/document_il/midend/il_translator_llm_only.py b/babeldoc/format/pdf/document_il/midend/il_translator_llm_only.py
+--- a/babeldoc/format/pdf/document_il/midend/il_translator_llm_only.py
++++ b/babeldoc/format/pdf/document_il/midend/il_translator_llm_only.py
+@@ -641,7 +641,6 @@
+         try:
+             inputs = []
+             llm_translate_trackers = []
+-            paragraph_unicodes = []
+             for i in range(len(batch_paragraph.paragraphs)):
+                 paragraph = batch_paragraph.paragraphs[i]
+                 tracker = batch_paragraph.trackers[i]
+@@ -664,10 +663,9 @@
+                         paragraph,
+                         tracker,
+                         llm_translate_tracker,
+-                        paragraph_unicodes,
++                        paragraph.unicode,
+                     )
+                 )
+-                paragraph_unicodes.append(paragraph.unicode)
+             if not inputs:
+                 return
+             json_format_input = []
+@@ -690,7 +688,7 @@
+                 json_format_input.append(obj)
+
+             json_format_input_str = json.dumps(
+-                json_format_input, ensure_ascii=False, indent=2
++                json_format_input, ensure_ascii=False, separators=(",", ":")
+             )
+
+             batch_text_for_glossary_matching = "\n".join(
+@@ -726,16 +724,9 @@
+             ):
+                 parsed_output = [parsed_output]
+
+-            translation_results = {
+-                item["id"]: item.get("output", item.get("input"))
+-                for item in parsed_output
+-            }
+-
+-            if len(translation_results) != len(inputs):
+-                raise Exception(
+-                    f"Translation results length mismatch. Expected: {len(inputs)}, Got: {len(translation_results)}"
+-                )
+-
++            from pdf2zh_next.desktop.native_reading import ordered_results
++
++            translation_results = ordered_results(parsed_output, len(inputs))
+             for id_, output in translation_results.items():
+                 should_fallback = True
+                 try:
+@@ -743,11 +734,6 @@
+                         logger.warning(
+                             f"Translation result is not a string. Output: {output}"
+                         )
+-                        continue
+-
+-                    id_ = int(id_)  # Ensure id is an integer
+-                    if id_ >= len(inputs):
+-                        logger.warning(f"Invalid id {id_}, skipping")
+                         continue
+
+                     # Clean up any excessive punctuation in the translated text
+@@ -831,12 +817,11 @@
+                         paragraph_token_count = self.calc_token_count(
+                             inputs[id_][2].unicode
+                         )
+-                        paragraph_unicodes = inputs[id_][5]
+-                        inputs[id_][2].unicode = paragraph_unicodes[id_]
++                        inputs[id_][2].unicode = inputs[id_][5]
+                         executor.submit(
+                             self.il_translator.translate_paragraph,
+                             inputs[id_][2],
+-                            batch_paragraph.pages[id_],
++                            batch_paragraph.pages[should_translate_paragraph[id_]],
+                             pbar,
+                             inputs[id_][3],
+                             page_font_map,
+diff --git a/babeldoc/format/pdf/document_il/midend/layout_parser.py b/babeldoc/format/pdf/document_il/midend/layout_parser.py
+--- a/babeldoc/format/pdf/document_il/midend/layout_parser.py
++++ b/babeldoc/format/pdf/document_il/midend/layout_parser.py
+@@ -124,27 +124,22 @@
+             self.stage_name,
+             total * 2,
+         ) as progress:
+-            # Process predictions for each page
++            from pdf2zh_next.desktop.native_reading import vision_pages
++
++            residual = vision_pages(self.translation_config, docs.page, mupdf_doc, progress)
+             for page, layouts in self.model.handle_document(
+-                docs.page,
++                residual,
+                 mupdf_doc,
+                 self.translation_config,
+                 self._save_debug_image,
+             ):
+                 page_layouts = []
++                size = mupdf_doc[page.page_number].mediabox_size
++                h, w = math.ceil(size.y), math.ceil(size.x)
+                 for layout in layouts.boxes:
+                     # Convert coordinate system from picture to il
+                     # system to the il coordinate system
+                     x0, y0, x1, y1 = layout.xyxy
+-                    # pix = get_no_rotation_img(mupdf_doc[page.page_number])
+-                    # pix = mupdf_doc[page.page_number].get_pixmap()
+-                    # h, w = pix.height, pix.width
+-                    box = mupdf_doc[page.page_number].mediabox_size
+-                    b_h = math.ceil(box.y)
+-                    b_w = math.ceil(box.x)
+-                    # if b_h != h or b_w != w:
+-                    #     logger.warning(f"page {page.page_number} mediabox is not correct, b_h: {b_h}, h: {h}, b_w: {b_w}, w: {w}")
+-                    h, w = b_h, b_w
+                     x0, y0, x1, y1 = (
+                         np.clip(int(x0 - 1), 0, w - 1),
+                         np.clip(int(h - y1 - 1), 0, h - 1),
+diff --git a/babeldoc/format/pdf/document_il/utils/layout_helper.py b/babeldoc/format/pdf/document_il/utils/layout_helper.py
+--- a/babeldoc/format/pdf/document_il/utils/layout_helper.py
++++ b/babeldoc/format/pdf/document_il/utils/layout_helper.py
+@@ -386,7 +386,7 @@
+     )
+
+
+-def add_space_dummy_chars(paragraph: PdfParagraph) -> None:
++def add_space_dummy_chars(paragraph: PdfParagraph, gaps=None) -> None:
+     """
+     在 PDF 段落中添加表示空格的 dummy 字符。
+     这个函数会直接修改传入的 paragraph 对象，在需要空格的地方添加 dummy 字符。
+@@ -399,17 +399,17 @@
+     for composition in paragraph.pdf_paragraph_composition:
+         if composition.pdf_line:
+             chars = composition.pdf_line.pdf_character
+-            _add_space_dummy_chars_to_list(chars)
++            _add_space_dummy_chars_to_list(chars, gaps)
+         elif composition.pdf_same_style_characters:
+             chars = composition.pdf_same_style_characters.pdf_character
+-            _add_space_dummy_chars_to_list(chars)
++            _add_space_dummy_chars_to_list(chars, gaps)
+         elif composition.pdf_same_style_unicode_characters:
+             # 对于 unicode 字符，不需要处理。
+             # 这种类型只会出现在翻译好的结果中
+             continue
+         elif composition.pdf_formula:
+             chars = composition.pdf_formula.pdf_character
+-            _add_space_dummy_chars_to_list(chars)
++            _add_space_dummy_chars_to_list(chars, gaps)
+
+     # 然后处理组成部分之间的空格
+     for i in range(len(paragraph.pdf_paragraph_composition) - 1):
+@@ -489,7 +489,7 @@
+     return None
+
+
+-def _add_space_dummy_chars_to_list(chars: list[PdfCharacter]) -> None:
++def _add_space_dummy_chars_to_list(chars: list[PdfCharacter], gaps=None) -> None:
+     """
+     在字符列表中的适当位置添加表示空格的 dummy 字符。
+
+@@ -523,7 +523,11 @@
+         next_char = chars[i + 1]
+
+         distance = next_char.box.x - curr_char.box.x2
+-        if distance >= median_distance or Layout.is_newline(curr_char, next_char):
++        standard = distance >= median_distance or Layout.is_newline(curr_char, next_char)
++        inferred = gaps and id(curr_char) in gaps and distance > 0
++        if standard or inferred:
++            if inferred and not standard:
++                gaps.remove(id(curr_char))
+             if distance < 0:
+                 distance = -distance
+             # 创建一个 dummy 字符作为空格

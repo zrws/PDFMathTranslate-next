@@ -73,6 +73,9 @@ def content_operations(data):
     return operations
 
 
+_DIGITS = frozenset("0123456789")
+
+
 def _row(unit):
     value = unit.try_get_unicode()
     flags = (
@@ -84,6 +87,8 @@ def _row(unit):
         | int(bool(unit.mixed_character_blacklist or value == " ")) << 5
         | int(value in ("。", "！", "？", "；", "：", "，")) << 6
         | int(unit.formular is not None) << 7
+        | int(not unit.formular and value in _DIGITS) << 8
+        | int(not unit.formular and value in ("年", "月", "日")) << 9
     )
     formula = unit.formular
     return (
