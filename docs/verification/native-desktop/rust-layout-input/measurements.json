@@ -1,0 +1,251 @@
+{
+  "release": {
+    "commit": "7661188998c03e2ac82ec515e97366e09ee45ec1",
+    "manifest": {
+      "version": "2.10.0",
+      "url": "https://github.com/zrws/PDFMathTranslate-next/releases/download/v2.10.0/PDFMathTranslate-Setup-2.10.0.exe",
+      "sha256": "b87dc00858aabc0f8a180be426e1bab87369e5cb66ab9dcd611621d2a12ff1fc",
+      "size": 138072695,
+      "notes": "Rust + EasyUI 桌面版，改进公式排版、术语复用、文本分行和首译流程。需要 WebView2 Runtime 122.0.2365.46 或更高版本。"
+    },
+    "workflow": {
+      "channel_reactivated": true,
+      "channels_tested": 2,
+      "glossary_reused_after_restart": true,
+      "initial_call_rows": 42,
+      "intermediate_progress": true,
+      "paper_elapsed_ms": [
+        55948,
+        23491
+      ],
+      "previews": 2,
+      "settings_survived_restart": true,
+      "source_and_custom_exports": 6,
+      "tasks": 4,
+      "extraction_requests": [
+        1,
+        0
+      ],
+      "prompts_with_terms": [
+        2,
+        0
+      ],
+      "identical_csv_exports": 2,
+      "provider_calls": {
+        "discovery": 2,
+        "test": 2,
+        "translation": 46
+      },
+      "pdfs": [
+        {
+          "pages": 1,
+          "every_page_chinese": true
+        },
+        {
+          "pages": 7,
+          "every_page_chinese": true
+        },
+        {
+          "pages": 1,
+          "every_page_chinese": true
+        },
+        {
+          "pages": 1,
+          "every_page_chinese": true
+        },
+        {
+          "pages": 7,
+          "every_page_chinese": true
+        },
+        {
+          "pages": 7,
+          "every_page_chinese": true
+        }
+      ]
+    },
+    "layout": {
+      "cases": 49,
+      "page_errors": [],
+      "max_page_spill": 0.0,
+      "max_table_spill": 0.0,
+      "max_nav_spill": 0.0,
+      "overlaps": 0,
+      "controls_outside": 0
+    }
+  },
+  "branch": {
+    "core_sha256": "545F71B09C0010EFB1E8E58D9F6A90DB5A98B0C2286193A81FC84BB5AEA0B8E0",
+    "inputs": [
+      {
+        "name": "0209272.pdf",
+        "sha256": "7A154B426F81E07A83E11A08A0C77A8827B1D487815C4344F658AA3EC6217D1E"
+      },
+      {
+        "name": "0302270.pdf",
+        "sha256": "11433CC26CC435459677A7FE946624E4C40B8C5EE8EE1EC6DE7AC73BE8EF271C"
+      },
+      {
+        "name": "9902004.pdf",
+        "sha256": "D185DC9AA4C264170246938A291BAC726198C217289C2E2E63B386554C4B62D0"
+      }
+    ],
+    "tensor_runs": [
+      {
+        "opencv": "5.0.0",
+        "pages": 90,
+        "synthetic_shapes": 5,
+        "actual_onnx": [
+          [
+            "0209272",
+            5,
+            11
+          ],
+          [
+            "0209272",
+            7,
+            13
+          ],
+          [
+            "0302270",
+            8,
+            16
+          ],
+          [
+            "0302270",
+            10,
+            16
+          ],
+          [
+            "9902004",
+            9,
+            21
+          ],
+          [
+            "9902004",
+            26,
+            20
+          ]
+        ],
+        "median_input_ms": [
+          10.000599999999999,
+          6.01765
+        ],
+        "mean_input_ms": [
+          9.963817777777777,
+          5.986127777777778
+        ],
+        "tensor_bytes_mean": [
+          12582912,
+          11010048
+        ]
+      },
+      {
+        "opencv": "5.0.0",
+        "pages": 90,
+        "synthetic_shapes": 5,
+        "actual_onnx": [
+          [
+            "0209272",
+            5,
+            11
+          ],
+          [
+            "0209272",
+            7,
+            13
+          ],
+          [
+            "0302270",
+            8,
+            16
+          ],
+          [
+            "0302270",
+            10,
+            16
+          ],
+          [
+            "9902004",
+            9,
+            21
+          ],
+          [
+            "9902004",
+            26,
+            20
+          ]
+        ],
+        "median_input_ms": [
+          10.272950000000002,
+          6.1056
+        ],
+        "mean_input_ms": [
+          10.59859111111111,
+          6.219728888888889
+        ],
+        "tensor_bytes_mean": [
+          12582912,
+          11010048
+        ]
+      },
+      {
+        "opencv": "5.0.0",
+        "pages": 90,
+        "synthetic_shapes": 5,
+        "actual_onnx": [
+          [
+            "0209272",
+            5,
+            11
+          ],
+          [
+            "0209272",
+            7,
+            13
+          ],
+          [
+            "0302270",
+            8,
+            16
+          ],
+          [
+            "0302270",
+            10,
+            16
+          ],
+          [
+            "9902004",
+            9,
+            21
+          ],
+          [
+            "9902004",
+            26,
+            20
+          ]
+        ],
+        "median_input_ms": [
+          9.87215,
+          5.94195
+        ],
+        "mean_input_ms": [
+          9.927324444444444,
+          5.99516
+        ],
+        "tensor_bytes_mean": [
+          12582912,
+          11010048
+        ]
+      }
+    ],
+    "layout": {
+      "cases": 49,
+      "page_errors": [],
+      "max_page_spill": 0.0,
+      "max_table_spill": 0.0,
+      "max_nav_spill": 0.0,
+      "overlaps": 0,
+      "controls_outside": 0
+    }
+  }
+}

@@ -3,8 +3,11 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "scripts": {"build": "tsc --noEmit && vite build && node collect-licenses.mjs"},
+  "scripts": {
+    "build": "tsc --noEmit && vite build && node collect-licenses.mjs"
+  },
   "dependencies": {
+    "@base-ui/react": "1.8.0",
     "clsx": "2.1.1",
     "framer-motion": "13.1.0",
     "lucide-react": "0.552.0",

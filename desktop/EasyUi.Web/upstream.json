@@ -141,14 +141,24 @@
       ],
       "name": "spotlight-card",
       "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/spotlight-card.json"
+    },
+    {
+      "registry_sha256": "7BACFC3C9B0AC5E6AB5F2A03541C786388A8BC8EDAB9747FAD50905658842107",
+      "files": [
+        "src/components/ui/SettleModal.tsx",
+        "src/lib/utils.ts",
+        "src/lib/AccessibleDialog.tsx"
+      ],
+      "name": "settle-modal",
+      "url": "https://raw.githubusercontent.com/Surajmaurya1/easyui/bffca39c47c9d212356ba62cc8bee7571c7adc82/public/r/settle-modal.json"
     }
   ],
   "files": [
     {
       "sha256": "E1700253468444393BF2DC2CF5CA72121FBE36D224174D14958F34668A2C74FA",
       "path": "src/components/ui/AdvancedDataTable.tsx",
-      "patched_sha256": "EA925C186AA26D3873CF7363B65DB271EDB9AFDBC76954DF0681C3581C897FE4",
-      "adaptation": "Chinese pagination"
+      "patched_sha256": "6D29427BA40DD14D04D09F925322CC1895B2478AFB157F6DF408CDC75E76FD65",
+      "adaptation": "Chinese controls and pagination. Default to cards below 900px, preserve explicit view until the breakpoint changes and hide selection when bulk actions are unavailable."
     },
     {
       "sha256": "A77CD155D44D75D6062BF43160D1BAA355C665045E094C2B61FBDA705B89B2F6",
@@ -171,8 +181,8 @@
     {
       "sha256": "0C33A76E81D8CF0F3C928E0E1C0A571035A5D8E5641CEBA911B9CDF7AD633F8E",
       "path": "src/components/ui/ExpandableDataRow.tsx",
-      "patched_sha256": "16DAE1C2ACAA4F19AA8CD1AADF8F2C602666CB3F1FD7FBE8C269953D08616006",
-      "adaptation": "Chinese text and slots for the real article histories"
+      "patched_sha256": "B202E698F2B5BEC3D68E334E4F60EDF83A1726597A40AEA0263B3737301E77F9",
+      "adaptation": "Chinese article and history labels, status badges and full titles for truncated document and channel names."
     },
     {
       "sha256": "7C37275059F122D0BF4B1B00BB11BF5A794B0363FC7E7BD2F8532D2A7CD75D85",
@@ -181,8 +191,8 @@
     {
       "sha256": "4B12C4B3450CCC0D77B71844592EE9C892B5541792249CDABCB24D8D2B955535",
       "path": "src/components/ui/ModelPicker.tsx",
-      "patched_sha256": "AA9EA76BC03E01A595FD3EF14C6BBF8AB19ED2B37F61113C16EC83085647CF87",
-      "adaptation": "Chinese search placeholder Apply the desktop frosted material to the model selection popover."
+      "patched_sha256": "D5D02A20050BFFFC50969F7BB2AE3C1D13477F8BBB2A4A44698C8E044D9AE5DE",
+      "adaptation": "Chinese search and accessible names, desktop frosted popover, wrap long model IDs and show the full selection on hover."
     },
     {
       "sha256": "79FC55F4CB00FFF2F6DCA1A87A0BA5B63E203F2E65E2EC3123455A152C44510F",
@@ -202,7 +212,9 @@
     },
     {
       "sha256": "EC717F06B1B221DF32AAA955A4CE4DCBBA88118B31961FF72716888F321B4CA4",
-      "path": "src/components/ui/stepper.tsx"
+      "path": "src/components/ui/stepper.tsx",
+      "patched_sha256": "F74AB78D035A7CAD655A9BFE1B8A74D7ECE8A96D599BA885FC2E13CA58B6F654",
+      "adaptation": "Chinese translation-stage accessibility label."
     },
     {
       "sha256": "3E3C141A174257289ACB7791859667D4F059AB0DA5D6FFC749759E43E4B767D6",
@@ -233,12 +245,24 @@
     {
       "path": "src/components/ui/GlassNavbar.tsx",
       "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766",
-      "patched_sha256": "FF7542B20CB0F7AAA5964FC8C8542872EA35EBD5AFF034B12C62D95571D91A29",
-      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration, responsive sizing and theme-aware floating material."
+      "patched_sha256": "186359302E4A69042315A8A980AC6F81C1F352FD68309D264FA8F47A2C60B4D1",
+      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration, responsive menu below 820px and theme-aware floating material."
     },
     {
       "path": "src/components/ui/SpotlightCard.tsx",
       "sha256": "9B07FA4A6B46A6554088EBF1259DAD639094FACD7BBC56AF5E17811622459A92"
+    },
+    {
+      "path": "src/components/ui/SettleModal.tsx",
+      "sha256": "CAD4D98AAE1A85CAC96C9E9AB1D3E0C78361662044426179F29C685AA9368686",
+      "patched_sha256": "B870EAF85B1093E2121615DE34938E03A63A73FC310F05E3F745186BEED46464",
+      "adaptation": "Chinese accessible name for the close button."
+    },
+    {
+      "path": "src/lib/AccessibleDialog.tsx",
+      "sha256": "3D06EFC0CEBA8B8D85AD395B319EE4DFA3DBB4189A67E7FFB424CEE8F81F19F8",
+      "patched_sha256": "CA2E5A41638678DA77BF63E87F43193390AFD8873555C363D6231865EE8BE8B8",
+      "adaptation": "Place the backdrop and dialog above the sticky desktop navigation."
     }
   ],
   "upstream": "https://github.com/Surajmaurya1/easyui",

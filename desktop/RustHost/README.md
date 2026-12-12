@@ -12,6 +12,10 @@
 
 Rust 动态库负责行聚类、页面字形归属、版面输入张量、版面缓存、矩阵与分数线识别、行内数学括号和占位符保护。锁定的 CPU 模型在推理时保留页面像素和缩放，缩减人工灰边，结果缓存在 `home/.cache/pdf2zh/layout-v2`。旧版缓存不混用。云端大模型仍按整段接收内容。详见[三篇旧论文的空缓存实测与限制](../../docs/verification/native-desktop/rust-first-pass/README.md)。
 
+## 2.10.0 发布后的分支
+
+分支将版面模型的缩放尺寸、灰边填充、置信度筛选和坐标还原移入 Rust。OpenCV 直接缩放 RGB 数据，Rust 将其转换为模型所需的 BGR 平面。桌面确认框使用 EasyUI SettleModal，进度使用 Base UI Progress。详见[分阶段测量与界面检查](../../docs/verification/native-desktop/rust-layout-input/README.md)。这些后续改动未包含在已发布的 2.10.0 安装包中。
+
 ## 独立预览版使用方法
 
 从可写的非系统盘目录运行 `app/PDFMathTranslate.exe`。安装器使用独立应用标识，默认放在安装器所在目录下的 `PDFMathTranslate-Rust`。请先关闭现有桌面版。两个版本共享单实例锁，预览版不自动安装正式更新。预览版保留单独的数据目录，需要在模型渠道页配置自己的服务。

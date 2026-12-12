@@ -34,7 +34,7 @@ export function Stepper({ steps, current, onStepChange, orientation = "horizonta
   }, []);
 
   return (
-    <ol aria-label="Progress" className={cn(vertical ? "flex flex-col" : "flex w-full items-center", className)}>
+    <ol aria-label="翻译阶段" className={cn(vertical ? "flex flex-col" : "flex w-full items-center", className)}>
       {steps.map((step, i) => {
         const state = i < current ? "complete" : i === current ? "current" : "upcoming";
         const clickable = !!onStepChange && state === "complete";
