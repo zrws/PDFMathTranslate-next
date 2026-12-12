@@ -1,10 +1,11 @@
-"""Build an independent Windows preview from the locked 2.9.3 runtime, never its user data."""
+"""Stage the Rust desktop from the locked 2.9.3 runtime without user data."""
 import argparse
 import hashlib
 import json
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -73,7 +74,12 @@ def main():
     cli.add_argument("--payload", type=Path, required=True)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--stable", action="store_true")
     args = cli.parse_args()
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=REPO))
+    if args.stable and dirty:
+        raise ValueError("Commit the release sources before building stable")
     out = args.out.resolve()
     if not out.is_relative_to((REPO / "dist").resolve()) or out.drive.upper() == "C:":
         raise ValueError("choose a fresh output on a non-system volume under dist")
@@ -97,16 +103,22 @@ def main():
     shutil.copytree(web / "dist", app / "easyui")
     copy(web / "EASYUI-LICENSE", app / "easyui/EASYUI-LICENSE")
     copy(REPO / "build/RUST_NOTICES.md", app / "THIRD_PARTY_NOTICES.md")
-    (app / "version.json").write_text('{"version":"2.9.3","channel":"preview"}\n', encoding="utf8")
-    for name in ("portable.marker", "rust-preview.marker"):
-        (app / name).touch()
+    version = tomllib.loads((host / "Cargo.toml").read_text(encoding="utf8"))["package"]["version"]
+    channel = "stable" if args.stable else "preview"
+    (app / "version.json").write_text(json.dumps({"version": version, "channel": channel}) + "\n", encoding="utf8")
+    if not args.stable:
+        for name in ("portable.marker", "rust-preview.marker"):
+            (app / name).touch()
     files = sorted(f for f in app.rglob("*") if f.is_file())
     manifest = app / "owned-files.tsv"
     with manifest.open("w", encoding="utf-8-sig") as output:
         for path in files:
             print(f"{path.relative_to(app)}|{digest(path)}", file=output)
     report = {
-        "channel": "rust-preview",
+        "channel": "stable" if args.stable else "rust-preview",
+        "version": version,
+        "source_commit": source,
+        "source_dirty": dirty,
         "runtime_manifest_sha256": baseline["owned_manifest_sha256"],
         "cargo_lock_sha256": digest(host / "Cargo.lock"),
         "patch_lock_sha256": patch_digest,

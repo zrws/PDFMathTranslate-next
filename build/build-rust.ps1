@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$RuntimePayload,
     [Parameter(Mandatory)][string]$CacheRoot,
     [string]$Iscc,
+    [switch]$Stable,
     [switch]$ReuseWebModules
 )
 $ErrorActionPreference='Stop'
@@ -26,7 +27,15 @@ $env:PYTHONUTF8='1'
 Remove-Item Env:RUSTFLAGS,Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $env:TEMP,$env:npm_config_cache | Out-Null
 Set-Location -LiteralPath $repo
-$id='rust-preview-'+[guid]::NewGuid().ToString('N').Substring(0,10)
+$source=git rev-parse HEAD
+$prefix='rust-preview-'
+$stageOptions=@()
+if ($Stable) {
+    if (!$Iscc -or (git status --porcelain -uno)) { throw '正式版需要指定 ISCC 和已提交的源码。' }
+    $prefix='rust-stable-'
+    $stageOptions+='--stable'
+}
+$id=$prefix+[guid]::NewGuid().ToString('N').Substring(0,10)
 $out=Join-Path $repo "dist/$id"
 New-Item -ItemType Directory -Path $out | Out-Null
 Write-Output $out
@@ -43,11 +52,20 @@ try {
     if (!$ReuseWebModules -or !(Test-Path node_modules)) { npm.cmd ci --no-audit --no-fund }
     npm.cmd run build
 } finally { Pop-Location }
-python -B build/stage-rust.py --payload $payload --binary "$env:CARGO_TARGET_DIR/release/PDFMathTranslate.exe" --out $out
+python -B build/stage-rust.py --payload $payload --binary "$env:CARGO_TARGET_DIR/release/PDFMathTranslate.exe" --out $out @stageOptions
 $report=Get-Content -LiteralPath "$out/build-report.json" -Raw | ConvertFrom-Json -AsHashtable
 if ($Iscc) {
-    & $Iscc /Q /DRustPreview=1 /DAppGuid=PDFMathTranslateNext-Rust-Preview '/DAppGroup=PDFMathTranslate Rust Preview' /DAppVersion=2.9.3-rust-preview "/DPayloadRoot=$out\app" "/DInstallerOutputDir=$out" build/installer.iss
-    $installer=Get-Item -LiteralPath "$out/PDFMathTranslate-Setup-2.9.3-rust-preview.exe"
+    $version=$report.version
+    if ($Stable) {
+        if ($report.source_commit -ne $source -or $report.channel -ne 'stable' -or $report.source_dirty) { throw '正式版标识或源码不一致。' }
+        $flags=@('/DRustStable=1')
+    } else {
+        $version+='-rust-preview'
+        $flags=@('/DRustPreview=1','/DAppGuid=PDFMathTranslateNext-Rust-Preview','/DAppGroup=PDFMathTranslate Rust Preview')
+    }
+    & $Iscc /Q @flags "/DAppVersion=$version" "/DPayloadRoot=$out\app" "/DInstallerOutputDir=$out" build/installer.iss
+    if ($Stable -and ((git rev-parse HEAD) -ne $source -or (git status --porcelain -uno))) { throw '构建过程中源码已变化。' }
+    $installer=Get-Item -LiteralPath "$out/PDFMathTranslate-Setup-$version.exe"
     $report.installer_sha256=(Get-FileHash -LiteralPath $installer.FullName).Hash
     $report.installer_bytes=$installer.Length
 }

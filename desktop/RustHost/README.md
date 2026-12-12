@@ -1,4 +1,10 @@
-# Rust 桌面预览版
+# Rust 桌面版
+
+## Windows x64 正式版 2.10.0
+
+正式安装沿用 2.9.3 的安装标识和 GitHub Releases 更新协议，使用已配置的 `PDF2ZH_HOME`，否则使用 `%LOCALAPPDATA%\PDFMathTranslate`。升级前请先退出旧版和预览版。需要 [Microsoft Edge WebView2 Runtime 122.0.2365.46 或更新版本](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/sdk/1-0-2365-46)。安装器在替换文件前检测运行时。新版使用 Rust 和 WebView2，不再提供 WPF 备用界面。首次安装需准备排版资源，翻译仍需要配置模型渠道。
+
+构建正式安装包时，在下方脚本参数后加 `-Stable`，使用干净的已提交源码、原版运行时和指定的 ISCC。版本由 `Cargo.toml` 读取，输出安装包和构建报告写入 `dist/rust-stable-*`。省略该开关只会生成独立预览。正式包不含预览数据、便携标记或个人密钥，版本清单将启用正式更新检测。三篇论文及普通文档的已知限制见[排版实测](../../docs/verification/native-desktop/rust-reading/README.md)。
 
 这个目录是 Windows x64 桌面程序的另一套入口。Rust 负责 Win32 窗口、WebView2、本机文件选择、后端进程、任务事件、渠道和导出。窗口内直接加载 EasyUI 的本地 React 组件与 Framer Motion，沿用原工作台的组件和交互。运行时无需 Node、.NET 或 WPF，需要系统已有 WebView2。原有 WPF 发布脚本仍独立可用。
 
@@ -6,7 +12,7 @@
 
 Rust 动态库负责行聚类、页面字形归属、版面输入张量、版面缓存、矩阵与分数线识别、行内数学括号和占位符保护。锁定的 CPU 模型在推理时保留页面像素和缩放，缩减人工灰边，结果缓存在 `home/.cache/pdf2zh/layout-v2`。旧版缓存不混用。云端大模型仍按整段接收内容。详见[三篇旧论文的空缓存实测与限制](../../docs/verification/native-desktop/rust-first-pass/README.md)。
 
-## 使用
+## 独立预览版使用方法
 
 从可写的非系统盘目录运行 `app/PDFMathTranslate.exe`。安装器使用独立应用标识，默认放在安装器所在目录下的 `PDFMathTranslate-Rust`。请先关闭现有桌面版。两个版本共享单实例锁，预览版不自动安装正式更新。预览版保留单独的数据目录，需要在模型渠道页配置自己的服务。
 

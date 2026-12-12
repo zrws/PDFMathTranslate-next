@@ -318,6 +318,7 @@ impl App {
             }
             Message::AutoCheck
                 if self.stable.is_some()
+                    && self.state["ready"] == true
                     && self.state["autoCheckUpdates"] == true
                     && !self.updating
                     && self.package.is_none() =>

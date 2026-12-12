@@ -36,6 +36,9 @@ UninstallDisplayName=PDFMathTranslate Rust 预览版 {#AppVersion}
 ArchitecturesAllowed=x64compatible
 #else
 AppName=PDFMathTranslate
+#ifdef RustStable
+ArchitecturesAllowed=x64compatible
+#endif
 AppVerName=PDFMathTranslate {#AppVersion}
 DefaultDirName={autopf}\PDFMathTranslate
 UninstallDisplayName=PDFMathTranslate {#AppVersion}
@@ -133,6 +136,8 @@ Name: "{autodesktop}\{#AppGroup}"; Filename: "{app}\PDFMathTranslate.exe"; Tasks
 Filename: "{app}\PDFMathTranslate.exe"; Description: "{cm:LaunchProgram,PDFMathTranslate}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var PreviousFiles: TArrayOfString;
+
 function GetFileAttributesW(Name: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 function NativeLastError(): LongWord;
@@ -191,11 +196,10 @@ end;
 // Only obsolete, hash-matching files in our previous ownership list may be
 // removed on upgrade. Unknown and modified files, home and outputs survive.
 procedure RemoveObsoleteOwnedFiles();
-var OldLines, NewLines: TArrayOfString; I, J, P: Integer;
+var NewLines: TArrayOfString; I, J, P: Integer;
     RelativeName, OldHash, Candidate: String; StillOwned: Boolean; NewNames: TStringList;
 begin
-  if not LoadStringsFromFile(ExpandConstant('{app}\owned-files.tsv'), OldLines) then exit;
-  ExtractTemporaryFile('owned-files.tsv');
+  if GetArrayLength(PreviousFiles)=0 then exit;
   if not LoadStringsFromFile(ExpandConstant('{tmp}\owned-files.tsv'), NewLines) then exit;
   NewNames:=TStringList.Create;
   try
@@ -206,16 +210,16 @@ begin
     P:=UnicodePos('|',NewLines[J]);
     if P>1 then NewNames.Add(Copy(NewLines[J],1,P-1));
   end;
-  for I := 0 to GetArrayLength(OldLines)-1 do begin
-    P := UnicodePos('|', OldLines[I]);
+  for I := 0 to GetArrayLength(PreviousFiles)-1 do begin
+    P := UnicodePos('|', PreviousFiles[I]);
     if P > 1 then begin
-      RelativeName := Copy(OldLines[I], 1, P-1);
-      OldHash := Copy(OldLines[I], P+1, MaxInt);
+      RelativeName := Copy(PreviousFiles[I], 1, P-1);
+      OldHash := Copy(PreviousFiles[I], P+1, MaxInt);
       // Fail closed on paths not produced by the builder.
-      if SafeOwnedPath(RelativeName,False) then begin
-        StillOwned := NewNames.Find(RelativeName,J);
+      StillOwned := NewNames.Find(RelativeName,J);
+      if (not StillOwned) and SafeOwnedPath(RelativeName,False) then begin
         Candidate := ExpandConstant('{app}\')+RelativeName;
-        if (not StillOwned) and FileExists(Candidate) and
+        if FileExists(Candidate) and
            (CompareText(GetSHA256OfFile(Candidate),OldHash)=0) then begin
           if not DeleteFile(Candidate) then Log('保留无法删除的旧程序文件：'+RelativeName);
         end;
@@ -253,13 +257,45 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep=ssInstall then RemoveObsoleteOwnedFiles();
+  // Leave the old dependencies intact until the replacement has succeeded.
+  if CurStep=ssInstall then begin
+    if SafeOwnedPath('owned-files.tsv',False) then
+      LoadStringsFromFile(ExpandConstant('{app}\owned-files.tsv'), PreviousFiles);
+  end;
+  if CurStep=ssPostInstall then begin
+    try
+      RemoveObsoleteOwnedFiles();
+    except
+      Log('部分旧程序文件暂时无法清理，已保留。');
+    end;
+  end;
 end;
+
+#ifdef RustStable
+// The Win32 host uses ICoreWebView2_22. Check before replacing WPF files.
+function SupportedWebView(Root: Integer): Boolean;
+var Version: String; Installed, Minimum: Int64;
+begin
+  Result:=False;
+  if not RegQueryStringValue(Root, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) then exit;
+  if not StrToVersion(Version, Installed) then exit;
+  if not StrToVersion('122.0.2365.46', Minimum) then exit;
+  Result:=ComparePackedVersion(Installed, Minimum)>=0;
+end;
+#endif
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Lines: TArrayOfString; I, P: Integer;
 begin
   Result:='';
+#ifdef RustStable
+  if not (SupportedWebView(HKLM32) or SupportedWebView(HKCU) or SupportedWebView(HKLM64)) then begin
+    Result:='请先安装或更新 Microsoft Edge WebView2 运行时（122.0.2365.46 或更新版本），再重新运行安装程序。现有版本已保留。';exit;
+  end;
+  if FileExists(ExpandConstant('{app}\rust-preview.marker')) then begin
+    Result:='该目录含独立的 Rust 预览版，请选择正式版的安装目录。';exit;
+  end;
+#endif
 #ifdef RustPreview
   if (FileExists(ExpandConstant('{app}\PDFMathTranslate.exe')) or
       FileExists(ExpandConstant('{app}\owned-files.tsv'))) and
