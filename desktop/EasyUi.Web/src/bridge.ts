@@ -1,8 +1,9 @@
 export type Choice = {code: string; label: string};
 export type SavedFile = {filename: string; fullPath: string; format: string};
-export type Task = {id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]};
+export type Task = {id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; glossaryReused?:boolean; glossaryScope?:string};
 export type Channel = {id:string; name:string; summary:string; service:string; model:string; apiKeySet:boolean};
 export type State = {
+  host?:'rust';
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
   pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; saveDirectory:string; taskDirectory:string; useSourceDirectory:boolean;

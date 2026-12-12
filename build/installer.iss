@@ -28,19 +28,27 @@
 
 [Setup]
 AppId={#AppGuid}
+#ifdef RustPreview
+AppName=PDFMathTranslate Rust 预览版
+AppVerName=PDFMathTranslate Rust 预览版 {#AppVersion}
+DefaultDirName={src}\PDFMathTranslate-Rust
+UninstallDisplayName=PDFMathTranslate Rust 预览版 {#AppVersion}
+ArchitecturesAllowed=x64compatible
+#else
 AppName=PDFMathTranslate
-AppVersion={#AppVersion}
 AppVerName=PDFMathTranslate {#AppVersion}
+DefaultDirName={autopf}\PDFMathTranslate
+UninstallDisplayName=PDFMathTranslate {#AppVersion}
+PrivilegesRequiredOverridesAllowed=dialog
+#endif
+AppVersion={#AppVersion}
 AppPublisher=PDFMathTranslate-next
 AppPublisherURL=https://github.com/zrws/PDFMathTranslate-next
 AppSupportURL=https://github.com/zrws/PDFMathTranslate-next/issues
 AppUpdatesURL=https://github.com/zrws/PDFMathTranslate-next/releases/latest
-DefaultDirName={autopf}\PDFMathTranslate
 DefaultGroupName={#AppGroup}
-UninstallDisplayName=PDFMathTranslate {#AppVersion}
 UninstallDisplayIcon={app}\PDFMathTranslate.exe
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ; 始终显示安装目录页，让用户可以确认或更改安装路径。
 DisableDirPage=no
 DisableProgramGroupPage=no
@@ -252,6 +260,13 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Lines: TArrayOfString; I, P: Integer;
 begin
   Result:='';
+#ifdef RustPreview
+  if (FileExists(ExpandConstant('{app}\PDFMathTranslate.exe')) or
+      FileExists(ExpandConstant('{app}\owned-files.tsv'))) and
+      not FileExists(ExpandConstant('{app}\rust-preview.marker')) then begin
+    Result:='此目录已有其他版本，请为 Rust 预览版选择独立的可写目录。';exit;
+  end;
+#endif
   if not SafeOwnedPath('owned-files.tsv',True) or not SafeOwnedPath('unins000.exe',True) or not SafeOwnedPath('unins000.dat',True) then begin
     Result:='现有安装元数据路径不受许可，请更换目录。';exit;
   end;

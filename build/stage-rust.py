@@ -1,0 +1,126 @@
+"""Build an independent Windows preview from the locked 2.9.3 runtime, never its user data."""
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SITE = Path("uv-tools/pdf2zh-next/Lib/site-packages")
+BASELINE = REPO / "docs/verification/native-desktop/windows-2.9.3/build-report.json"
+LOADER_SHA = "86545B66CDB0603BC26B626FB9AD610CB6E71F28D468F5EA66DF23B03DDA96D5"
+
+
+def digest(path, algorithm="sha256"):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, algorithm).hexdigest().upper()
+
+
+def copy(source, target, expected=None):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not source.is_file() or source.is_symlink() or target.exists():
+        raise ValueError(f"invalid source or duplicate target {target}")
+    shutil.copyfile(source, target)
+    if expected and digest(target) != expected.upper():
+        raise ValueError(f"hash mismatch {target}")
+
+
+def runtime(source, app):
+    manifest = source / "owned-files.tsv"
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))
+    if digest(manifest) != baseline["owned_manifest_sha256"]:
+        raise ValueError("Expected the original 2.9.3 owned-files.tsv")
+    for line in manifest.read_text(encoding="utf-8-sig").splitlines():
+        name, sha = line.split("|")
+        rel = Path(name)
+        if rel.is_relative_to(SITE / "pdf2zh_next"):
+            continue  # Current product source is staged separately.
+        if rel.parts[0] in {"uv-python", "uv-tools"} or rel.as_posix() in {
+            "LICENSE", "licenses/WebView2-LICENSE.txt", "licenses/WebView2-NOTICE.txt"
+        }:
+            copy(source / rel, app / rel, sha)
+    return baseline
+
+
+def rust_components(app, meta, binary):
+    copy(binary, app / "PDFMathTranslate.exe")
+    notices = app / "licenses/rust-dependencies.txt"
+    with notices.open("w", encoding="utf-8") as output:
+        for pkg in meta["packages"]:
+            if not pkg["source"]:
+                continue
+            root = Path(pkg["manifest_path"]).parent
+            if pkg["name"] == "webview2-com-sys":
+                copy(root / "x64/WebView2Loader.dll", app / "WebView2Loader.dll", LOADER_SHA)
+            print(pkg["name"], pkg["version"], pkg["license"], pkg["repository"] or "", file=output)
+            licenses = sorted(f for f in root.iterdir() if f.is_file()
+                              and f.name.lower().startswith(("license", "licence", "copying", "notice")))
+            if pkg["name"].startswith("webview2-com"):
+                licenses.append(REPO / "build/licenses/webview2-rs-MIT.txt")
+            if not licenses:
+                raise ValueError(f"missing license for {root.name}")
+            for path in licenses:
+                print(path.read_text(encoding="utf-8-sig"), file=output)
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", app / "licenses/COPYRIGHT-library.html")
+
+
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--payload", type=Path, required=True)
+    cli.add_argument("--binary", type=Path, required=True)
+    cli.add_argument("--out", type=Path, required=True)
+    args = cli.parse_args()
+    out = args.out.resolve()
+    if not out.is_relative_to((REPO / "dist").resolve()) or out.drive.upper() == "C:":
+        raise ValueError("choose a fresh output on a non-system volume under dist")
+    app = out / "app"
+    app.mkdir(parents=True, exist_ok=False)
+    baseline = runtime(args.payload.resolve(), app)
+    product = REPO / ".local" / out.name / "pdf2zh_next"
+    subprocess.run([sys.executable, "-B", REPO / "build/copy-product-source.py", "--target", product,
+                    "--report", out / "product-source.json"], check=True)
+    shutil.copytree(product, app / SITE / product.name)
+    patch_lock = REPO / "build/patches/babeldoc/patch-lock.json"
+    patch_digest = digest(patch_lock)
+    subprocess.run([sys.executable, "-B", REPO / "build/apply-engine-patches.py",
+                    "--site-packages", app / SITE], check=True, stdout=subprocess.DEVNULL)
+    host = REPO / "desktop/RustHost"
+    meta = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
+         "--filter-platform", "x86_64-pc-windows-gnu"], cwd=host))
+    rust_components(app, meta, args.binary)
+    web = REPO / "desktop/EasyUi.Web"
+    shutil.copytree(web / "dist", app / "easyui")
+    copy(web / "EASYUI-LICENSE", app / "easyui/EASYUI-LICENSE")
+    copy(REPO / "build/RUST_NOTICES.md", app / "THIRD_PARTY_NOTICES.md")
+    (app / "version.json").write_text('{"version":"2.9.3","channel":"preview"}\n', encoding="utf8")
+    for name in ("portable.marker", "rust-preview.marker"):
+        (app / name).touch()
+    files = sorted(f for f in app.rglob("*") if f.is_file())
+    manifest = app / "owned-files.tsv"
+    with manifest.open("w", encoding="utf-8-sig") as output:
+        for path in files:
+            print(f"{path.relative_to(app)}|{digest(path)}", file=output)
+    report = {
+        "channel": "rust-preview",
+        "runtime_manifest_sha256": baseline["owned_manifest_sha256"],
+        "cargo_lock_sha256": digest(host / "Cargo.lock"),
+        "patch_lock_sha256": patch_digest,
+        "host_sha256": digest(app / "PDFMathTranslate.exe"),
+        "host_bytes": (app / "PDFMathTranslate.exe").stat().st_size,
+        "owned_manifest_sha256": digest(manifest),
+        "payload_files": len(files) + 1,
+        "payload_bytes": sum(p.stat().st_size for p in [*files, manifest]),
+        "baseline_payload_bytes": int(baseline["payload_bytes"]),
+        "baseline_installer_bytes": baseline["installer_bytes"],
+    }
+    if digest(patch_lock) != patch_digest:
+        raise ValueError("engine patch lock changed while packaging")
+    (out / "build-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

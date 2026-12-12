@@ -1,5 +1,6 @@
 """Spawn target: one real BabelDOC task, primitive IPC, then exit."""
 import json
+import logging
 import os
 import queue
 import sys
@@ -8,13 +9,27 @@ from pathlib import Path
 
 
 class PrimitivePipe:
-    def __init__(self, pipe): self.pipe = pipe
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.extraction_complete = True
+
+    def observe_extraction(self, record):
+        # BabelDOC 0.6.2 logs failed term batches and still produces a partial
+        # CSV. Do not cache it as complete or forward any logged provider text.
+        if record.levelno >= logging.WARNING:
+            self.extraction_complete = False
+        return True
+
     def send(self, value):
         if isinstance(value, BaseException):
-            value = {"type": "error", "error": "翻译引擎执行失败，请检查服务设置、资源及输入 PDF 后重试。", "error_type": type(value).__name__}
+            error = "翻译引擎执行失败，请检查服务设置、资源及输入 PDF 后重试。"
+            if getattr(value, "original_error", None) == "Scanned PDF detected.":
+                error = "所选页面主要是扫描图像。请先用 OCR 生成可搜索的 PDF，或仅选择有可提取文字的页码重试。"
+            value = {"type": "error", "error": error, "error_type": type(value).__name__}
         elif isinstance(value, dict) and value.get("type") == "finish":
             result = value["translate_result"]
             value = {"type": "finish", "outputs": {kind: str(path) for kind, path in (("dual", getattr(result, "dual_pdf_path", None)), ("mono", getattr(result, "mono_pdf_path", None)), ("glossary", getattr(result, "auto_extracted_glossary_path", None))) if path}}
+            value["extraction_complete"] = self.extraction_complete
         elif isinstance(value, dict):
             value = {k: v for k,v in value.items() if isinstance(v, (str, int, float, bool, type(None)))}
         self.pipe.send(value)
@@ -80,7 +95,13 @@ def translate(settings_dict, file, policy, progress, cancel):
         threading.Thread(target=drain, daemon=True).start()
         progress.send({"type": "policy", "effective_policy": policy})
         progress.send({"type": "startup", "stage": "准备排版模型与服务"})
-        _translate_wrapper(settings, Path(file), PrimitivePipe(progress), cancel, logs)
+        pipe = PrimitivePipe(progress)
+        extractor = logging.getLogger("babeldoc.format.pdf.document_il.midend.automatic_term_extractor")
+        extractor.addFilter(pipe.observe_extraction)
+        try:
+            _translate_wrapper(settings, Path(file), pipe, cancel, logs)
+        finally:
+            extractor.removeFilter(pipe.observe_extraction)
     except Exception as exc:
         try: progress.send({"type": "error", "error": "翻译引擎启动失败，请确认依赖、密钥和资源完整。", "error_type": type(exc).__name__})
         except (EOFError, OSError): pass

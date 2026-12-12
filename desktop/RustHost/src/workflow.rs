@@ -1,0 +1,236 @@
+//! Explicitly invoked against a newly created, isolated home and local provider.
+use super::*;
+use std::{env, fs};
+fn req(action: &str, data: Value) -> Request {
+    Request {
+        id: 1,
+        action: action.to_owned(),
+        data,
+        file: None,
+    }
+}
+impl App {
+    async fn test_command(&mut self, cmd: &str) -> Result<()> {
+        self.dispatch(req("command", json!({"name":cmd}))).await?;
+        state::derived(&mut self.state);
+        Ok(())
+    }
+    async fn set(&mut self, name: &str, v: Value) -> Result<()> {
+        self.dispatch(req("field", json!({"field":name,"value":v})))
+            .await?;
+        state::derived(&mut self.state);
+        Ok(())
+    }
+    async fn wait_for(
+        &mut self,
+        rx: &mut Receiver<Message>,
+        condition: impl Fn(&Self) -> bool,
+    ) -> Result<()> {
+        timeout(Duration::from_secs(420), async {
+            while !condition(self) {
+                let msg = rx.recv().await.context("lost event stream")?;
+                self.handle(msg).await;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires a packaged runtime, generated PDFs and a local provider. Run tests/native/rust-workflow.py."]
+async fn batch() -> Result<()> {
+    let root = PathBuf::from(env::var_os("RUST_TEST_PAYLOAD").context("missing test payload")?);
+    let sandbox = PathBuf::from(env::var_os("RUST_TEST_DIR").context("missing sandbox")?);
+    ensure!(
+        sandbox.is_absolute() && sandbox.join("test.marker").is_file(),
+        "missing test marker"
+    );
+    let home = sandbox.join("home");
+    ensure!(!home.join("config").exists(), "test must use fresh data");
+    let port: u16 = env::var("RUST_TEST_PORT")?.parse()?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+    let (out, replies) = std::sync::mpsc::channel();
+    let mut app = App::new(root, home.clone(), tx, Output { id: 0, tx: out });
+    app.start().await?;
+    app.wait_for(&mut rx, |a| {
+        a.state["assetsReady"] == true && a.state["syncState"] == "进度实时同步"
+    })
+    .await?;
+    assert_eq!(app.state["allPages"], true);
+    for code in ["a", "b"] {
+        app.test_command("newChannel").await?;
+        app.set("channelName", json!(format!("本地测试 {code}")))
+            .await?;
+        app.set(
+            "baseUrl",
+            json!(format!("http://127.0.0.1:{port}/{code}/v1")),
+        )
+        .await?;
+        app.set("apiKey", json!(format!("fixture-{code}"))).await?;
+        app.test_command("discoverModels").await?;
+        app.wait_for(&mut rx, |a| a.probe.is_none()).await?;
+        assert_eq!(
+            app.state["model"],
+            format!("test-{code}"),
+            "{}",
+            app.state["channelState"]
+        );
+        app.test_command("testChannel").await?;
+        app.wait_for(&mut rx, |a| a.probe.is_none()).await?;
+        assert!(
+            text(&app.state["channelState"]).contains("成功"),
+            "{}",
+            app.state["channelState"]
+        );
+        app.test_command("saveChannel").await?;
+        assert!(app.key.is_empty() && !app.state.to_string().contains("fixture-"));
+    }
+    let active = app.state["channels"][1]["id"].clone();
+    app.dispatch(req("selectChannel", json!({"id":active})))
+        .await?;
+    app.test_command("activateChannel").await?;
+    assert_eq!(app.state["activeModel"], "test-a");
+    app.set("saveDirectory", json!(sandbox.join("自定义译文")))
+        .await?;
+    app.test_command("saveDirectory").await?;
+    app.test_command("saveSettings").await?;
+    app.set("useSourceDirectory", json!(true)).await?;
+    app.set("mono", json!(false)).await?;
+    let inputs: Vec<PathBuf> = serde_json::from_slice(&fs::read(sandbox.join("inputs.json"))?)?;
+    for path in &inputs[..2] {
+        let mut request = req("import", Value::Null);
+        request.file = Some(path.clone());
+        app.dispatch(request).await?;
+        let id = app.state["selectedFile"].clone();
+        assert_eq!(
+            app.state["files"].as_array().unwrap().last().unwrap()["filename"],
+            path.file_name().unwrap().to_str().unwrap()
+        );
+        app.dispatch(req(
+            "preview",
+            json!({"identity":id,"output":false,"page":1}),
+        ))
+        .await?;
+        app.wait_for(&mut rx, |a| a.preview.is_none()).await?;
+        let r = replies.try_iter().last().unwrap();
+        assert_eq!(r["ok"], true, "{}", r["data"]);
+        assert!(text(&r["data"]["image"]).starts_with("data:image/png;base64,"));
+        assert_eq!(
+            r["data"]["pages"],
+            app.state["files"].as_array().unwrap().last().unwrap()["pages"]
+        );
+    }
+    state::derived(&mut app.state);
+    assert_eq!(app.state["submitLabel"], "翻译全部 2 份");
+    app.test_command("submit").await?;
+    assert_eq!(app.tasks.entries.len(), 2);
+    assert!(app.test_command("restart").await.is_err());
+    assert_eq!(app.state["ready"], true);
+    let mut progress = false;
+    timeout(Duration::from_secs(480), async {
+        while app.tasks.active() {
+            app.handle(rx.recv().await.unwrap()).await;
+            progress |= app.tasks.entries.iter().any(|v| {
+                v["status"] == "running" && v["progress"].as_f64().unwrap_or_default() > 0.
+            });
+        }
+    })
+    .await?;
+    assert!(progress, "no intermediate SSE progress");
+    for task in app.tasks.entries.clone() {
+        assert_eq!(task["status"], "done", "{}", task["error"]);
+        assert_eq!(task["options"]["pages"], "");
+        assert_eq!(task["options"]["channel_id"], active);
+        assert_eq!(task["outputs"].as_object().unwrap().len(), 1);
+        assert!(task["outputs"]["dual"].is_string());
+        app.dispatch(req("selectTask", json!({"id":task["id"]})))
+            .await?;
+        app.test_command("export").await?;
+        app.test_command("defaultExport").await?;
+        app.test_command("export").await?;
+        app.test_command("export").await?;
+        let saved = rows(&tasks::by_id(&app.tasks.entries, &task["id"]).unwrap()["saved_paths"]);
+        assert_eq!(saved.len(), 3);
+        assert_eq!(
+            PathBuf::from(text(&saved[0])).parent(),
+            Some(sandbox.join("论文").as_path())
+        );
+        assert!(PathBuf::from(text(&saved[1])).starts_with(sandbox.join("自定义译文")));
+        assert!(text(&saved[2]).ends_with("_双语对照_第2版.pdf"));
+    }
+    let calls = app
+        .dispatch(req(
+            "modelCalls",
+            json!({"taskId":"","failures":false,"before":0}),
+        ))
+        .await?
+        .unwrap();
+    assert!(
+        rows(&calls["rows"])
+            .iter()
+            .any(|r| r["kind"] == "translation")
+    );
+    assert!(!calls.to_string().contains("fixture-"));
+    let count = rows(&calls["rows"]).len();
+    app.start().await?;
+    app.wait_for(&mut rx, |a| {
+        a.state["assetsReady"] == true && a.state["syncState"] == "进度实时同步"
+    })
+    .await?;
+    assert_eq!(app.state["activeModel"], "test-a");
+    assert_eq!(
+        app.state["saveDirectory"],
+        json!(sandbox.join("自定义译文"))
+    );
+    assert_eq!(app.state["useSourceDirectory"], false);
+    assert_eq!(app.tasks.entries.len(), 2);
+    // Reimport identical bytes after a real service restart, with a fresh file ID.
+    let mut elapsed = Vec::new();
+    for round in 0..2 {
+        if round == 1 {
+            app.test_command("restart").await?;
+            app.wait_for(&mut rx, |a| {
+                a.state["assetsReady"] == true && a.state["syncState"] == "进度实时同步"
+            })
+            .await?;
+        }
+        fs::write(sandbox.join("round.txt"), round.to_string())?;
+        app.set("autoTerms", json!(true)).await?;
+        app.set("useSourceDirectory", json!(true)).await?;
+        let mut request = req("import", Value::Null);
+        request.file = Some(inputs[2].clone());
+        app.dispatch(request).await?;
+        state::derived(&mut app.state);
+        let start = std::time::Instant::now();
+        app.test_command("submit").await?;
+        app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
+        elapsed.push(start.elapsed().as_millis() as u64);
+        let task = &app.tasks.entries[0];
+        assert_eq!(task["status"], "done", "{}", task["error"]);
+        assert!(
+            task["outputs"]["glossary"].is_string(),
+            "no CSV for round {round}"
+        );
+        assert_eq!(task["glossary_reused"] == true, round == 1);
+        assert_eq!(app.state["tasks"][0]["glossaryReused"], round == 1);
+        app.dispatch(req("selectTask", json!({"id":task["id"]})))
+            .await?;
+        app.set("exportDual", json!(false)).await?;
+        app.set("exportMono", json!(false)).await?;
+        app.set("exportGlossary", json!(true)).await?;
+        app.test_command("export").await?;
+    }
+    app.events.take().unwrap().abort();
+    app.server.take().unwrap().stop().await;
+    fs::write(
+        sandbox.join("result.json"),
+        serde_json::to_vec_pretty(&json!({
+            "tasks":4,"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
+            "glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
+            "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,"source_and_custom_exports":6
+        }))?,
+    )?;
+    Ok(())
+}

@@ -1,0 +1,4 @@
+# The GNU linker bundled with Rust 1.100 can produce a PE that faults at startup
+# when combined with LLVM's import libraries. Use LLD for all GNU host binaries.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes", "-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld"]

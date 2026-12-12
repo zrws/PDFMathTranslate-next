@@ -1,0 +1,397 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+#![recursion_limit = "512"]
+mod actions;
+mod backend;
+mod state;
+mod storage;
+mod tasks;
+mod update;
+mod window;
+#[cfg(test)]
+mod workflow;
+
+use anyhow::{Context, Result, ensure};
+use backend::{Api, Server};
+use serde_json::{Value, json};
+use std::{path::PathBuf, time::Duration};
+use storage::Outbox;
+use tasks::Tasks;
+use tokio::{
+    sync::{
+        mpsc::{Receiver, Sender},
+        oneshot,
+    },
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use update::Package;
+use window::Output;
+
+fn main() {
+    if let Err(e) = window::run() {
+        window::alert(&e.to_string());
+    }
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn escape(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+struct Request {
+    id: u64,
+    action: String,
+    data: Value,
+    file: Option<PathBuf>,
+}
+enum Message {
+    Request(Request),
+    Event(u64, Value),
+    Offline(u64),
+    Connected(u64),
+    Preview(u64, Result<Value>),
+    Probe(u64, bool, Result<Value>),
+    AutoCheck,
+    Checked(u64, Result<Option<Package>>),
+    Progress(u64),
+    Downloaded(u64, Result<PathBuf>),
+    Flush,
+}
+struct Pending {
+    id: u64,
+    handle: JoinHandle<()>,
+}
+struct App {
+    root: PathBuf,
+    home: PathBuf,
+    stable: Option<String>,
+    state: Value,
+    key: String,
+    revision: u64,
+    tasks: Tasks,
+    outbox: Option<Outbox>,
+    server: Option<Server>,
+    events: Option<JoinHandle<()>>,
+    epoch: u64,
+    preview: Option<Pending>,
+    probe: Option<Pending>,
+    package: Option<Package>,
+    download: Option<PathBuf>,
+    updating: bool,
+    tx: Sender<Message>,
+    output: Output,
+    connected: bool,
+    dirty: bool,
+}
+
+impl App {
+    fn new(root: PathBuf, home: PathBuf, tx: Sender<Message>, output: Output) -> Self {
+        let stable = update::stable(&root);
+        let state = state::initial(&home, stable.as_deref());
+        Self {
+            root,
+            home,
+            stable,
+            state,
+            key: String::new(),
+            revision: 0,
+            tasks: Tasks::default(),
+            outbox: None,
+            server: None,
+            events: None,
+            epoch: 0,
+            preview: None,
+            probe: None,
+            package: None,
+            download: None,
+            updating: false,
+            tx,
+            output,
+            connected: false,
+            dirty: false,
+        }
+    }
+
+    fn api(&self) -> Result<Api> {
+        ensure!(self.state["ready"] == true, "请等待翻译服务就绪。");
+        Ok(self.server.as_ref().context("翻译服务未启动")?.api.clone())
+    }
+    fn publish(&mut self) {
+        if self.connected {
+            state::derived(&mut self.state);
+            self.tasks.selection(&mut self.state);
+            self.output.emit(json!({"type":"state","data":self.state}));
+        }
+    }
+    fn reply(&self, id: u64, result: Result<Value>) {
+        if id == 0 {
+            return;
+        }
+        let ok = result.is_ok();
+        let data = result.unwrap_or_else(|e| json!(e.to_string()));
+        self.output
+            .emit(json!({"type":"reply","ok":ok,"id":id,"data":data}));
+    }
+    fn cancel(&mut self, probe: bool) {
+        let pending = if probe {
+            self.probe.take()
+        } else {
+            self.preview.take()
+        };
+        if let Some(job) = pending {
+            job.handle.abort();
+            if probe {
+                self.state["channelState"] = json!("配置已改变，已取消旧探测。");
+            }
+            self.reply(
+                job.id,
+                Ok(if probe {
+                    json!({"success":false})
+                } else {
+                    Value::Null
+                }),
+            );
+        }
+    }
+    async fn start(&mut self) -> Result<()> {
+        self.cancel(true);
+        self.cancel(false);
+        if let Some(events) = self.events.take() {
+            events.abort();
+        }
+        self.epoch += 1;
+        self.state["ready"] = json!(false);
+        self.state["serviceState"] = json!("正在启动本机翻译服务…");
+        self.state["syncState"] = json!("等待服务");
+        self.publish();
+        if let Some(server) = self.server.take() {
+            server.stop().await;
+        }
+        let server = timeout(
+            Duration::from_secs(45),
+            Server::start(&self.root, &self.home),
+        )
+        .await
+        .context("启动服务超时")??;
+        let api = server.api.clone();
+        self.outbox = Some(Outbox::load(&self.home)?);
+        state::settings(&mut self.state, &api.get("api/settings").await?);
+        state::prefs(&mut self.state, &api.get("api/prefs").await?);
+        self.revision = state::channels(
+            &mut self.state,
+            &mut self.key,
+            &api.get("api/channels").await?,
+        )?;
+        state::assets(&mut self.state, &api.get("api/assets/status").await?);
+        self.events = Some(tokio::spawn(api.events(self.tx.clone(), self.epoch)));
+        self.server = Some(server);
+        self.state["serviceState"] = json!("翻译服务已就绪");
+        self.state["ready"] = json!(true);
+        self.resume().await;
+        Ok(())
+    }
+    async fn initialize(&mut self) {
+        if let Err(e) = self.start().await {
+            self.state["serviceState"] = json!("服务未就绪 · 请在设置中重试启动");
+            self.state["notice"] = json!(format!("启动失败，{e}"));
+        }
+        self.publish();
+    }
+    fn check(&mut self, id: u64) -> Result<()> {
+        ensure!(!self.updating, "更新操作进行中");
+        let Some(version) = self.stable.clone() else {
+            self.state["notice"] = json!("当前为 Rust 开发预览，正式更新检查已停用。");
+            return Ok(());
+        };
+        self.updating = true;
+        self.package = None;
+        self.download = None;
+        self.state["canInstallUpdate"] = json!(false);
+        self.state["canDownloadUpdate"] = json!(false);
+        self.state["updateState"] = json!("正在检查更新…");
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = timeout(Duration::from_secs(15), update::check(&version))
+                .await
+                .context("更新检查超时")
+                .and_then(|v| v);
+            let _ = tx.send(Message::Checked(id, result)).await;
+        });
+        Ok(())
+    }
+    async fn handle(&mut self, msg: Message) {
+        match msg {
+            Message::Request(req) => {
+                let id = req.id;
+                let action = req.action.clone();
+                let result = self.dispatch(req).await;
+                if let Err(ref e) = result {
+                    self.state["notice"] = json!(e.to_string());
+                    if action == "import" {
+                        self.state["importBusy"] = json!(false);
+                    }
+                    self.state["submitting"] = json!(false);
+                }
+                if action != "preview" && action != "modelCalls" {
+                    self.publish();
+                }
+                match result {
+                    Ok(Some(data)) => self.reply(id, Ok(data)),
+                    Ok(None) => {}
+                    Err(e) => self.reply(id, Err(e)),
+                }
+                return;
+            }
+            Message::Event(epoch, event) if epoch == self.epoch => {
+                self.state["syncState"] = json!("进度实时同步");
+                if self.tasks.apply(&event) {
+                    match text(&event["type"]) {
+                        "snapshot" => state::assets(&mut self.state, &event["data"]["assets"]),
+                        "assets.updated" => state::assets(&mut self.state, &event["data"]),
+                        _ => {}
+                    }
+                    if !self.dirty {
+                        self.dirty = true;
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            sleep(Duration::from_millis(120)).await;
+                            let _ = tx.send(Message::Flush).await;
+                        });
+                    }
+                }
+                return;
+            }
+            Message::Flush => {
+                self.dirty = false;
+                self.tasks.refresh(&mut self.state);
+            }
+            Message::Offline(epoch) if epoch == self.epoch => {
+                self.state["syncState"] = json!("连接中断，正在恢复进度…");
+                if let Some(server) = self.server.as_mut()
+                    && server.child.try_wait().ok().flatten().is_some()
+                {
+                    self.state["ready"] = json!(false);
+                    self.state["serviceState"] = json!("服务已退出，请在设置中重试启动。");
+                    if let Some(events) = self.events.take() {
+                        events.abort();
+                    }
+                }
+            }
+            Message::Connected(epoch)
+                if epoch == self.epoch && self.state["syncState"] != "进度实时同步" =>
+            {
+                self.state["syncState"] = json!("进度实时同步")
+            }
+            Message::Preview(id, result) if self.preview.as_ref().is_some_and(|v| v.id == id) => {
+                self.preview = None;
+                self.reply(id, result);
+                return;
+            }
+            Message::Probe(id, models, result)
+                if self.probe.as_ref().is_some_and(|v| v.id == id) =>
+            {
+                self.probe = None;
+                if let Ok(ref data) = result {
+                    if models {
+                        self.state["detectedModels"] = data["models"].clone();
+                        if text(&self.state["model"]).trim().is_empty()
+                            && rows(&data["models"]).len() == 1
+                        {
+                            self.state["model"] = data["models"][0].clone();
+                        }
+                    }
+                    self.state["channelState"] = json!(format!(
+                        "{} {} ms",
+                        text(&data["message"]),
+                        data["latency_ms"]
+                    ));
+                } else if let Err(ref e) = result {
+                    self.state["channelState"] = json!(e.to_string());
+                }
+                self.publish();
+                self.reply(id, result.map(|_| json!({"success":true})));
+                return;
+            }
+            Message::AutoCheck
+                if self.stable.is_some()
+                    && self.state["autoCheckUpdates"] == true
+                    && !self.updating
+                    && self.package.is_none() =>
+            {
+                let _ = self.check(0);
+            }
+            Message::Checked(id, result) => {
+                self.updating = false;
+                self.state["updateState"] = match result {
+                    Ok(Some(pkg)) => {
+                        self.state["canDownloadUpdate"] = json!(true);
+                        if id == 0 {
+                            self.state["notice"] = json!("发现新版本，可在设置中下载更新。");
+                        }
+                        let label = json!(format!("发现 {}，可下载更新。", pkg.name));
+                        self.package = Some(pkg);
+                        label
+                    }
+                    Ok(None) => json!("当前已是最新版本。"),
+                    Err(_) => json!("更新检查失败，请检查网络后重试。"),
+                };
+                self.reply(id, Ok(Value::Null));
+            }
+            Message::Progress(percent) => {
+                self.state["updateState"] = json!(format!("正在下载更新 {percent}%"))
+            }
+            Message::Downloaded(id, result) => {
+                self.updating = false;
+                self.download = result.ok();
+                self.state["canInstallUpdate"] = json!(self.download.is_some());
+                self.state["canDownloadUpdate"] = json!(self.download.is_none());
+                self.state["updateState"] = json!(if self.download.is_some() {
+                    "更新已下载并通过校验，可安装。"
+                } else {
+                    "更新下载或校验失败，请重试。"
+                });
+                self.reply(id, Ok(json!({"success":self.download.is_some()})));
+            }
+            _ => return,
+        }
+        self.publish();
+    }
+}
+
+async fn run(
+    root: PathBuf,
+    home: PathBuf,
+    tx: Sender<Message>,
+    mut rx: Receiver<Message>,
+    output: Output,
+    stop: oneshot::Receiver<()>,
+) {
+    let mut app = App::new(root, home, tx.clone(), output);
+    tokio::select! {
+        _=stop=>{},
+        _=async{
+            while let Some(msg)=rx.recv().await{
+                if matches!(&msg,Message::Request(r) if r.action=="ready"){
+                    let first=!app.connected;
+                    app.connected=true;
+                    app.publish();
+                    if first{
+                        app.initialize().await;
+                        let tx=tx.clone();
+                        tokio::spawn(async move{sleep(Duration::from_secs(8)).await;let _=tx.send(Message::AutoCheck).await;});
+                    }
+                }else{app.handle(msg).await;}
+            }
+        }=>{}
+    }
+    if let Some(job) = app.events.take() {
+        job.abort();
+    }
+    if let Some(server) = app.server.take() {
+        server.stop().await;
+    }
+}

@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import uuid
 from urllib.parse import urlparse
@@ -71,6 +72,13 @@ class OpenAITranslator(BaseTranslator):
             self.options["extra_body"] = self.extra_body
 
         self.model = settings.translate_engine_settings.openai_model
+        # Compatible services can serve different weights under the same model
+        # name. Keep endpoint details (including private routes) out of SQLite.
+        endpoint = getattr(self.client, "base_url", None) or settings.translate_engine_settings.openai_base_url
+        if endpoint:
+            self.add_cache_impact_parameters(
+                "endpoint_sha256", hashlib.sha256(str(endpoint).rstrip("/").encode()).hexdigest()
+            )
         self.add_cache_impact_parameters("model", self.model)
         self.add_cache_impact_parameters("prompt", self.prompt(""))
         self.token_count = AtomicInteger()

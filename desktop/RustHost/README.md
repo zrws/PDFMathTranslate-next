@@ -1,0 +1,38 @@
+# Rust 桌面预览版
+
+这个目录是 Windows x64 桌面程序的另一套入口。Rust 负责 Win32 窗口、WebView2、本机文件选择、后端进程、任务事件、渠道和导出。窗口内直接加载 EasyUI 的本地 React 组件与 Framer Motion，沿用原工作台的组件和交互。运行时无需 Node、.NET 或 WPF，需要系统已有 WebView2。原有 WPF 发布脚本仍独立可用。
+
+翻译继续通过专用管道启动随包的 CPython 3.12.13 与 BabelDOC 0.6.2。本机接口使用每次启动生成的令牌。任务进程、Python 依赖、布局模型与字体仍占用磁盘和内存。桌面主进程的工作集不能代表整套软件用量。
+
+## 使用
+
+从可写的非系统盘目录运行 `app/PDFMathTranslate.exe`。安装器使用独立应用标识，默认放在安装器所在目录下的 `PDFMathTranslate-Rust`。请先关闭现有桌面版。两个版本共享单实例锁，预览版不自动安装正式更新。预览版保留单独的数据目录，需要在模型渠道页配置自己的服务。
+
+在没有显式设置 `PDF2ZH_HOME` 时，`portable.marker` 使用户数据位于程序旁的 `home`，包括 WebView2、文档、下载、模型与字体、翻译历史、术语和临时文件。Windows 仍可能产生系统缓存。安装器不含模型和字体，首次使用可在设置里准备资源。卸载保留用户数据。
+
+在工作台的「页码与输出」中勾选「提取术语」。成功提取的有效词表保存在 `home/.cache/pdf2zh/paper-glossaries`。同一 PDF 改名不影响复用，修改内容、语种或提取配置会分别处理。全文词表支持按页重译，分段结果仅用于相同页范围。指定手动词表或忽略缓存时不走自动复用。复用记录随任务保存，仍可在文档输出单独保存术语 CSV。清除任务历史不会删除独立的词表缓存。要重置自动复用，可关闭应用后备份并移走该目录。正文另有 SQLite 缓存。
+
+## 在非 C 盘构建
+
+从仓库根目录的独立 PowerShell 7.4+ 进程执行。需要 Git、Python 3.12+、Node/npm、x86_64-pc-windows-gnu 的 stable Rust、Clippy、rustfmt、LLVM-MinGW 的 windres 与 dlltool。此次使用 Rust 1.100.1、LLVM-MinGW 20261202、Inno Setup 6.7.1。GNU 构建在此目录执行以加载 `.cargo/config.toml` 中的 LLD 设置。将工具链和包缓存放在非系统盘，GNU 链接器临时路径建议使用 ASCII 字符。
+
+```powershell
+$env:CARGO_HOME='D:\rust\cargo'
+$env:RUSTUP_HOME='D:\rust\rustup'
+$env:Path="$env:CARGO_HOME\bin;D:\rust\llvm-mingw\bin;$env:Path"
+./build/build-rust.ps1 -RuntimePayload D:\runtime\pdfmathtranslate-2.9.3 -CacheRoot D:\rust -Iscc D:\inno\ISCC.exe
+```
+
+省略 `-Iscc` 仅生成便携目录。已有与锁文件匹配的前端依赖时可指定 `-ReuseWebModules`。每次构建写入独立的 `dist/rust-preview-*` 目录，先校验原始 2.9.3 的 owned-files.tsv，再按清单校验并复制 Python 运行环境，重新应用锁定补丁，当前产品源码取自 Git 跟踪的文件。无需复制旧的配置、模型、.NET 或 WPF。初始输入须是与 `docs/verification/native-desktop/windows-2.9.3/build-report.json` 一致的已解包目录。输出报告中安装体积不含首次启动产生的数据。
+
+如已有离线资源，打包完成且首次运行之前，可用以下命令将锁定的 182 个文件复制到本机预览目录。它会校验大小与 SHA3-256，不会复制用户数据库。
+
+```powershell
+python -B build/seed-rust-assets.py --app $app --assets $babeldocCache
+```
+
+## 复测
+
+- `cargo test --locked` 验证宿主逻辑。独立集成测试由 `python -B tests/native/rust-workflow.py --payload $app --assets $babeldocCache --test-exe $rustTestBinary` 启动，参数是 cargo test 输出中列出的测试程序路径。使用本地模拟的 OpenAI 兼容服务、隔离目录及真实 Python/BabelDOC。它不访问付费服务。
+- `tests/native/rust-window.ps1 -Payload $app -Assets $babeldocCache -Sample $pdf` 用 Windows UI Automation 操作桌面窗口。选择测试用长文件名 PDF，运行前关闭其他实例。
+- 用便携目录的 Python 设置 `PYTHONPATH` 指向 `uv-tools/pdf2zh-next/Lib/site-packages`，`USERPROFILE` 和 `HOME` 指向有离线资源的测试目录，再运行 `tests/native/babeldoc-layout.py` 和 `tests/native/babeldoc-legacy-formulas.py --font <cmmi10.ttf>`。字体使用 Matplotlib 自带的测试字体。用原 2.9.3 运行环境对照时添加 `--baseline`。

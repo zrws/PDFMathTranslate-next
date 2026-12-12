@@ -35,6 +35,36 @@
           "patched_sha256": "E478B59421097D58E8D14C95261ECC3FB5774D050668682DF3F5262C3CD1F043"
         }
       ]
+    },
+    {
+      "file": "0004-native-sparse-text-detection.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/detect_scanned_file.py",
+          "original_sha256": "86E77512CD49EF69C74F3907B4CBE225A00412F64454B0AD262A845534DA373E",
+          "patched_sha256": "368884C6B3F28899F2CBC0AD07017FC840C04F2F1EDEC0F734CB05BB008FC75B"
+        }
+      ]
+    },
+    {
+      "file": "0005-legacy-formula-fonts.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/utils/formular_helper.py",
+          "original_sha256": "3BFA421A5C42AE1AE011B4E141342A429F4EFF91C90850F21508C9A14EA3D6D5",
+          "patched_sha256": "4C568F4416018B04243E9A0B9B83461D1C4249C44F87E9BAEBFF6FD335637FE9"
+        }
+      ]
+    },
+    {
+      "file": "0006-native-fraction-bars.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/styles_and_formulas.py",
+          "original_sha256": "5EE979F1C7EF1D48F4A32D9D07402E134F8A8FC91C5BFB5C6CE87D5F3FA2BA1D",
+          "patched_sha256": "1DF98F1D60C04E1E75214AD613BF08964A4C9CBB8D7EC175D3D567C4E9C0E80E"
+        }
+      ]
     }
   ]
 }

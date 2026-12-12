@@ -1,0 +1,140 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/detect_scanned_file.py b/babeldoc/format/pdf/document_il/midend/detect_scanned_file.py
+--- a/babeldoc/format/pdf/document_il/midend/detect_scanned_file.py
++++ b/babeldoc/format/pdf/document_il/midend/detect_scanned_file.py
+@@ -87,9 +87,17 @@
+         """Generate layouts for all pages that need to be translated."""
+         # Get pages that need to be translated
+
+-        pdf_creater = PDFCreater(
+-            original_pdf_path, docs, self.translation_config, mediabox_data
+-        )
++        # Constructing PDFCreater loads the entire target font family.
++        # Documents resolved by the text-only check do not need it.
++        pdf_creater = None
++
++        def get_creater():
++            nonlocal pdf_creater
++            if pdf_creater is None:
++                pdf_creater = PDFCreater(
++                    original_pdf_path, docs, self.translation_config, mediabox_data
++                )
++            return pdf_creater
+
+         pages_to_translate = [
+             page
+@@ -100,32 +108,30 @@
+             return
+         mupdf = pymupdf.open(self.translation_config.get_working_file_path("input.pdf"))
+         total = len(pages_to_translate)
+-        threshold = 0.8 * total
+-        threshold = max(threshold, 1)
++        # At least 80%. Stop early only when even all remaining pages
++        # could no longer reach the threshold (including a one-page PDF).
++        threshold = (4 * total + 4) // 5
+         scanned = 0
+         non_scanned = 0
+-        non_scanned_threshold = total - threshold
+-        with self.translation_config.progress_monitor.stage_start(
++        non_scanned_threshold = total - threshold + 1
++        with mupdf, self.translation_config.progress_monitor.stage_start(
+             self.stage_name,
+             total,
+         ) as progress:
+             for page in pages_to_translate:
+                 if scanned < threshold and non_scanned < non_scanned_threshold:
+                     # Only continue detection if both counts are below thresholds
+-                    is_scanned = self.detect_page_is_scanned(page, mupdf, pdf_creater)
++                    is_scanned = self.detect_page_is_scanned(page, mupdf, get_creater)
+                     if is_scanned:
+                         scanned += 1
+                     else:
+                         non_scanned += 1
+-                else:
+-                    # We have enough information to determine document type
+-                    non_scanned += 1
+                 progress.advance(1)
+
+         if scanned >= threshold:
+             if self.translation_config.auto_enable_ocr_workaround:
+                 logger.warning(
+-                    f"Detected {scanned} scanned pages, which is more than 80% of the total pages. "
++                    f"Detected {scanned} scanned pages, which is at least 80% of the total pages. "
+                     "Turning on OCR workaround.",
+                 )
+                 self.translation_config.shared_context_cross_split_part.auto_enabled_ocr_workaround = True
+@@ -136,7 +142,7 @@
+                 self.translation_config.remove_non_formula_lines = False
+             else:
+                 logger.warning(
+-                    f"Detected {scanned} scanned pages, which is more than 80% of the total pages. "
++                    f"Detected {scanned} scanned pages, which is at least 80% of the total pages. "
+                     "Please check the input PDF file.",
+                 )
+                 raise ScannedPDFError("Scanned PDF detected.")
+@@ -148,17 +154,48 @@
+                 if not char.debug_info:
+                     char.pdf_style.graphic_state = BLACK
+
++    @staticmethod
++    def _native_text(page, source: pymupdf.Page) -> tuple[bool, bool]:
++        # The parser must have recovered words, not just vector outlines.
++        # Rendering mode 3 (a hidden OCR layer) yields ignore-text.
++        if sum((c.char_unicode or "").isalnum() for c in page.pdf_character) < 4:
++            return False, False
++        visible_text = False
++        text_only = True
++        bounds = source.rect * source.derotation_matrix
++        image_area = 0.0
++        for kind, box in source.get_bboxlog():
++            if kind in ("fill-text", "stroke-text"):
++                visible_text = True
++            else:
++                text_only = False
++            if kind == "fill-image":
++                image_area += (pymupdf.Rect(box) & bounds).get_area()
++                # Keep the original test for image-heavy pages, including
++                # tiled scans with a page number, header or OCR overlay.
++                if image_area >= bounds.get_area() / 4:
++                    return False, False
++        return visible_text, visible_text and text_only
++
+     def detect_page_is_scanned(
+-        self, page: il_version_1.Page, pdf: pymupdf.Document, pdf_creater: PDFCreater
++        self, page: il_version_1.Page, pdf: pymupdf.Document, get_creater
+     ) -> bool:
+-        before_page_image = pdf[page.page_number].get_pixmap()
++        source = pdf[page.page_number]
++        native_text, text_only = self._native_text(page, source)
++        before_page_image = source.get_pixmap()
++        if text_only:
++            # With no raster or vector drawing commands, any visible ink
++            # can only come from text. No target fonts or SSIM required.
++            samples = np.frombuffer(before_page_image.samples_mv, np.uint8)
++            if np.count_nonzero(samples < 231) >= 72:
++                return False
+         before_page_image = np.frombuffer(before_page_image.samples, np.uint8).reshape(
+             before_page_image.height,
+             before_page_image.width,
+             3,
+         )[:, :, ::-1]
+
+-        pdf_creater.update_page_content_stream(
++        get_creater().update_page_content_stream(
+             False, page, pdf, self.translation_config, True
+         )
+
+@@ -170,5 +207,14 @@
+         )[:, :, ::-1]
+         before_page_image = cv2.cvtColor(before_page_image, cv2.COLOR_RGB2GRAY)
+         after_page_image = cv2.cvtColor(after_page_image, cv2.COLOR_RGB2GRAY)
++        # On sparse pages the margins dominate whole-page SSIM. Require
++        # actual ink loss when BabelDOC removes the parsed glyphs. The
++        # contrast and pixel floors exclude anti-aliasing noise.
++        if np.array_equal(before_page_image, after_page_image):
++            return True
++        if native_text:
++            delta = cv2.absdiff(before_page_image, after_page_image)
++            if cv2.countNonZero(cv2.compare(delta, 24, cv2.CMP_GT)) >= 24:
++                return False
+         similarity = structural_similarity(before_page_image, after_page_image)
+         return similarity > 0.95

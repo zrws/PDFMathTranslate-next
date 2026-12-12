@@ -16,6 +16,45 @@ from pdf2zh_next.desktop.storage import Store, file_identity
 def store(tmp_path): return Store(tmp_path/"home", tmp_path/"downloads")
 
 
+def test_atomic_settings_survive_transient_windows_reader(tmp_path, monkeypatch):
+    from pdf2zh_next.desktop import storage
+    path = tmp_path / "prefs.json"
+    storage.atomic_json(path, {"mode": "custom"})
+    replace = storage.os.replace
+    attempts = []
+
+    def blocked(source, dest):
+        attempts.append(dest)
+        assert json.loads(path.read_text()) == {"mode": "custom"}
+        if len(attempts) < 3:
+            error = PermissionError("busy")
+            error.winerror = 32
+            raise error
+        replace(source, dest)
+
+    monkeypatch.setattr(storage.os, "replace", blocked)
+    storage.atomic_json(path, {"mode": "source"})
+    assert len(attempts) == 3
+    assert json.loads(path.read_text()) == {"mode": "source"}
+
+
+def test_persistent_denial_keeps_previous_settings(tmp_path, monkeypatch):
+    from pdf2zh_next.desktop import storage
+    path = tmp_path / "prefs.json"
+    storage.atomic_json(path, {"mode": "custom"})
+
+    def denied(*args):
+        error = PermissionError("denied")
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr(storage.os, "replace", denied)
+    with pytest.raises(PermissionError):
+        storage.atomic_json(path, {"mode": "source"})
+    assert list(tmp_path.iterdir()) == [path]
+    assert json.loads(path.read_text()) == {"mode": "custom"}
+
+
 def new_task(store, tmp_path, key="request", marker="content"):
     path = tmp_path/"input.pdf"
     path.write_bytes(b"%PDF-1.7 source")

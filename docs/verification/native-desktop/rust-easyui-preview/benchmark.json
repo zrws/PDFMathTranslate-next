@@ -1,0 +1,58 @@
+[
+  {
+    "trial": "old0",
+    "seconds": 1.968,
+    "real_requests": 8,
+    "model_records": 8,
+    "distinct": false
+  },
+  {
+    "trial": "new0",
+    "seconds": 0.203,
+    "real_requests": 1,
+    "model_records": 1,
+    "distinct": false
+  },
+  {
+    "trial": "old1",
+    "seconds": 1.969,
+    "real_requests": 8,
+    "model_records": 8,
+    "distinct": false
+  },
+  {
+    "trial": "new1",
+    "seconds": 0.188,
+    "real_requests": 1,
+    "model_records": 1,
+    "distinct": false
+  },
+  {
+    "trial": "old2",
+    "seconds": 1.985,
+    "real_requests": 8,
+    "model_records": 8,
+    "distinct": false
+  },
+  {
+    "trial": "new2",
+    "seconds": 0.203,
+    "real_requests": 1,
+    "model_records": 1,
+    "distinct": false
+  },
+  {
+    "trial": "old3",
+    "seconds": 1.922,
+    "real_requests": 8,
+    "model_records": 8,
+    "distinct": true
+  },
+  {
+    "trial": "new3",
+    "seconds": 1.968,
+    "real_requests": 8,
+    "model_records": 8,
+    "distinct": true
+  }
+]

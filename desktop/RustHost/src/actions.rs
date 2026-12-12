@@ -1,0 +1,529 @@
+use super::*;
+use anyhow::bail;
+use reqwest::Method;
+use state::{destination, mode};
+use tasks::{by_id, export_kinds};
+
+impl App {
+    fn remove(&mut self, id: &Value) {
+        let files = self.state["files"].as_array_mut().unwrap();
+        files.retain(|item| item["id"] != *id);
+        if self.state["selectedFile"] == *id {
+            self.cancel(false);
+            self.state["selectedFile"] = self.state["files"][0]["id"].clone();
+        }
+    }
+    fn accepted(&mut self, task: Value) {
+        self.state["selectedTask"] = task["id"].clone();
+        self.tasks.merge(task);
+        self.tasks.refresh(&mut self.state);
+    }
+    pub(crate) async fn resume(&mut self) {
+        let Ok(api) = self.api() else { return };
+        let pending = self.outbox.as_ref().unwrap().pending.clone();
+        let mut failures = 0;
+        for op in pending.as_object().unwrap().values() {
+            match self.outbox.as_mut().unwrap().replay(&api, op).await {
+                Ok(task) => {
+                    if op["Kind"] == "create" {
+                        self.remove(&op["Payload"]["file_id"]);
+                    }
+                    self.tasks.merge(task);
+                }
+                Err(_) => failures += 1,
+            }
+        }
+        self.tasks.refresh(&mut self.state);
+        if !pending.as_object().unwrap().is_empty() {
+            self.state["notice"] = if failures == 0 {
+                json!("待同步操作已恢复，沿用原请求标识。")
+            } else {
+                json!(format!("仍有 {failures} 项操作待同步，请检查服务后重试。"))
+            };
+        }
+    }
+    async fn submit(&mut self, api: &Api) -> Result<()> {
+        ensure!(
+            self.state["canSubmit"] == true,
+            "请确认文件、语言、资源和输出选项。"
+        );
+        let s = &self.state;
+        let pages = if s["allPages"] == true {
+            ""
+        } else {
+            let range = text(&s["pages"]).trim();
+            ensure!(!range.is_empty(), "请输入页码范围，或选择全部页面。");
+            range
+        };
+        let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
+            "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
+            "save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
+        let batch = rows(&s["files"]).to_owned();
+        self.tasks.batch.clear();
+        self.state["submitting"] = json!(true);
+        self.publish();
+        for (i, file) in batch.iter().enumerate() {
+            payload["file_id"] = file["id"].clone();
+            let result = self
+                .outbox
+                .as_mut()
+                .unwrap()
+                .send(api, "create", "api/tasks", payload.clone())
+                .await;
+            let task = result.map_err(|e| {
+                anyhow::anyhow!("已提交 {i}/{} 份，其余文件仍保留。{e}", batch.len())
+            })?;
+            self.tasks.batch.push(text(&task["id"]).to_owned());
+            self.remove(&file["id"]);
+            self.accepted(task);
+            if i % 10 == 9 {
+                self.publish();
+            }
+        }
+        self.state["submitting"] = json!(false);
+        self.state["notice"] = json!(format!(
+            "已加入 {} 份任务。完成后可在文档输出保存。",
+            batch.len()
+        ));
+        Ok(())
+    }
+    async fn export(&mut self, api: &Api) -> Result<()> {
+        self.tasks.selection(&mut self.state);
+        let s = &self.state;
+        ensure!(s["canExport"] == true, "请选择已完成的任务和要保存的结果。");
+        let endpoint = format!("api/tasks/{}/export", text(&s["selectedTask"]));
+        let body = json!({"directory":s["exportDirectory"],"save_mode":mode(&s["exportToSource"]),"kinds":export_kinds(s)});
+        let task = self
+            .outbox
+            .as_mut()
+            .unwrap()
+            .send(api, "export", &endpoint, body)
+            .await?;
+        self.state["notice"] = json!(format!(
+            "已按本次选择保存，任务累计 {} 个文件。",
+            rows(&task["saved_paths"]).len()
+        ));
+        self.accepted(task);
+        Ok(())
+    }
+    async fn save_dir(&mut self, api: &Api) -> Result<()> {
+        let data = json!({"download_dir":self.state["saveDirectory"],"save_mode":mode(&self.state["useSourceDirectory"])});
+        state::prefs(
+            &mut self.state,
+            &api.send(Method::PUT, "api/prefs", &data, None).await?,
+        );
+        self.state["notice"] = json!("保存方式与默认目录已保存并读回。");
+        Ok(())
+    }
+    async fn save_settings(&mut self, api: &Api) -> Result<()> {
+        let s = &self.state;
+        let qps = text(&s["qps"])
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=1000).contains(n))
+            .context("QPS 需为 1–1000 的整数。")?;
+        let body = json!({"qps":qps,"resource_tier":s["tier"],"lang_in":s["source"],"lang_out":s["target"],
+            "download_dir":s["saveDirectory"],"save_mode":mode(&s["useSourceDirectory"]),"auto_update":s["autoCheckUpdates"]});
+        state::settings(
+            &mut self.state,
+            &api.send(Method::PUT, "api/settings", &body, None).await?,
+        );
+        state::prefs(&mut self.state, &api.get("api/prefs").await?);
+        self.state["notice"] = json!("设置已保存，并已读回后端实际生效值。");
+        Ok(())
+    }
+    async fn channel(&mut self, api: &Api, name: &str) -> Result<()> {
+        self.cancel(true);
+        let s = &self.state;
+        let id = text(&s["selectedChannel"]);
+        let (method, path, body) = if name == "saveChannel" {
+            (
+                Method::POST,
+                "api/channels".to_owned(),
+                state::draft(s, &self.key),
+            )
+        } else {
+            ensure!(
+                by_id(rows(&s["channels"]), &s["selectedChannel"]).is_some(),
+                "请先选择渠道。"
+            );
+            if name == "deleteChannel" {
+                (Method::DELETE, format!("api/channels/{id}"), json!({}))
+            } else {
+                (
+                    Method::POST,
+                    format!("api/channels/{id}/activate"),
+                    json!({}),
+                )
+            }
+        };
+        let profiles = api.send(method, &path, &body, None).await?;
+        self.revision = state::channels(&mut self.state, &mut self.key, &profiles)?;
+        let active = text(&self.state["activeChannelName"]);
+        self.state["channelState"] = match name {
+            "saveChannel" => json!(format!("已保存并使用「{active}」。")),
+            "activateChannel" => json!(format!("已切换到「{active}」。")),
+            _ => json!("已删除所选渠道。"),
+        };
+        self.state["notice"] = self.state["channelState"].clone();
+        Ok(())
+    }
+    fn glossary(&mut self, rows_data: &Value) {
+        self.state["glossaryRows"] = Value::Array(
+            rows(rows_data)
+                .iter()
+                .map(|v| {
+                    let name = std::path::Path::new(text(&v["file"]))
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    json!({"source":v["source"],"target":v["target"],"file":name})
+                })
+                .collect(),
+        );
+    }
+    async fn command(&mut self, id: u64, name: &str) -> Result<Option<Value>> {
+        match name {
+            "toggleTheme" => {
+                let next = if self.state["dark"] == true {
+                    "light"
+                } else {
+                    "dark"
+                };
+                state::field(
+                    &mut self.state,
+                    &mut self.key,
+                    &self.home,
+                    "theme",
+                    &json!(next),
+                )?;
+            }
+            "restart" => {
+                ensure!(
+                    !self.tasks.active() || self.state["ready"] != true,
+                    "请先完成或取消正在翻译的任务。"
+                );
+                self.initialize().await;
+            }
+            "checkUpdate" => {
+                self.check(id)?;
+                if self.updating {
+                    return Ok(None);
+                }
+            }
+            "downloadUpdate" => {
+                ensure!(!self.updating, "已有更新正在下载。");
+                let pkg = self.package.clone().context("请先检查更新。")?;
+                let tx = self.tx.clone();
+                let home = self.home.clone();
+                self.updating = true;
+                self.state["canDownloadUpdate"] = json!(false);
+                self.state["updateState"] = json!("正在下载更新…");
+                tokio::spawn(async move {
+                    let result = pkg.download(&home, &tx).await;
+                    let _ = tx.send(Message::Downloaded(id, result)).await;
+                });
+                return Ok(None);
+            }
+            "installUpdate" => {
+                ensure!(
+                    !self.tasks.active()
+                        && self.state["ready"] == true
+                        && self.state["syncState"] == "进度实时同步",
+                    "请先确认服务已就绪并完成当前任务。"
+                );
+                let pkg = self.package.as_ref().context("未发现更新。")?;
+                let path = self.download.as_ref().context("请先下载更新。")?;
+                if let Err(e) = pkg.launch(path).await {
+                    self.state["canInstallUpdate"] = json!(false);
+                    self.state["canDownloadUpdate"] = json!(true);
+                    self.download = None;
+                    bail!("更新未启动，请重新下载。{e}");
+                }
+                self.output.emit(json!({"type":"quit"}));
+            }
+            _ => {
+                let api = self.api()?;
+                match name {
+                    "newChannel" => {
+                        self.cancel(true);
+                        state::select(&mut self.state, &mut self.key, &Value::Null)?;
+                    }
+                    "saveChannel" | "deleteChannel" | "activateChannel" => {
+                        self.channel(&api, name).await?
+                    }
+                    "testChannel" | "discoverModels" => {
+                        self.cancel(true);
+                        let models = name == "discoverModels";
+                        let mut data = state::draft(&self.state, &self.key);
+                        data["action"] = json!(if models { "models" } else { "test" });
+                        self.state["channelState"] = json!(if models {
+                            "正在获取模型列表…"
+                        } else {
+                            "正在发送简短渠道测试请求…"
+                        });
+                        let tx = self.tx.clone();
+                        let handle = tokio::spawn(async move {
+                            let result = api
+                                .send(Method::POST, "api/channels/probe", &data, None)
+                                .await;
+                            let _ = tx.send(Message::Probe(id, models, result)).await;
+                        });
+                        self.probe = Some(Pending { id, handle });
+                        return Ok(None);
+                    }
+                    "clearFiles" => {
+                        self.cancel(false);
+                        self.state["files"] = json!([]);
+                        self.state["selectedFile"] = Value::Null;
+                    }
+                    "saveDirectory" => self.save_dir(&api).await?,
+                    "saveSettings" => self.save_settings(&api).await?,
+                    "submit" => self.submit(&api).await?,
+                    "export" => self.export(&api).await?,
+                    "defaultExport" => {
+                        self.state["exportToSource"] = json!(false);
+                        self.state["exportDirectory"] = self.state["saveDirectory"].clone();
+                    }
+                    "prepareAssets" | "cancelAssets" => {
+                        let path = if name == "prepareAssets" {
+                            "api/assets/prepare"
+                        } else {
+                            "api/assets/cancel"
+                        };
+                        state::assets(
+                            &mut self.state,
+                            &api.send(Method::POST, path, &json!({}), None).await?,
+                        );
+                    }
+                    "moreHistory" => {
+                        let cursor = self.tasks.cursor.as_deref().context("没有更多记录。")?;
+                        let page = api
+                            .get(&format!("api/history?limit=50&cursor={}", escape(cursor)))
+                            .await?;
+                        for task in rows(&page["history"]) {
+                            self.tasks.merge(task.clone());
+                        }
+                        self.tasks.cursor = page["next_cursor"].as_str().map(String::from);
+                        self.tasks.refresh(&mut self.state);
+                    }
+                    "clearHistory" => {
+                        api.send(Method::DELETE, "api/tasks", &json!({}), None)
+                            .await?;
+                        self.state["notice"] =
+                            json!("已清除终态历史，正在翻译的任务和已保存文件仍保留。");
+                    }
+                    "resume" => self.resume().await,
+                    "dismissPending" => {
+                        let outbox = self.outbox.as_mut().unwrap();
+                        let count = outbox.pending.as_object().unwrap().len();
+                        if count == 0 {
+                            self.state["notice"] = json!("没有待同步操作。");
+                        } else if window::confirm(
+                            self.output.id,
+                            &format!(
+                                "清除 {count} 条待同步记录？已提交的任务和文件将保留，重复操作会使用新标识。"
+                            ),
+                        ) {
+                            outbox.clear()?;
+                            self.state["notice"] = json!("已清除待同步记录。");
+                        }
+                    }
+                    _ => bail!("未知的桌面命令。"),
+                }
+            }
+        }
+        Ok(Some(json!({"success":true})))
+    }
+
+    pub(crate) async fn dispatch(&mut self, req: Request) -> Result<Option<Value>> {
+        let Request {
+            id,
+            action,
+            data,
+            file,
+        } = req;
+        let ident = &data["id"];
+        match action.as_str() {
+            "command" => return self.command(id, text(&data["name"])).await,
+            "field" => {
+                let name = text(&data["field"]);
+                if matches!(
+                    name,
+                    "service" | "apiKey" | "clearChannelKey" | "channelName" | "baseUrl" | "model"
+                ) {
+                    self.cancel(true);
+                }
+                state::field(
+                    &mut self.state,
+                    &mut self.key,
+                    &self.home,
+                    name,
+                    &data["value"],
+                )?;
+            }
+            "discardCredential" => {
+                self.cancel(true);
+                state::discard(&mut self.state, &mut self.key);
+            }
+            "selectChannel" => {
+                self.cancel(true);
+                state::select(&mut self.state, &mut self.key, ident)?;
+            }
+            "selectFile" | "removeFile" => {
+                ensure!(
+                    by_id(rows(&self.state["files"]), ident).is_some(),
+                    "此文件已移除。"
+                );
+                if action == "removeFile" {
+                    self.remove(ident);
+                } else {
+                    self.cancel(false);
+                    self.state["selectedFile"] = ident.clone();
+                }
+            }
+            "selectTask" | "previewTask" | "taskAction" => {
+                ensure!(
+                    by_id(&self.tasks.entries, ident).is_some(),
+                    "此任务已移除。"
+                );
+                if action == "previewTask" {
+                    self.cancel(false);
+                    self.state["selectedFile"] = Value::Null;
+                }
+                self.state["selectedTask"] = ident.clone();
+                self.tasks.selection(&mut self.state);
+                if action == "taskAction" {
+                    let api = self.api()?;
+                    let name = text(&data["name"]);
+                    let path = format!("api/tasks/{}/{name}", text(ident));
+                    let task = match name {
+                        "retry" if self.state["canRetry"] == true => {
+                            self.outbox
+                                .as_mut()
+                                .unwrap()
+                                .send(&api, "retry", &path, json!({}))
+                                .await?
+                        }
+                        "cancel" if self.state["canCancel"] == true => {
+                            api.send(Method::POST, &path, &json!({}), None).await?
+                        }
+                        _ => bail!("当前任务不支持此操作。"),
+                    };
+                    self.accepted(task);
+                }
+            }
+            "preview" => {
+                let api = self.api()?;
+                let url = self.tasks.preview_url(&self.state, &data)?;
+                self.cancel(false);
+                let tx = self.tx.clone();
+                let handle = tokio::spawn(async move {
+                    let result = api.preview(&url).await;
+                    let _ = tx.send(Message::Preview(id, result)).await;
+                });
+                self.preview = Some(Pending { id, handle });
+                return Ok(None);
+            }
+            "modelCalls" => {
+                let task = text(&data["taskId"]);
+                ensure!(task.len() <= 80, "任务标识过长");
+                let cursor = data["before"].as_u64().unwrap_or(0);
+                let url = format!(
+                    "api/model-calls?task_id={}&before={cursor}&failures={}",
+                    escape(task),
+                    data["failures"] == true
+                );
+                return Ok(Some(self.api()?.get(&url).await?));
+            }
+            "openFile" => {
+                let task = by_id(&self.tasks.entries, &data["task"]).context("找不到任务。")?;
+                let i = data["index"].as_u64().context("未选择结果文件。")? as usize;
+                let path = task["saved_paths"][i].as_str().context("文件已移动。")?;
+                window::open(
+                    self.output.id,
+                    std::path::Path::new(path),
+                    data["folder"] == true,
+                )?;
+            }
+            "folder" => {
+                let api = self.api()?;
+                let paths = window::pick(self.output.id, action).await?;
+                if let Some(path) = paths.first() {
+                    match text(&data["target"]) {
+                        "default" => {
+                            self.state["useSourceDirectory"] = json!(false);
+                            self.state["saveDirectory"] = json!(path);
+                            self.save_dir(&api).await?;
+                        }
+                        "task" => {
+                            self.state["useSourceDirectory"] = json!(false);
+                            self.state["taskDirectory"] = json!(path);
+                        }
+                        "export" => {
+                            self.state["exportToSource"] = json!(false);
+                            self.state["exportDirectory"] = json!(path);
+                        }
+                        _ => bail!("未知的目录操作。"),
+                    }
+                }
+            }
+            "loadGlossary" => {
+                let rows = self.api()?.get("api/glossary").await?;
+                self.glossary(&rows);
+            }
+            "browseGlossary" => {
+                let api = self.api()?;
+                if let Some(path) = window::pick(self.output.id, action).await?.first() {
+                    let rows = api.upload(path, true).await?;
+                    self.glossary(&rows);
+                    self.state["notice"] = json!("术语表已导入，后续任务生效。");
+                }
+            }
+            "import" | "browsePdf" => {
+                let api = self.api()?;
+                let paths = if action == "import" {
+                    vec![file.context("请通过本地选择器或拖放导入 PDF。")?]
+                } else {
+                    window::pick(self.output.id, action).await?
+                };
+                if paths.is_empty() {
+                    return Ok(Some(Value::Null));
+                }
+                ensure!(
+                    paths.len() + rows(&self.state["files"]).len() <= 500,
+                    "每批最多导入 500 份文档。"
+                );
+                self.state["importBusy"] = json!(true);
+                self.publish();
+                let mut first_error = None;
+                let mut count = 0;
+                for path in paths {
+                    match api.upload(&path, false).await {
+                        Ok(row) => {
+                            self.cancel(false);
+                            self.state["files"].as_array_mut().unwrap().push(json!({"id":row["file_id"],"filename":row["filename"],"pages":row["page_count"],"bytes":row["size_bytes"]}));
+                            self.state["selectedFile"] = row["file_id"].clone();
+                            count += 1;
+                        }
+                        Err(e) => {
+                            first_error.get_or_insert(e);
+                        }
+                    }
+                }
+                self.state["importBusy"] = json!(false);
+                if let Some(e) = first_error {
+                    bail!("本次成功导入 {count} 份，部分文件导入失败。{e}");
+                }
+                self.state["notice"] = json!(format!(
+                    "本次导入 {count} 份，失败 0 份；待翻译共 {} 份。",
+                    rows(&self.state["files"]).len()
+                ));
+                return Ok(Some(json!({"id":self.state["selectedFile"]})));
+            }
+            _ => bail!("未知的界面操作。"),
+        }
+        Ok(Some(Value::Null))
+    }
+}

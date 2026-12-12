@@ -21,7 +21,17 @@ def atomic_json(path, value):
             json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, path)
+        # Windows readers may briefly hold the previous JSON without
+        # FILE_SHARE_DELETE. Retry the atomic replacement only, never truncate
+        # the prior state or report success for a persistent permissions error.
+        for delay in (0.01, 0.03, 0.08, 0.16, None):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         temp.unlink(missing_ok=True)
 

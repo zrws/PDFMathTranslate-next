@@ -58,6 +58,20 @@ def build_translator(settings: SettingsModel) -> tuple[OpenAITranslator, FakeOpe
     return translator, fake_client
 
 
+def test_compatible_endpoints_isolate_cached_translations_without_storing_private_routes():
+    settings = build_deepseek_settings("deepseek-v4-flash")
+
+    def key(endpoint):
+        settings.translate_engine_settings.openai_base_url = endpoint
+        translator, _ = build_translator(settings)
+        return translator.cache.translate_engine_params
+
+    first = key("https://one.example/private-route/v1")
+    assert first == key("https://one.example/private-route/v1/")
+    assert first != key("https://two.example/private-route/v1")
+    assert "private-route" not in first and "dummy-key" not in first
+
+
 def test_deepseek_v4_unforced_omits_extra_body_and_reasoning_effort():
     settings = build_deepseek_settings("deepseek-v4-flash")
     translator, fake_client = build_translator(settings)

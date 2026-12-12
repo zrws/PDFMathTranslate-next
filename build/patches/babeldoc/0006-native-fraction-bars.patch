@@ -1,0 +1,60 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py b/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
+--- a/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
++++ b/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
+@@ -156,6 +156,45 @@
+         # Return Euclidean distance
+         return (dx * dx + dy * dy) ** 0.5
+
++    @staticmethod
++    def _is_fraction_bar(box, formula):
++        # A stroked fraction bar often has zero area in the parser, so
++        # intersection-over-area alone can never attach it to the glyphs.
++        # Require ink on BOTH sides at the same x, and reject long table
++        # rules, underlines and adjacent formula separators.
++        width = box.x2 - box.x
++        height = box.y2 - box.y
++        if width < 3 or height < 0 or height > min(1.5, width / 6):
++            return False
++        bounds = formula.box
++        middle = (box.y + box.y2) / 2
++        if not bounds.y < middle < bounds.y2:
++            return False
++        pad = min(5.0, (bounds.y2 - bounds.y) * 0.25)
++        if box.x < bounds.x - pad or box.x2 > bounds.x2 + pad:
++            return False
++        above, below = [], []
++        for char in formula.pdf_character:
++            if not (char.char_unicode or "").strip() or not char.visual_bbox:
++                continue
++            glyph = char.visual_bbox.box
++            if not glyph or glyph.x2 <= box.x or glyph.x >= box.x2:
++                continue
++            center = (glyph.y + glyph.y2) / 2
++            if center >= middle + 1 and glyph.y >= middle - 1:
++                above.append(glyph)
++            elif center <= middle - 1 and glyph.y2 <= middle + 1:
++                below.append(glyph)
++        if not above or not below:
++            return False
++        # Both rows should span the center of the bar. Do not confuse a
++        # minus sign between a superscript and a subscript with a fraction.
++        cx = (box.x + box.x2) / 2
++        return all(
++            min(g.x for g in row) - 1 <= cx <= max(g.x2 for g in row) + 1
++            for row in (above, below)
++        )
++
+     def _collect_element_formula_candidates(
+         self, page: Page
+     ) -> tuple[list, dict, dict]:
+@@ -207,7 +246,9 @@
+                     iou = calculate_iou_for_boxes(curve.box, formula.box)
+                     candidates.append((formula_idx, iou, "iou_exact"))
+                 # Level 2: Tolerant IoU matching (with tolerance) - distance sorted
+-                elif is_element_contained_in_formula(curve.box, formula.box):
++                elif is_element_contained_in_formula(
++                    curve.box, formula.box
++                ) or self._is_fraction_bar(curve.box, formula):
+                     distance = self._calculate_element_formula_distance(
+                         curve.box, formula.box
+                     )

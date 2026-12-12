@@ -1,0 +1,92 @@
+{
+  "baseline_2_9_3": [
+    {
+      "case": "sparse",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2524
+    },
+    {
+      "case": "single_scan",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 2597
+    }
+  ],
+  "rust_preview": [
+    {
+      "case": "sparse",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 8
+    },
+    {
+      "case": "single_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1817
+    },
+    {
+      "case": "formula",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 5
+    },
+    {
+      "case": "rotated_table",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 2085
+    },
+    {
+      "case": "figure_caption",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 1657
+    },
+    {
+      "case": "tiled_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2181
+    },
+    {
+      "case": "hidden_ocr",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2164
+    },
+    {
+      "case": "scan_with_header",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2154
+    },
+    {
+      "case": "exactly_80_percent",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1823
+    },
+    {
+      "case": "mixed",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 2260
+    },
+    {
+      "case": "selected_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2165
+    },
+    {
+      "case": "ocr_enabled",
+      "expected": "ocr",
+      "result": "ocr",
+      "detect_ms": 2703
+    }
+  ],
+  "scope": "BabelDOC 0.6.2 scanner only. Elapsed detection time after parsing, one sample per case. Synthetic PDFs, no translation provider.",
+  "patched_sha256": "368884C6B3F28899F2CBC0AD07017FC840C04F2F1EDEC0F734CB05BB008FC75B"
+}

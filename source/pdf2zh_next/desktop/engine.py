@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .storage import file_identity
 from .call_history import CallHistory
+from .paper_glossary import PaperGlossary
 
 
 def chinese_stage(stage):
@@ -53,6 +54,20 @@ class Engine:
         cancelled = False
         progress_closed = None
         try:
+            # Look up here, not at enqueue time: the previous queued task can
+            # produce the first usable glossary while this request is waiting.
+            paper = PaperGlossary.for_task(self.home, task)
+            reused = paper.restore(ident) if paper else None
+            extraction_complete = True
+            if reused:
+                glossary, scope = reused
+                # Keep the frozen request unmodified for retries and export.
+                settings = {**settings, "translation": {
+                    **settings["translation"], "no_auto_extract_glossary": True,
+                    "glossaries": str(glossary),
+                }}
+                self.store.update(ident, persist=True, glossary_reused=True, glossary_scope=scope,
+                                  stage="复用论文术语表", message="已加载本篇论文词表，跳过重复提取")
             child = subprocess.Popen([sys.executable, "-u", "-m", "pdf2zh_next.desktop.worker", "--translate"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=0x08000000 if os.name == "nt" else 0)
             started=time.monotonic();last_event=started;engine_started=False
             def write_input():
@@ -103,6 +118,8 @@ class Engine:
                     continue
                 kind = event.get("type")
                 if kind == "model_call":
+                    if event.get("status") == "error":
+                        extraction_complete = False
                     options = task["options"]
                     separate_terms = event.get("kind") == "terminology"
                     channel = options.get("term_credential_provider") if separate_terms else None
@@ -110,7 +127,9 @@ class Engine:
                                       event.get("model") or ("" if separate_terms else options.get("engine", {}).get("model", "")),
                                       event, ident, task["filename"])
                 elif kind == "startup": self.store.update(ident, persist=True, stage=event["stage"], message=event["stage"])
-                elif kind == "finish": finished = event["outputs"]
+                elif kind == "finish":
+                    finished = event["outputs"]
+                    extraction_complete &= event.get("extraction_complete") is True
                 elif kind == "error": failure = event.get("error", "翻译失败，请检查设置。")
                 elif kind in {"progress_start", "progress_update", "progress_end"}:
                     engine_started=True
@@ -124,6 +143,8 @@ class Engine:
             if finished and not failure and not cancelled and child.returncode==0:
                 allowed=(self.home/"work/outputs"/ident).resolve()
                 options=self.store.get(ident)['options']
+                if reused:
+                    finished["glossary"] = str(glossary)
                 for kind,name in finished.items():
                     if kind=='dual' and options.get('no_dual') or kind=='mono' and options.get('no_mono') or kind=='glossary' and options.get('auto_term_extraction') is False:continue
                     path=Path(name).resolve()
@@ -140,6 +161,8 @@ class Engine:
                     self.store.update(ident, persist=True, status="done", phase="finalizing", stage="翻译完成 · 待保存", message="产物已生成，请保存到所选目录", progress=100, outputs=outputs, finished_at=time.time())
                 else:
                     self.store.update(ident, persist=True, status="failed", stage="翻译失败", error=failure or "工作进程未正常完成，请检查服务、资源与 PDF 后重试。", message="可按原配置重试", worker_exit=child.returncode, worker_finish_received=bool(finished), finished_at=time.time())
+            if paper and not reused and extraction_complete and not cancelled and "glossary" in outputs:
+                paper.remember(outputs["glossary"])
         except Exception:
             if child is not None and child.poll() is None: child.kill(); child.wait(3)
             self.store.fail(ident,"无法完成翻译或保存任务状态，请检查磁盘空间、资源与服务配置。")

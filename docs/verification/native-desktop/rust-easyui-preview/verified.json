@@ -1,0 +1,55 @@
+{
+  "channel_reactivated": true,
+  "channels_tested": 2,
+  "glossary_reused_after_restart": true,
+  "initial_call_rows": 42,
+  "intermediate_progress": true,
+  "paper_elapsed_ms": [
+    51837,
+    51225
+  ],
+  "previews": 2,
+  "settings_survived_restart": true,
+  "source_and_custom_exports": 6,
+  "tasks": 4,
+  "extraction_requests": [
+    1,
+    0
+  ],
+  "prompts_with_terms": [
+    2,
+    0
+  ],
+  "identical_csv_exports": 2,
+  "provider_calls": {
+    "discovery": 2,
+    "test": 2,
+    "translation": 46
+  },
+  "pdfs": [
+    {
+      "pages": 1,
+      "every_page_chinese": true
+    },
+    {
+      "pages": 7,
+      "every_page_chinese": true
+    },
+    {
+      "pages": 1,
+      "every_page_chinese": true
+    },
+    {
+      "pages": 1,
+      "every_page_chinese": true
+    },
+    {
+      "pages": 7,
+      "every_page_chinese": true
+    },
+    {
+      "pages": 7,
+      "every_page_chinese": true
+    }
+  ]
+}

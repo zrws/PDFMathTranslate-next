@@ -1,0 +1,51 @@
+diff --git a/babeldoc/format/pdf/document_il/utils/formular_helper.py b/babeldoc/format/pdf/document_il/utils/formular_helper.py
+--- a/babeldoc/format/pdf/document_il/utils/formular_helper.py
++++ b/babeldoc/format/pdf/document_il/utils/formular_helper.py
+@@ -105,6 +105,17 @@
+             xobj_formula_font_ids_map[xobj.xobj_id] = current_xobj_fonts
+
+     return page_formula_font_ids, xobj_formula_font_ids_map
++
++
++# Older TeX and Equation Editor PDFs may encode math glyphs as ordinary
++# Latin letters without ToUnicode. Match only dedicated math families,
++# never a generic italic/roman face used for surrounding prose.
++_LEGACY_MATH_FONT = re.compile(
++    r"(?:(?:cm|lm)(?:mi|mib|sy|bsy|ex)|ms[ab]m|mt[ -]?extra"
++    r"|euclid[ -]?(?:symbol|math[ -]?(?:one|two)))"
++    r"[0-9]*(?:[ ,_-](?:regular|bold|italic|oblique|medium))?",
++    re.IGNORECASE | re.ASCII,
++)
+
+
+ @functools.cache
+@@ -288,17 +299,23 @@
+             r")"
+         )
+
++    if not font_name:
++        return False
+     if font_name.startswith("BASE64:"):
+-        font_name_bytes = base64.b64decode(font_name[7:])
+-        font = font_name_bytes.split(b"+")[-1]
+-        pattern_text = pattern_text.encode()
+-        broad_formula_font_pattern = broad_formula_font_pattern.encode()
+-    else:
+-        font = font_name.split("+")[-1]
++        # The active parser preserves undecodable PostScript names this
++        # way. Keep all three patterns and their subject in the same type.
++        try:
++            raw_name = base64.b64decode(font_name[7:], validate=True)
++        except ValueError:
++            return False
++        font_name = raw_name.decode("utf-8", errors="replace")
++    font = font_name.rsplit("+", 1)[-1].strip()
+
+     if not font:
+         return False
+
++    if not formular_font_pattern and _LEGACY_MATH_FONT.fullmatch(font):
++        return True
+     if re.match(precise_formula_font_pattern, font):
+         return True
+     elif re.match(pattern_text, font):

@@ -1,8 +1,10 @@
 import contextlib
 import logging
 import re
+import threading
 from abc import ABC
 from abc import abstractmethod
+from concurrent.futures import Future
 
 from pdf2zh_next.desktop.call_history import translation_call
 from pdf2zh_next.config.model import SettingsModel
@@ -52,6 +54,8 @@ class BaseTranslator(ABC):
 
         self.translate_call_count = 0
         self.translate_cache_call_count = 0
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[tuple, Future] = {}
 
     def __del__(self):
         with contextlib.suppress(Exception):
@@ -75,36 +79,52 @@ class BaseTranslator(ABC):
         return self.translate("Hello", ignore_cache=True)
 
     def translate(self, text, ignore_cache=False, rate_limit_params: dict = None):
-        """
-        Translate the text, and the other part should call this method.
-        :param text: text to translate
-        :return: translated text
-        """
-        self.translate_call_count += 1
-        if not (self.ignore_cache or ignore_cache):
-            try:
-                cache = self.cache.get(text)
-                if cache is not None:
-                    self.translate_cache_call_count += 1
-                    return cache
-            except Exception as e:
-                logger.debug(f"try get cache failed, ignore it: {e}")
-        self.rate_limiter.wait(rate_limit_params)
-        from pdf2zh_next.desktop.policy import request_budget
-        with request_budget(), translation_call(self, text):
-            translation = self.do_translate(text, rate_limit_params)
-        if not (self.ignore_cache or ignore_cache):
-            self.cache.set(text, translation)
-        return translation
+        return self._translate_once("do_translate", text, ignore_cache, rate_limit_params)
 
     def llm_translate(self, text, ignore_cache=False, rate_limit_params: dict = None):
-        """
-        Translate the text, and the other part should call this method.
-        :param text: text to translate
-        :return: translated text
-        """
+        return self._translate_once(
+            "do_llm_translate", text, ignore_cache, rate_limit_params
+        )
+
+    def _translate_once(self, method, text, ignore_cache, params):
+        """Share identical concurrent requests only within this translator instance."""
         self.translate_call_count += 1
-        if not (self.ignore_cache or ignore_cache):
+        use_cache = not (self.ignore_cache or ignore_cache)
+        if not use_cache or not isinstance(text, str):
+            return self._translate_cached(method, text, params, use_cache)
+
+        # Include even optional request flags (e.g. JSON mode). An extension
+        # with nested/unhashable parameters keeps its original behavior.
+        try:
+            flags = frozenset(params.items()) if params is not None else None
+        except (AttributeError, TypeError):
+            return self._translate_cached(method, text, params, use_cache)
+        key = (method, text, flags)
+        with self._inflight_lock:
+            pending = self._inflight.get(key)
+            owner = pending is None
+            if owner:
+                pending = self._inflight[key] = Future()
+        if not owner:
+            return pending.result()
+
+        # No lock during SQLite, rate limiting, network I/O or waiting.
+        # Register before the cache lookup to avoid racing a cache fill.
+        try:
+            try:
+                result = self._translate_cached(method, text, params, use_cache)
+            finally:
+                # A follower retrying a failed call must not rejoin that failure.
+                with self._inflight_lock:
+                    del self._inflight[key]
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        pending.set_result(result)
+        return result
+
+    def _translate_cached(self, method, text, params, use_cache):
+        if use_cache:
             try:
                 cache = self.cache.get(text)
                 if cache is not None:
@@ -112,11 +132,11 @@ class BaseTranslator(ABC):
                     return cache
             except Exception as e:
                 logger.debug(f"try get cache failed, ignore it: {e}")
-        self.rate_limiter.wait(rate_limit_params)
+        self.rate_limiter.wait(params)
         from pdf2zh_next.desktop.policy import request_budget
         with request_budget(), translation_call(self, text):
-            translation = self.do_llm_translate(text, rate_limit_params)
-        if not (self.ignore_cache or ignore_cache):
+            translation = getattr(self, method)(text, params)
+        if use_cache:
             self.cache.set(text, translation)
         return translation
 

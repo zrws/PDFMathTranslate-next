@@ -1,0 +1,22 @@
+{
+  "before": {
+    "baseline": true,
+    "font": "cmmi10 Regular",
+    "to_unicode": false,
+    "protected_and_rendered": "i2",
+    "scale": 0.85,
+    "relative_positions_preserved": true,
+    "base_in_prose": true
+  },
+  "after": {
+    "baseline": false,
+    "font": "cmmi10 Regular",
+    "to_unicode": false,
+    "protected_and_rendered": "xi2",
+    "scale": 0.85,
+    "relative_positions_preserved": true,
+    "base_in_prose": false
+  },
+  "scope": "Synthetic PDF with cmmi10.ttf from Matplotlib, no ToUnicode. BabelDOC parsed glyphs grouped as one known line. Only the protected math was typeset, scaled and rendered. No language model or whole-page translation.",
+  "patched_sha256": "4C568F4416018B04243E9A0B9B83461D1C4249C44F87E9BAEBFF6FD335637FE9"
+}

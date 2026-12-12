@@ -82,6 +82,7 @@ function TaskProgress({task}:{task:Task}) {
     <Stepper current={active} steps={[{title:'准备'},{title:'翻译'},{title:'整理'},{title:'完成'}]}/>
     <div className="flex justify-between gap-3 text-xs text-text-secondary"><span>{task.error||task.stage}</span><span>{Math.round(task.progress)}%</span></div>
     <progress className="h-1.5 w-full accent-[var(--accent)]" value={task.progress} max={100} aria-label="翻译进度"/>
+    {task.glossaryReused&&<p className={quiet}>已复用{task.glossaryScope==='document'?'全文':'所选页'}术语表，跳过本次提取</p>}
   </div>;
 }
 
@@ -153,6 +154,7 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
        <Toggle name="dual" label="双语对照" value={state.dual}/>
        <Toggle name="mono" label="仅译文" value={state.mono}/>
        <Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/>
+       {state.autoTerms&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
      </div>},
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
      content:<div className="grid gap-3">
@@ -277,7 +279,7 @@ function Settings({state}:{state:State}) {
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action><Action name="downloadUpdate" disabled={!state.canDownloadUpdate}>下载更新</Action><Action name="installUpdate" disabled={!state.canInstallUpdate}>安装已校验的更新</Action></div></section>
   <div className="flex flex-wrap items-center justify-between gap-3">
     <AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
-    <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>
+    {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
   </div>
   </div>;
 }
