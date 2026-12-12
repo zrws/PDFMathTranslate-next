@@ -40,6 +40,12 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class RustProof {
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out System.Drawing.Rectangle rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h,out System.Drawing.Rectangle rect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref System.Drawing.Point point);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint msg,IntPtr wp,string value);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
@@ -130,6 +136,30 @@ $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']='--force-renderer-ac
 $app=[Diagnostics.Process]::Start($start)
 try{
     $null=Find-Control '渠道管理' Button 90
+    $handle=$app.MainWindowHandle
+    $frame=[Drawing.Rectangle]::Empty
+    $area=[Drawing.Rectangle]::Empty
+    $origin=[Drawing.Point]::Empty
+    $null=[RustProof]::GetWindowRect($handle,[ref]$frame)
+    $null=[RustProof]::ClientToScreen($handle,[ref]$origin)
+    if($frame.Y -ne $origin.Y){throw 'Native caption still visible'}
+    $null=Find-Control '关闭窗口' Button 12
+    Save-Frame 'easyui'
+    Invoke-Control '最大化窗口'
+    $null=Find-Control '还原窗口' Button 10
+    if(![RustProof]::IsZoomed($handle)){throw 'maximize failed'}
+    $null=[RustProof]::GetClientRect($handle,[ref]$area)
+    if($area.Width -le 0 -or $area.Height -le 0){throw 'Maximized client area invalid'}
+    Save-Frame 'maximized'
+    Invoke-Control '还原窗口'
+    $null=Find-Control '最大化窗口' Button 10
+    if([RustProof]::IsZoomed($handle)){throw 'restore failed'}
+    Invoke-Control '最小化窗口'
+    Start-Sleep -Milliseconds 750
+    if(![RustProof]::IsIconic($handle)){throw 'minimize failed'}
+    $null=[RustProof]::ShowWindowAsync($handle,9)
+    Start-Sleep -Milliseconds 750
+    if([RustProof]::IsIconic($handle)){throw 'restore from minimized failed'}
     Invoke-Control '设置' Hyperlink
     $null=Find-Control '保存设置' Button 80
     Invoke-Control '默认保存到源 PDF 旁边'
@@ -178,6 +208,9 @@ try{
         Invoke-Control '返回文件列表'
         $null=Find-Control '查看调用' Button 12
         $result=[ordered]@{passed=$true;sha256=(Get-FileHash $exe).Hash;version=$old.id;pdf=$saved;sha256_pdf=$old.outputs.dual.sha256;save_channel=$true;switch_channel=$true;groups=$groups.Count}
+        Invoke-Control '关闭窗口'
+        if(!$app.WaitForExit(25000) -or $app.ExitCode -ne 0){throw 'EasyUI close did not exit cleanly'}
+        $result.window_controls=$true
         $result|ConvertTo-Json|Set-Content "$box/window.json"
         $result
         return

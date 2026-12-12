@@ -162,7 +162,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
 
           {/* Desktop Navigation Links */}
           <div
-            className="hidden min-[820px]:flex items-center gap-1 relative"
+            className="hidden min-[980px]:flex items-center gap-1 relative"
             onMouseLeave={() => setHoveredIndex(null)}
           >
             {items.map((item, idx) => {
@@ -223,14 +223,14 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
           </div>
 
           {/* Desktop Right Action Area / CTA */}
-          <div className="hidden min-[820px]:flex items-center gap-3 shrink-0">
+          <div className="hidden min-[980px]:flex items-center gap-3 shrink-0">
             {cta}
           </div>
 
           {/* Mobile Menu Toggle Button */}
-          <div className="flex min-[820px]:hidden items-center gap-2">
+          <div className="flex flex-row-reverse min-[980px]:hidden items-center gap-2">
             {cta && (
-              <div className="hidden sm:block">
+              <div className="flex items-center">
                 {cta}
               </div>
             )}
@@ -266,7 +266,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
               animate={{ opacity: 1, y: 0, height: 'auto' }}
               exit={{ opacity: 0, y: -8, height: 0 }}
               transition={motionTransitions.springGentle}
-              className="overflow-hidden min-[820px]:hidden pt-3 mt-3 border-t border-border"
+              className="overflow-hidden min-[980px]:hidden pt-3 mt-3 border-t border-border"
             >
               <div className="flex flex-col gap-1 pb-2">
                 {items.map((item) => {

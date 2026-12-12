@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Minus, Square, Copy, X } from 'lucide-react';
 import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
 import { BookOpen, Star, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
 import { Progress } from '@base-ui/react/progress';
@@ -22,6 +23,37 @@ import { StretchSwitch } from './components/ui/StretchSwitch';
 import { call, connect, upload, type State, type Task, type Choice } from './bridge';
 import {CallHistory} from './CallHistory';
 import './styles/entry.css';
+
+const edges={
+  top:'inset-x-2 top-0 h-1 cursor-ns-resize',bottom:'inset-x-2 bottom-0 h-1 cursor-ns-resize',
+  left:'inset-y-2 left-0 w-1 cursor-ew-resize',right:'inset-y-2 right-0 w-1 cursor-ew-resize',
+  tl:'left-0 top-0 size-2 cursor-nwse-resize',br:'bottom-0 right-0 size-2 cursor-nwse-resize',
+  tr:'right-0 top-0 size-2 cursor-nesw-resize',bl:'bottom-0 left-0 size-2 cursor-nesw-resize',
+};
+function ResizeEdges(){
+  return Object.entries(edges).map(([edge,placement])=><div key={edge} aria-hidden
+    className={'fixed z-[60] touch-none select-none [app-region:no-drag] '+placement}
+    onPointerDown={event=>{if(event.button===0){event.preventDefault();invoke('window',{op:'resize',edge});}}}/>);
+}
+function useMaximized(enabled:boolean){
+  const [maximized,setMaximized]=useState(false);
+  useEffect(()=>{
+    if(!enabled)return;
+    const receive=(event:Event)=>setMaximized((event as CustomEvent<boolean>).detail);
+    window.addEventListener('host-maximized',receive);
+    void call<boolean>('window',{op:'query'}).then(v=>setMaximized(v===true)).catch(report);
+    return ()=>window.removeEventListener('host-maximized',receive);
+  },[enabled]);
+  return maximized;
+}
+function WindowControls({maximized}:{maximized:boolean}){
+  const label=maximized?'还原窗口':'最大化窗口';
+  return <div className="flex shrink-0 items-center gap-0.5 border-l border-border pl-1.5" role="group" aria-label="窗口操作">
+    <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="最小化窗口" title="最小化" onClick={()=>invoke('window',{op:'minimize'})}><Minus size={16}/></Button>
+    <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label={label} title={label} onClick={()=>invoke('window',{op:'toggle'})}>{maximized?<Copy size={14}/>:<Square size={13}/>}</Button>
+    <Button variant="ghost" size="icon" className="size-8 rounded-full hover:bg-red-600 hover:text-white" aria-label="关闭窗口" title="关闭" onClick={()=>invoke('window',{op:'close'})}><X size={16}/></Button>
+  </div>;
+}
 
 const navigation=[
   {id:'workbench',label:'翻译工作台',icon:<PanelsTopLeft size={17}/>},
@@ -479,6 +511,7 @@ function App() {
     if(next==='glossary')invoke('loadGlossary');
   };
   const task=state?.tasks.find(x=>x.id===state.selectedTask);
+  const maximized=useMaximized(state?.host==='rust');
   const firstResult=state?.tasks.find(x=>x.status==='done')?.id??state?.tasks.find(x=>x.terminal)?.id;
   useEffect(()=>{
     if(page==='results'&&!task?.terminal&&firstResult)invoke('selectTask',{id:firstResult});
@@ -489,9 +522,14 @@ function App() {
   const reduced=state.reduceMotion||Boolean(systemReducedMotion);
   const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
   return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
-    <GlassNavbar activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
+    {state.host==='rust'&&!maximized&&<ResizeEdges/>}
+    <GlassNavbar className={state.host==='rust'?'[app-region:drag] [&_a]:[app-region:no-drag] [&_button]:[app-region:no-drag]':undefined}
+      activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
       brand={<span className="flex items-center gap-2.5"><img src={appMark} alt="" width={28} height={28} className="shrink-0"/><span className="hidden font-semibold tracking-tight xl:inline">PDFMathTranslate</span></span>}
-      cta={<Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>}/>
+      cta={<div className="flex shrink-0 items-center gap-1.5">
+        <Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>
+        {state.host==='rust'&&<WindowControls maximized={maximized}/>}
+      </div>}/>
     <main key={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
       <header className="flex items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
         <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
@@ -501,7 +539,7 @@ function App() {
             options?.focus({preventScroll:true});
             options?.scrollIntoView({behavior:reduced?'instant':'smooth',block:'start'});
           }}>翻译设置</Button>
-          <AsyncAction name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>
+          <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>
         </div>}
       </header>
       <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 grid-cols-1 gap-4 wrap-anywhere">

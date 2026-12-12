@@ -18,7 +18,7 @@ export type State = {
 };
 
 type Request = {id:number; action:string; data?:object};
-type Message = {type:'state';data:State}|{type:'reply';id:number;ok:boolean;data:unknown};
+type Message = {type:'state';data:State}|{type:'reply';id:number;ok:boolean;data:unknown}|{type:'windowState';maximized:boolean};
 type Host = {
   postMessage(message:Request|{action:'ready'}):void;
   postMessageWithAdditionalObjects(message:Request,objects:File[]):void;
@@ -31,6 +31,7 @@ let sequence = 0;
 export function connect(onState:(state:State)=>void) {
   host?.addEventListener('message', ({data}) => {
     if(data.type === 'state') {onState(data.data);return;}
+    if(data.type === 'windowState') {window.dispatchEvent(new CustomEvent('host-maximized',{detail:data.maximized}));return;}
     const request = pending.get(data.id);
     if(!request) return;
     clearTimeout(request.timer);

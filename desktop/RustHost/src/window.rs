@@ -196,6 +196,7 @@ fn attached_file(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<Path
 }
 
 fn configure(
+    host: HWND,
     view: &ICoreWebView2,
     env: ICoreWebView2Environment,
     assets: &Path,
@@ -208,6 +209,9 @@ fn configure(
         settings.SetAreDefaultContextMenusEnabled(false)?;
         settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings9>()?
+            .SetIsNonClientRegionSupportEnabled(true)?;
         settings.SetIsGeneralAutofillEnabled(false)?;
         settings.SetIsPasswordAutosaveEnabled(false)?;
         view.cast::<ICoreWebView2_3>()?
@@ -283,6 +287,7 @@ fn configure(
             &mut token,
         )?;
         let connected = Cell::new(false);
+        let host_id = host.0 as usize;
         view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move|sender,args|{
             let Some(a)=args else{return Ok(())};
             if read(|s|a.Source(s))?!=ENTRY{return Ok(());}
@@ -293,6 +298,34 @@ fn configure(
             let id=msg["id"].as_u64().unwrap_or_default();
             if action=="ready"{connected.set(true);}
             else if !connected.get()||id==0||id>i32::MAX as u64{return Ok(());}
+            if action=="window" {
+                let w=hwnd(host_id);
+                let op=text(&msg["data"]["op"]);
+                let sent=match op {
+                    "resize" if !IsZoomed(w).as_bool()=>{
+                        let edge=match text(&msg["data"]["edge"]){
+                            "left"=>WMSZ_LEFT,"right"=>WMSZ_RIGHT,"top"=>WMSZ_TOP,"bottom"=>WMSZ_BOTTOM,
+                            "tl"=>WMSZ_TOPLEFT,"tr"=>WMSZ_TOPRIGHT,"bl"=>WMSZ_BOTTOMLEFT,"br"=>WMSZ_BOTTOMRIGHT,
+                            _=>return Ok(()),
+                        };
+                        let mut p=POINT::default();
+                        GetCursorPos(&mut p)?;
+                        let pos=(p.x as u16 as u32)|((p.y as u16 as u32)<<16);
+                        let _=windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        PostMessageW(Some(w),WM_SYSCOMMAND,WPARAM((SC_SIZE | edge) as usize),LPARAM(pos as isize))
+                    }
+                    "resize"=>Ok(()),
+                    "close"=>PostMessageW(Some(w),WM_CLOSE,WPARAM(0),LPARAM(0)),
+                    "minimize"=>PostMessageW(Some(w),WM_SYSCOMMAND,WPARAM(SC_MINIMIZE as usize),LPARAM(0)),
+                    "toggle"=>PostMessageW(Some(w),WM_SYSCOMMAND,WPARAM(if IsZoomed(w).as_bool(){SC_RESTORE}else{SC_MAXIMIZE} as usize),LPARAM(0)),
+                    "query"=>Ok(()),
+                    _=>return Ok(()),
+                };
+                if let Some(view)=sender{
+                    view.PostWebMessageAsJson(&HSTRING::from(json!({"type":"reply","id":id,"ok":sent.is_ok(),"data":IsZoomed(w).as_bool()}).to_string()))?;
+                }
+                return Ok(());
+            }
             let file=if action=="import"{attached_file(&a)}else{None};
             let data=msg.get_mut("data").map(Value::take).unwrap_or_default();
             if tx.try_send(Message::Request(Request{id,action,data,file})).is_err() &&
@@ -361,7 +394,33 @@ fn resize(window: HWND) {
 unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_SIZE => resize(w),
+            WM_NCCALCSIZE => {
+                // Keep the system resize frame, Alt+Space and snap behavior. The web
+                // client owns the caption area. Maximized windows must leave the taskbar clear.
+                if wp.0 != 0 && IsZoomed(w).as_bool() {
+                    use windows::Win32::Graphics::Gdi::*;
+                    let rect = &mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                    let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+                    let mut info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                        *rect = info.rcWork;
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_SIZE => {
+                resize(w);
+                if let Some(c) = CONTROLLER.with_borrow(Clone::clone)
+                    && let Ok(view) = c.CoreWebView2()
+                {
+                    let _ = view.PostWebMessageAsJson(&HSTRING::from(
+                        json!({"type":"windowState","maximized":IsZoomed(w).as_bool()}).to_string(),
+                    ));
+                }
+            }
             WM_MOVE => {
                 if let Some(c) = CONTROLLER.with_borrow(Clone::clone) {
                     let _ = c.NotifyParentWindowPositionChanged();
@@ -481,7 +540,7 @@ pub fn run() -> Result<()> {
             id: window.0 as usize,
             tx: out,
         };
-        configure(&view, env, &assets, tx.clone())?;
+        configure(window, &view, env, &assets, tx.clone())?;
         let (shutdown, stop) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
             // ShellExecute and SHOpenFolderAndSelectItems run on the dispatcher thread.
