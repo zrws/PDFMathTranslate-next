@@ -15,6 +15,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.ERROR)
     import pymupdf
     from babeldoc.docvision.doclayout import OnnxModel
+    from babeldoc.format.pdf.document_il.backend.pdf_creater import PDFCreater
     from babeldoc.format.pdf.document_il.midend.il_translator import ILTranslator
     from babeldoc.format.pdf.document_il.midend.layout_parser import LayoutParser
     from babeldoc.format.pdf.document_il.midend.paragraph_finder import ParagraphFinder
@@ -35,15 +36,17 @@ if __name__ == "__main__":
     def timed(cls, method):
         orig = getattr(cls, method)
 
-        def run(self, *a, **kw):
+        def run(*a, **kw):
             before = time.perf_counter()
             try:
-                return orig(self, *a, **kw)
+                return orig(*a, **kw)
             finally:
                 key = cls.__name__ + "." + method
                 timers[key] = timers.get(key, 0) + time.perf_counter() - before
                 print("stage", key, round(timers[key], 3), flush=True)
 
+        if isinstance(vars(cls)[method], staticmethod):
+            run = staticmethod(run)
         setattr(cls, method, run)
 
     for cls, method in [
@@ -52,6 +55,9 @@ if __name__ == "__main__":
         (Typesetting, "typesetting_document"),
         (LayoutParser, "process"),
         (ParagraphFinder, "process"),
+        (PDFCreater, "write"),
+        (PDFCreater, "subset_fonts_in_subprocess"),
+        (PDFCreater, "save_pdf_with_timeout"),
     ]:
         if hasattr(cls, method):
             timed(cls, method)
@@ -62,7 +68,46 @@ if __name__ == "__main__":
         str(next((Path.home() / ".cache/babeldoc/models").glob("*.onnx")))
     )
     print("ready", round(time.perf_counter() - start, 2), flush=True)
+    replay = sys.argv[1] == "replay"
+    isolated = sys.argv[1] == "cold" or replay
+    if isolated:
+        import re
+
+        if (
+            len(sys.argv) < 4
+            or not re.fullmatch(r"[a-z][a-z0-9-]*", sys.argv[2])
+            or sys.argv[2] in ("original", "bypass")
+            or not set(sys.argv[3:]) <= {"0209272", "0302270", "9902004"}
+        ):
+            raise ValueError("Expected mode, new output name and one or more paper IDs")
+    matched = 0
+    if replay:
+        from babeldoc.format.pdf.document_il.utils import layout_helper as ref
+        from pdf2zh_next.desktop.native_engine import Core
+
+        assign = Core.assign_layouts
+
+        def compare(self, page):
+            global matched
+            rows = assign(self, page)
+            if rows is None:
+                return None
+            tree, regions = ref.build_layout_index(page)
+            for c, pair in zip(page.pdf_character, rows, strict=True):
+                if pair is None:
+                    continue
+                label = ref.get_character_layout(c, tree, regions)
+                formula = ref.is_character_in_formula_layout(c, page, tree, regions)
+                assert getattr(pair[0], "id", None) == getattr(label, "id", None)
+                assert getattr(pair[0], "name", None) == getattr(label, "name", None)
+                assert pair[1] == formula
+                matched += 1
+            return rows
+
+        Core.assign_layouts = compare
+
     orders = {
+        sys.argv[1]: [(sys.argv[2], k) for k in sys.argv[3:]] if isolated else [],
         "fill": [("fill", key) for key in ("0209272", "0302270", "9902004")],
         "pair": [
             ("repeat", "0209272"),
@@ -78,6 +123,17 @@ if __name__ == "__main__":
         path = ROOT / "papers" / (source + ".pdf")
         before = time.perf_counter()
         timers.clear()
+        if isolated:
+            matched = 0
+            model.cache.clear()
+            model.log = out / (source + ".jsonl")
+            if model.log.exists() or (out / (source + ".json")).exists():
+                raise RuntimeError("Use a new output group")
+            if replay:
+                log = Path(os.environ["PDFMATH_REPLAY_FROM"]) / (source + ".jsonl")
+                for row in log.read_text(encoding="utf8").splitlines():
+                    key, value = json.loads(row)
+                    model.cache[key] = value
         calls, hits, cpu = model.calls, model.hits, model.time
         print("file", group, source, flush=True)
 
@@ -116,6 +172,10 @@ if __name__ == "__main__":
             "layout_hits": core.hits,
             "layout_misses": core.misses,
             "protected": core.protected,
+            "assigned": getattr(core, "assigned", 0),
+            "enclosed": getattr(core, "enclosed", 0),
+            "rectangular": getattr(core, "rectangular", 0),
+            "terms": getattr(core, "terms", 0),
             "file": path.name,
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "result": target.name,
@@ -127,6 +187,13 @@ if __name__ == "__main__":
             "stage": timers.copy(),
             "mt_thread_seconds": model.time - cpu,
         }
+        if sys.argv[1] == "cold" and (
+            core.hits or core.misses != len(cjk) or not info["requests"]
+        ):
+            raise RuntimeError("Expected uncached layout and fresh translation")
+        if replay:
+            assert matched and matched == core.assigned and not info["requests"]
+            info["geometry_verified"] = matched
         if sys.argv[1] == "pair" and info["requests"]:
             raise RuntimeError("MT cache incomplete. Run fill first.")
         (out / (source + ".json")).write_text(

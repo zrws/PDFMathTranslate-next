@@ -1,32 +1,3 @@
-from pdf2zh_next.config import AnythingLLMSettings
-from pdf2zh_next.config import AzureOpenAISettings
-from pdf2zh_next.config import AzureSettings
-from pdf2zh_next.config import BingSettings
-from pdf2zh_next.config import ClaudeCodeSettings
-from pdf2zh_next.config import DeepLSettings
-from pdf2zh_next.config import DeepSeekSettings
-from pdf2zh_next.config import DifySettings
-from pdf2zh_next.config import GeminiSettings
-from pdf2zh_next.config import GoogleSettings
-from pdf2zh_next.config import GrokSettings
-from pdf2zh_next.config import GroqSettings
-from pdf2zh_next.config import ModelScopeSettings
-from pdf2zh_next.config import OllamaSettings
-from pdf2zh_next.config import OpenAISettings
-from pdf2zh_next.config import QwenMtSettings
-from pdf2zh_next.config import SiliconFlowSettings
-from pdf2zh_next.config import TencentSettings
-from pdf2zh_next.config import XinferenceSettings
-from pdf2zh_next.config import ZhipuSettings
-from pdf2zh_next.config.main import ConfigManager
-from pdf2zh_next.config.model import BasicSettings
-from pdf2zh_next.config.model import PDFSettings
-from pdf2zh_next.config.model import SettingsModel
-from pdf2zh_next.config.model import TranslationSettings
-from pdf2zh_next.config.model import WatermarkOutputMode
-
-# from pdf2zh_next.high_level import translate, translate_stream
-
 __version__ = "2.9.0"
 __author__ = "Byaidu, awwaawwa"
 __license__ = "AGPL-3.0"
@@ -66,12 +37,26 @@ __all__ = [
     "ClaudeCodeSettings",
 ]
 
+
 def __getattr__(name):
-    # Preserve public exports while control/API startup never imports the
-    # translation stack (ONNX/OpenCV/scientific libraries) to show a window.
-    if name in {"create_babeldoc_config", "do_translate_async_stream", "do_translate_file", "do_translate_file_async"}:
-        from importlib import import_module
-        value = getattr(import_module("pdf2zh_next.high_level"), name)
-        globals()[name] = value
-        return value
-    raise AttributeError(name)
+    # A Windows PDF save child only imports desktop.pdf_operations. Defer
+    # configuration and translation imports until a public export is used.
+    if name not in __all__:
+        raise AttributeError(name)
+    from importlib import import_module
+
+    module = "pdf2zh_next.config"
+    if name in {
+        "create_babeldoc_config",
+        "do_translate_async_stream",
+        "do_translate_file",
+        "do_translate_file_async",
+    }:
+        module = "pdf2zh_next.high_level"
+    value = getattr(import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

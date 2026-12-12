@@ -54,6 +54,20 @@ def pixels(page, rect):
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
 
 
+def bold_norms(page):
+    """Count only math-font bars around a bold TeX k, excluding prose in CMBX."""
+    glyphs = [
+        (span["font"].split("+")[-1], c[0])
+        for span in page.get_texttrace()
+        for c in span["chars"]
+        if c[0] != 32
+    ]
+    return sum(
+        mid == ("CMBX7", ord("k")) and left == right == ("CMSY7", ord("|"))
+        for left, mid, right in zip(glyphs, glyphs[1:], glyphs[2:], strict=False)
+    )
+
+
 def audit(raw, result):
     rows = []
     for key, (digest, crops) in CASES.items():
@@ -69,6 +83,11 @@ def audit(raw, result):
             counts = [
                 (inventory(s), inventory(d)) for s, d in zip(src, dst, strict=True)
             ]
+            norms = (
+                [(bold_norms(s), bold_norms(d)) for s, d in zip(src, dst, strict=True)]
+                if key == "0302270"
+                else []
+            )
             rows.append(
                 {
                     "id": key,
@@ -80,6 +99,13 @@ def audit(raw, result):
                     "source_math": sum(a.total() for a, _ in counts),
                     "missing": sum((a - b).total() for a, b in counts),
                     "extra": sum((b - a).total() for a, b in counts),
+                    "bold_norms": {
+                        "source": sum(a for a, _ in norms),
+                        "translated": sum(b for _, b in norms),
+                        "mismatched_pages": [
+                            i for i, (a, b) in enumerate(norms, 1) if a != b
+                        ],
+                    },
                     "pixel_differences": [
                         {
                             "page": n,
@@ -108,6 +134,7 @@ if __name__ == "__main__":
     if args.strict and any(
         row["missing"]
         or row["extra"]
+        or row["bold_norms"]["mismatched_pages"]
         or row["pages"] != row["cjk_pages"]
         or any(crop["pixels"] for crop in row["pixel_differences"])
         for row in rows

@@ -107,10 +107,23 @@ class Opus:
         return val
 
     def translate(self, text, **kw):
-        return "".join(
-            self.part(t) if i % 2 == 0 else t
-            for i, t in enumerate(re.split(r"(\{v\d+\}|</?style[^>]*>)", text))
-        )
+        return self.translate_math_runs(text, None)
+
+    def translate_math_runs(self, text, term):
+        # OPUS has no placeholder vocabulary. Keep the full paragraph intact
+        # for normal providers and only split in this local segment adapter.
+        parts = re.split(r"(\{v\d+\}|</?style[^>]*>)", text)
+        output = []
+        for i, part in enumerate(parts):
+            if i % 2:
+                output.append(part)
+                continue
+            context = int(i > 0) | (2 if i + 1 < len(parts) else 0)
+            if i >= 2 and re.search(r"\breplace\s*$", parts[i - 2], re.IGNORECASE):
+                context |= 4
+            value = term(part.strip(), context) if term else None
+            output.append(value or self.part(part))
+        return "".join(output)
 
     def do_llm_translate(self, *a, **k):
         raise NotImplementedError

@@ -10,7 +10,7 @@ use std::{
 // A prefix collision only evicts a page. The full digest is required to read.
 pub const MAX_ROWS: usize = 512;
 const LIMIT: usize = 64 + MAX_ROWS * 24;
-const VERSION:&[u8]=b"doclayout-v1/BabelDOC-0.6.2/cpu/1024/0.25/fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21";
+const VERSION:&[u8]=b"doclayout-v2/BabelDOC-0.6.2/cpu/1024/stride32/0.25/fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 pub fn fingerprint(w: u32, h: u32, classes: u32, rgb: &[u8]) -> [u8; 32] {

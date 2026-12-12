@@ -1,0 +1,41 @@
+diff --git a/babeldoc/format/pdf/document_il/utils/layout_helper.py b/babeldoc/format/pdf/document_il/utils/layout_helper.py
+--- a/babeldoc/format/pdf/document_il/utils/layout_helper.py
++++ b/babeldoc/format/pdf/document_il/utils/layout_helper.py
+@@ -647,16 +647,8 @@
+     return intersection_height / min_height
+
+
+-def get_character_layout(
+-    char,
+-    layout_index,
+-    layout_map,
+-    layout_priority=None,
+-    _bbox_mode: Literal["auto", "visual", "box"] = "auto",
+-):
+-    """Get the layout for a character based on priority and IoU."""
+-    if layout_priority is None:
+-        layout_priority = [
++def native_layout_priority():
++    return [
+             "number",
+             "reference",
+             "reference_content",
+@@ -728,6 +720,18 @@
+             "image",
+         ]
+
++
++def get_character_layout(
++    char,
++    layout_index,
++    layout_map,
++    layout_priority=None,
++    _bbox_mode: Literal["auto", "visual", "box"] = "auto",
++):
++    """Get the layout for a character based on priority and IoU."""
++    if layout_priority is None:
++        layout_priority = native_layout_priority()
++
+     char_box = char.visual_bbox.box
+     # char_box2 = char.box
+     # if bbox_mode == "auto":

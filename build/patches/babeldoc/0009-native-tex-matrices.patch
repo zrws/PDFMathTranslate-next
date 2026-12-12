@@ -11,3 +11,26 @@ diff --git a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py b/babeld
          layout_index, layout_map = build_layout_index(page)
          # 预处理公式布局的标签
          self._preprocess_formula_layouts(page)
+@@ -444,12 +447,16 @@
+         current_layout: Layout | None = None
+         skip_chars = []
+
+-        for char in page.pdf_character:
+-            char_layout = get_character_layout(char, layout_index, layout_map)
+-            # Check if character is in any formula layout and set formula_layout_id
+-            char.formula_layout_id = is_character_in_formula_layout(
+-                char, page, layout_index, layout_map
+-            )
++        native = getattr(self.translation_config, "native_math", None)
++        assigned = native.assign_layouts(page) if native else None
++        for i, char in enumerate(page.pdf_character):
++            if assigned is not None and assigned[i] is not None:
++                char_layout, char.formula_layout_id = assigned[i]
++            else:
++                char_layout = get_character_layout(char, layout_index, layout_map)
++                char.formula_layout_id = is_character_in_formula_layout(
++                    char, page, layout_index, layout_map
++                )
+
+             if not is_text_layout(char_layout) or self.is_isolated_formula(char):
+                 skip_chars.append(char)

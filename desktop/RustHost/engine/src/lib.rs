@@ -2,7 +2,12 @@
 //! The host owns the buffers. No pointers, document text or pixels are retained.
 mod cache;
 mod cluster;
+mod fraction;
+mod geometry;
+mod inline;
 mod matrix;
+mod tensor;
+mod terms;
 mod tokens;
 use std::{path::Path, slice, str};
 

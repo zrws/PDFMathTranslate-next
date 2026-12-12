@@ -38,3 +38,28 @@ diff --git a/babeldoc/format/pdf/document_il/midend/il_translator.py b/babeldoc/
          for composition in paragraph.pdf_paragraph_composition:
              if (
                  composition.pdf_same_style_unicode_characters
+@@ -1254,12 +1271,18 @@
+                     )
+                     llm_translate_tracker.set_output(translated_text)
+                 else:
+-                    translated_text = self.translate_engine.translate(
+-                        text,
+-                        rate_limit_params={
+-                            "paragraph_token_count": paragraph_token_count
+-                        },
+-                    )
++                    native = getattr(self.translation_config, "native_math", None)
++                    translated_text = native.plain_translation(
++                        self.translate_engine, translate_input, self.translation_config,
++                        self._cached_glossaries,
++                    ) if native else None
++                    if translated_text is None:
++                        translated_text = self.translate_engine.translate(
++                            text,
++                            rate_limit_params={
++                                "paragraph_token_count": paragraph_token_count
++                            },
++                        )
+                 translated_text = re.sub(r"[. 。…，]{20,}", ".", translated_text)
+
+                 # Post-translation processing

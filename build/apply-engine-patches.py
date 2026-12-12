@@ -19,15 +19,22 @@ def apply(site_packages):
     patches = Path(__file__).with_name("patches")/"babeldoc"
     lock = json.loads((patches/"patch-lock.json").read_text(encoding="utf-8"))
     for patch in lock["patches"]:
+        # A verified desktop payload can already contain an earlier revision
+        # of this exact patch. Only its pinned digest may use the delta.
+        variants = [patch, *patch.get("from_payload", [])]
         for row in patch["files"]:
             path=target/row["path"];raw=path.read_bytes();canonical=raw.replace(b"\r\n",b"\n")
-            if raw!=canonical and hashlib.sha256(canonical).hexdigest().upper() in {row["original_sha256"],row["patched_sha256"]}:
+            allowed = {f["original_sha256"] for v in variants for f in v["files"] if f["path"] == row["path"]}
+            if raw!=canonical and hashlib.sha256(canonical).hexdigest().upper() in allowed | {row["patched_sha256"]}:
                 path.write_bytes(canonical)
         actual = [sha(target/row["path"]) for row in patch["files"]]
         if actual == [row["patched_sha256"] for row in patch["files"]]: continue
-        if actual != [row["original_sha256"] for row in patch["files"]]: raise ValueError("引擎文件哈希不符，拒绝覆盖："+patch["file"])
+        variant = next((v for v in variants if
+                        [f["path"] for f in v["files"]] == [f["path"] for f in patch["files"]]
+                        and actual == [f["original_sha256"] for f in v["files"]]), None)
+        if variant is None: raise ValueError("引擎文件哈希不符，拒绝覆盖："+patch["file"])
         # Normalize mail-patch CRLF without changing the locked source bytes.
-        body = (patches/patch["file"]).read_text(encoding="utf-8")
+        body = (patches/variant["file"]).read_text(encoding="utf-8")
         body = body[body.index("diff --git "):]
         with tempfile.TemporaryDirectory(prefix="pdf2zh-engine-patch-") as scratch:
             temp = Path(scratch)/"patch.diff"

@@ -53,9 +53,12 @@ def fixture(path, font):
         pdf.save(path)
 
 
-def parse_line(path, work):
+def parse_line(path, work, native=False):
     cfg = build_parse_only_config(path, working_dir=work)
     cfg.lang_out = "zh"
+    if native:
+        from pdf2zh_next.desktop.native_engine import attach
+        assert attach(cfg, ignore_cache=True)
     pdf, prepared = prepare_pdf_for_parse(path, cfg)
     with pdf:
         docs = parse_prepared_pdf_with_new_parser_to_legacy_ir(
@@ -86,7 +89,7 @@ def fraction(work, args):
         p.insert_text((208, 100), " is positive.", fontsize=13)
         pdf.xref_set_key(ref, "ToUnicode", "null")
         pdf.save(path)
-    cfg, prepared, docs, page, formula, _ = parse_line(path, work)
+    cfg, prepared, docs, page, formula, _ = parse_line(path, work, args.native)
     assert len(formula.pdf_curve) == 1 and not page.pdf_curve
     bar = formula.pdf_curve[0].box
     assert bar.y == bar.y2
@@ -121,7 +124,7 @@ def fraction(work, args):
 def run(work, args):
     path = work / "legacy.pdf"
     fixture(path, args.font)
-    cfg, prepared, docs, page, formula, comps = parse_line(path, work)
+    cfg, prepared, docs, page, formula, comps = parse_line(path, work, args.native)
     protected = "".join(c.char_unicode for c in formula.pdf_character).strip()
     prose = "".join(
         c.char_unicode
@@ -167,9 +170,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--font", type=Path, required=True)
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--native", action="store_true")
     parser.add_argument("--render", type=Path)
     parser.add_argument("--fraction-render", type=Path)
     options = parser.parse_args()
+    if options.native and options.baseline:
+        parser.error("--baseline and --native require separate runs")
     if not options.baseline:
         font_cases()
     with tempfile.TemporaryDirectory(prefix="pdf-legacy-") as directory:

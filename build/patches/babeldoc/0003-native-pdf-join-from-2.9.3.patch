@@ -1,0 +1,21 @@
+diff --git a/babeldoc/format/pdf/document_il/backend/pdf_creater.py b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+--- a/babeldoc/format/pdf/document_il/backend/pdf_creater.py
++++ b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+@@ -1187,7 +1187,7 @@
+
+                 return original_pdf
+
+-            time.sleep(0.5)  # Check every half second
++            process.join(0.5)  # Wake on child exit, keeping the original timeout
+
+         # Process completed, check exit code
+         exit_code = process.exitcode
+@@ -1302,7 +1302,7 @@
+                     pdf.save(output_path)
+                     return False
+
+-            time.sleep(0.5)  # Check every half second
++            process.join(0.5)  # Wake on child exit, keeping the original timeout
+
+         # Process completed, check exit code
+         exit_code = process.exitcode

@@ -1,10 +1,11 @@
 diff --git a/babeldoc/format/pdf/document_il/backend/pdf_creater.py b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
 --- a/babeldoc/format/pdf/document_il/backend/pdf_creater.py
 +++ b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
-@@ -568,6 +568,14 @@
+@@ -567,6 +567,14 @@
+         # 返回 1 表示失败
          os._exit(1)
- 
- 
+
++
 +# Native workers keep the original PDF operations in an import-light module;
 +# spawned save/subset children do not need the layout/ML dependency graph.
 +if os.environ.get("PDF2ZH_NATIVE_POLICY"):
@@ -12,7 +13,24 @@ diff --git a/babeldoc/format/pdf/document_il/backend/pdf_creater.py b/babeldoc/f
 +        subset_fonts_process as _subset_fonts_process,
 +        save_pdf_clean_process as _save_pdf_clean_process,
 +    )
-+
+
  class PDFCreater:
      stage_name = "Generate drawing instructions"
- 
+@@ -1179,7 +1187,7 @@
+
+                 return original_pdf
+
+-            time.sleep(0.5)  # Check every half second
++            process.join(0.5)  # Wake on child exit, keeping the original timeout
+
+         # Process completed, check exit code
+         exit_code = process.exitcode
+@@ -1294,7 +1302,7 @@
+                     pdf.save(output_path)
+                     return False
+
+-            time.sleep(0.5)  # Check every half second
++            process.join(0.5)  # Wake on child exit, keeping the original timeout
+
+         # Process completed, check exit code
+         exit_code = process.exitcode

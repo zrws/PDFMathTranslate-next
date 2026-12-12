@@ -75,6 +75,133 @@ def math_breaks(core):
     assert paragraph.pdf_paragraph_composition == [comp]
     assert len(comp.pdf_formula.pdf_character) == 96
 
+    def flags(text):
+        row = [
+            (glyph(c, "math" if c in "x|" else "text"), c in "x|", False) for c in text
+        ]
+        core.enclose(row, {"math"})
+        return "".join(c.char_unicode for c, protected, _ in row if protected)
+
+    assert flags("see (x;x) and |k|") == "(x;x)|k|"
+    assert flags("(see x) or (12) or |abc|") == "x||"
+    assert flags("([x]) (x]") == "([x])x"
+    assert flags("(x is the answer)") == "x"
+
+
+def assignments(core):
+    from babeldoc.format.pdf.document_il.il_version_1 import Box
+    from babeldoc.format.pdf.document_il.utils import layout_helper as ref
+
+    rng = np.random.default_rng(1212)
+    compared = retries = 0
+    for _ in range(16):
+
+        def box(size):
+            x, y = rng.integers(0, 150, size=2).tolist()
+            w, h = rng.integers(1, size, size=2).tolist()
+            return Box(x, y, x + w, y + h)
+
+        labels = [
+            "formula",
+            "formula",
+            "title",
+            "footnote",
+            "plain text",
+            "table",
+            "number",
+            "not_a_class",
+            "fallback_line",
+            "formula",
+        ]
+        layouts = [
+            SimpleNamespace(id=100 + i, box=box(100), class_name=s)
+            for i, s in enumerate(labels)
+        ]
+        chars = [
+            SimpleNamespace(visual_bbox=SimpleNamespace(box=box(20)), box=box(22))
+            for _ in range(250)
+        ]
+        page = SimpleNamespace(pdf_character=chars, page_layout=layouts)
+        tree, lm = ref.build_layout_index(page)
+        rows = core.assign_layouts(page)
+        assert rows is not None
+        for char, pair in zip(chars, rows, strict=True):
+            if pair is None:
+                retries += 1
+                continue
+            chosen = ref.get_character_layout(char, tree, lm)
+            formula = ref.is_character_in_formula_layout(char, page, tree, lm)
+            assert getattr(chosen, "id", None) == getattr(pair[0], "id", None)
+            assert getattr(chosen, "name", None) == getattr(pair[0], "name", None)
+            assert formula == pair[1]
+            compared += 1
+    assert compared > 3500 and retries
+    chars[0].box.x = float("nan")
+    assert core.assign_layouts(page) is None
+    return {"matched": compared, "ambiguous": retries}
+
+
+def fractions(core):
+    from babeldoc.format.pdf.document_il.il_version_1 import Box
+    from babeldoc.format.pdf.document_il.midend.styles_and_formulas import (
+        StylesAndFormulas,
+    )
+
+    rng = np.random.default_rng(1126)
+    check = StylesAndFormulas._is_fraction_bar
+    matches = 0
+    for _ in range(1024):
+        glyphs = []
+        for x, y in rng.uniform(0, 15, size=(8, 2)):
+            glyph = Box(x, y, x + 3, y + 4)
+            glyphs.append(
+                SimpleNamespace(
+                    char_unicode="a", visual_bbox=SimpleNamespace(box=glyph)
+                )
+            )
+        f = SimpleNamespace(box=Box(0, 0, 18, 19), pdf_character=glyphs)
+        x, y = rng.uniform(-2, 12, size=2)
+        line = Box(x, y, x + 8, y)
+        expected = check(line, f)
+        assert core.fraction(line, f) is expected
+        assert check(line, f, core) is expected
+        matches += int(expected)
+    assert 0 < matches < 1024
+    return matches
+
+
+def tensor(core):
+    rng = np.random.default_rng(612)
+    bgr = rng.integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
+    output = np.empty(bgr.size, dtype=np.float32)
+    for w, h in [(1024, 1024), (791, 1024), (1024, 721), (1024, 5)]:
+        crop = core.dll.math_tensor_v1(bgr.ctypes.data, output.ctypes.data, w, h)
+        assert 0 <= crop <= 128 and crop % 32 == 0
+        y, x = (crop, 0) if h < w else (0, crop)
+        expected = (
+            bgr[y : 1024 - y, x : 1024 - x, :].transpose(2, 0, 1).astype(np.float32)
+            / 255
+        )
+        assert np.array_equal(output[: expected.size], expected.flatten())
+    assert core.dll.math_tensor_v1(bgr.ctypes.data, output.ctypes.data, 800, 500) == -1
+
+
+def terms(core):
+    cfg = SimpleNamespace(lang_in="en", lang_out="zh-CN")
+    src = SimpleNamespace(
+        unicode="Lemma 2.", placeholders=[], original_placeholder_tokens={}
+    )
+    assert core.plain_translation(None, src, cfg, []) == "引理 2。"
+    assert core.plain_translation(None, src, cfg, ["custom"]) is None
+    cfg.lang_out = "ja"
+    assert core.plain_translation(None, src, cfg, []) is None
+    cfg.lang_out = "zh-CN"
+    src.placeholders = [SimpleNamespace(placeholder="{v1}")]
+    assert core.plain_translation(None, src, cfg, []) is None
+    assert core.math_term("by", 3) is None and core.math_term("by", 7) == "替换为"
+    assert core.math_term("Theorem 5.1. Let", 2) == "定理 5.1　设"
+    assert core.math_term("Lemma 2. Let us begin") is None
+
 
 def restore(core):
     import re
@@ -162,12 +289,19 @@ if __name__ == "__main__":
     core = native.Core(dll)
     count = clusters()
     math_breaks(core)
+    geometry = assignments(core)
+    accepted = fractions(core)
+    terms(core)
+    tensor(core)
     restore(core)
     cache(core)
     print(
         json.dumps(
             {
                 "clustering_equivalence": count,
+                "geometry": geometry,
+                "fraction_cases": 1024,
+                "accepted": accepted,
                 "layout_hits": core.hits,
                 "layout_misses": core.misses,
                 "fallback": "passed",

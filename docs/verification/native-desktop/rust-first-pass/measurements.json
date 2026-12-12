@@ -1,0 +1,1099 @@
+{
+  "base": [
+    {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 0
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 67,
+        "protected": 354,
+        "hits": 425,
+        "requests": 1655,
+        "elapsed": 963.1115006000036,
+        "stage": {
+          "LayoutParser.process": 176.1997160000028,
+          "ParagraphFinder.process": 9.624514399998588,
+          "StylesAndFormulas.process": 1.2889817999966908,
+          "ILTranslator.translate": 744.6255163000023,
+          "Typesetting.typesetting_document": 2.573167199996533,
+          "PDFCreater.subset_fonts_in_subprocess": 3.036615199991502,
+          "PDFCreater.save_pdf_with_timeout": 2.543990300007863,
+          "PDFCreater.write": 7.743079099978786
+        },
+        "mt_thread_seconds": 1486.1413206004945
+      },
+      "han": 28877,
+      "size": 1263997,
+      "unwanted_literal_lemon": 18
+    },
+    {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 9,
+        "protected": 29,
+        "hits": 45,
+        "requests": 196,
+        "elapsed": 85.67465590001666,
+        "stage": {
+          "LayoutParser.process": 17.184865200018976,
+          "ParagraphFinder.process": 0.9075461000029463,
+          "StylesAndFormulas.process": 0.09221050000633113,
+          "ILTranslator.translate": 49.451662800012855,
+          "Typesetting.typesetting_document": 0.22129610000411049,
+          "PDFCreater.subset_fonts_in_subprocess": 2.0319663000118453,
+          "PDFCreater.save_pdf_with_timeout": 2.012830199993914,
+          "PDFCreater.write": 4.31058469999698
+        },
+        "mt_thread_seconds": 98.50671810025233
+      },
+      "han": 2486,
+      "size": 298753,
+      "unwanted_literal_lemon": 2
+    },
+    {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 65,
+        "translated": 61,
+        "mismatched_pages": [
+          10,
+          12
+        ]
+      },
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 14,
+        "protected": 35,
+        "hits": 92,
+        "requests": 442,
+        "elapsed": 167.54958909997367,
+        "stage": {
+          "LayoutParser.process": 23.118710200011265,
+          "ParagraphFinder.process": 1.268320599978324,
+          "StylesAndFormulas.process": 0.2544480999931693,
+          "ILTranslator.translate": 123.32015500002308,
+          "Typesetting.typesetting_document": 0.774201299995184,
+          "PDFCreater.subset_fonts_in_subprocess": 2.5361931000079494,
+          "PDFCreater.save_pdf_with_timeout": 3.0202817999816034,
+          "PDFCreater.write": 5.980846499995096
+        },
+        "mt_thread_seconds": 245.59983210018254
+      },
+      "han": 5355,
+      "size": 440436,
+      "unwanted_literal_lemon": 0
+    }
+  ],
+  "next": [
+    {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 0
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 67,
+        "protected": 369,
+        "assigned": 138744,
+        "enclosed": 795,
+        "rectangular": 67,
+        "terms": 156,
+        "hits": 339,
+        "requests": 1585,
+        "elapsed": 1036.4072723000136,
+        "stage": {
+          "LayoutParser.process": 142.85259460000088,
+          "ParagraphFinder.process": 3.2341863000183366,
+          "StylesAndFormulas.process": 1.6250793999934103,
+          "ILTranslator.translate": 844.0500029999821,
+          "Typesetting.typesetting_document": 3.5123295999947004,
+          "PDFCreater.subset_fonts_in_subprocess": 4.601014599989867,
+          "PDFCreater.save_pdf_with_timeout": 3.54597130001639,
+          "PDFCreater.write": 10.933290299988585
+        },
+        "mt_thread_seconds": 1681.6895183006418
+      },
+      "han": 28544,
+      "size": 1252492,
+      "unwanted_literal_lemon": 11
+    },
+    {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 9,
+        "protected": 29,
+        "assigned": 14913,
+        "enclosed": 75,
+        "rectangular": 9,
+        "terms": 30,
+        "hits": 23,
+        "requests": 188,
+        "elapsed": 82.8010823999939,
+        "stage": {
+          "LayoutParser.process": 13.557274699996924,
+          "ParagraphFinder.process": 0.3125145999947563,
+          "StylesAndFormulas.process": 0.09391269998741336,
+          "ILTranslator.translate": 51.54834169999231,
+          "Typesetting.typesetting_document": 0.22090630000457168,
+          "PDFCreater.subset_fonts_in_subprocess": 2.042648400005419,
+          "PDFCreater.save_pdf_with_timeout": 2.517262000008486,
+          "PDFCreater.write": 4.830320599983679
+        },
+        "mt_thread_seconds": 102.78399610001361
+      },
+      "han": 2458,
+      "size": 297565,
+      "unwanted_literal_lemon": 2
+    },
+    {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 65,
+        "translated": 65,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 0,
+        "layout_misses": 14,
+        "protected": 35,
+        "assigned": 23894,
+        "enclosed": 74,
+        "rectangular": 14,
+        "terms": 45,
+        "hits": 59,
+        "requests": 430,
+        "elapsed": 176.4793339999742,
+        "stage": {
+          "LayoutParser.process": 22.96664639998926,
+          "ParagraphFinder.process": 0.7430491999839433,
+          "StylesAndFormulas.process": 0.39733190002152696,
+          "ILTranslator.translate": 129.27613389998442,
+          "Typesetting.typesetting_document": 0.7988721000147052,
+          "PDFCreater.subset_fonts_in_subprocess": 3.0362512999854516,
+          "PDFCreater.save_pdf_with_timeout": 3.5217257000040263,
+          "PDFCreater.write": 7.150147499982268
+        },
+        "mt_thread_seconds": 257.6773895000224
+      },
+      "han": 5331,
+      "size": 438641,
+      "unwanted_literal_lemon": 0
+    }
+  ],
+  "checked": [
+    {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 0
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 65,
+        "layout_misses": 2,
+        "protected": 369,
+        "assigned": 138744,
+        "enclosed": 795,
+        "rectangular": 2,
+        "terms": 156,
+        "hits": 1924,
+        "requests": 0,
+        "elapsed": 60.88394599998719,
+        "stage": {
+          "LayoutParser.process": 7.109865999984322,
+          "ParagraphFinder.process": 10.850381900003413,
+          "StylesAndFormulas.process": 1.8794485999969766,
+          "ILTranslator.translate": 2.7210603000130504,
+          "Typesetting.typesetting_document": 4.212889100017492,
+          "PDFCreater.subset_fonts_in_subprocess": 2.317914999992354,
+          "PDFCreater.save_pdf_with_timeout": 2.584513900015736,
+          "PDFCreater.write": 7.366542400006438
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 138744
+      },
+      "han": 28544,
+      "size": 1252492,
+      "unwanted_literal_lemon": 11,
+      "replay_render_changed_pages_72dpi": []
+    },
+    {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 0,
+        "translated": 0,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 9,
+        "layout_misses": 0,
+        "protected": 29,
+        "assigned": 14913,
+        "enclosed": 75,
+        "rectangular": 0,
+        "terms": 30,
+        "hits": 211,
+        "requests": 0,
+        "elapsed": 23.6829727999866,
+        "stage": {
+          "LayoutParser.process": 0.45751239999663085,
+          "ParagraphFinder.process": 1.1323486999899615,
+          "StylesAndFormulas.process": 0.13076339999679476,
+          "ILTranslator.translate": 0.24092310000560246,
+          "Typesetting.typesetting_document": 0.3256055999954697,
+          "PDFCreater.subset_fonts_in_subprocess": 2.0008741000201553,
+          "PDFCreater.save_pdf_with_timeout": 1.7744557000114582,
+          "PDFCreater.write": 4.169567300006747
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 14913
+      },
+      "han": 2458,
+      "size": 297564,
+      "unwanted_literal_lemon": 2,
+      "replay_render_changed_pages_72dpi": []
+    },
+    {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 0,
+      "extra": 0,
+      "bold_norms": {
+        "source": 65,
+        "translated": 65,
+        "mismatched_pages": []
+      },
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ],
+      "bench": {
+        "layout_hits": 14,
+        "layout_misses": 0,
+        "protected": 35,
+        "assigned": 23894,
+        "enclosed": 74,
+        "rectangular": 0,
+        "terms": 45,
+        "hits": 489,
+        "requests": 0,
+        "elapsed": 25.356307699985337,
+        "stage": {
+          "LayoutParser.process": 0.7789522999955807,
+          "ParagraphFinder.process": 1.9276734000013676,
+          "StylesAndFormulas.process": 0.43734929998754524,
+          "ILTranslator.translate": 0.47290029999567196,
+          "Typesetting.typesetting_document": 0.7365486999915447,
+          "PDFCreater.subset_fonts_in_subprocess": 1.942288499994902,
+          "PDFCreater.save_pdf_with_timeout": 1.8674143999814987,
+          "PDFCreater.write": 4.480909599980805
+        },
+        "mt_thread_seconds": 0,
+        "geometry_verified": 23894
+      },
+      "han": 5331,
+      "size": 438641,
+      "unwanted_literal_lemon": 0,
+      "replay_render_changed_pages_72dpi": []
+    }
+  ],
+  "summary": {
+    "base": {
+      "LayoutParser.process": 216.50329140003305,
+      "ParagraphFinder.process": 11.800381099979859,
+      "ILTranslator.translate": 917.3973341000383,
+      "PDFCreater.write": 18.03451029997086,
+      "elapsed": 1216.335745599994,
+      "requests": 2293,
+      "layout_hits": 0,
+      "layout_misses": 90
+    },
+    "next": {
+      "LayoutParser.process": 179.37651569998707,
+      "ParagraphFinder.process": 4.289750099997036,
+      "ILTranslator.translate": 1024.8744785999588,
+      "PDFCreater.write": 22.91375839995453,
+      "elapsed": 1295.6876886999817,
+      "requests": 2203,
+      "layout_hits": 0,
+      "layout_misses": 90
+    },
+    "checked": {
+      "LayoutParser.process": 8.346330699976534,
+      "ParagraphFinder.process": 13.910403999994742,
+      "ILTranslator.translate": 3.434883700014325,
+      "PDFCreater.write": 16.01701929999399,
+      "elapsed": 109.92322649995913,
+      "requests": 0,
+      "layout_hits": 88,
+      "layout_misses": 2
+    }
+  },
+  "comparison": "base = dac15c6, next = Rust layout and math candidate, checked = packaged replay with lazy startup, wait-on-exit and native fraction bars",
+  "startup_seconds": {
+    "base": 8.73,
+    "next": 8.39
+  },
+  "layout_pair": {
+    "pages": [
+      {
+        "paper": "0209272",
+        "page": 5,
+        "square": [
+          1.8416307999868877,
+          1.7370016000058968
+        ],
+        "square_boxes": 11,
+        "native": [
+          1.9139137000020128,
+          1.6752329000155441
+        ],
+        "native_boxes": 11
+      },
+      {
+        "paper": "0209272",
+        "page": 7,
+        "square": [
+          1.7223791000142228,
+          2.030196200008504
+        ],
+        "square_boxes": 13,
+        "native": [
+          1.8236192000040319,
+          1.5861960999900475
+        ],
+        "native_boxes": 13
+      },
+      {
+        "paper": "0302270",
+        "page": 8,
+        "square": [
+          1.9472938999824692,
+          1.7963784000021406
+        ],
+        "square_boxes": 16,
+        "native": [
+          1.5582260999944992,
+          1.5424041999795008
+        ],
+        "native_boxes": 16
+      },
+      {
+        "paper": "0302270",
+        "page": 10,
+        "square": [
+          2.0778164000075776,
+          1.794360100000631
+        ],
+        "square_boxes": 16,
+        "native": [
+          1.7883009999932256,
+          1.8886560999962967
+        ],
+        "native_boxes": 16
+      },
+      {
+        "paper": "9902004",
+        "page": 9,
+        "square": [
+          1.8829716999898665,
+          1.8400598000152968
+        ],
+        "square_boxes": 21,
+        "native": [
+          1.8938671000069007,
+          1.6224590000056196
+        ],
+        "native_boxes": 21
+      },
+      {
+        "paper": "9902004",
+        "page": 26,
+        "square": [
+          1.8800975999911316,
+          2.1170197000028566
+        ],
+        "square_boxes": 20,
+        "native": [
+          1.5932376999990083,
+          1.7424957000184804
+        ],
+        "native_boxes": 20
+      }
+    ],
+    "seconds": {
+      "square": 22.66720530000748,
+      "native": 20.628608800005168
+    },
+    "rectangular_calls_including_warmup": 13
+  },
+  "write_pair": {
+    "seconds": {
+      "old": [
+        9.844401499984087,
+        8.196817599993665
+      ],
+      "new": [
+        5.5442086000111885,
+        5.163026499998523
+      ]
+    },
+    "pages": 9,
+    "render_digest": "294fd2ed95f06a117e0e33fd869b87633620f4d9f404910a42e844e2f50ec652"
+  },
+  "build": {
+    "channel": "rust-preview",
+    "runtime_manifest_sha256": "FA5F49AE82AA678EBA57C3B65298CD00D3F827C3118674399C9B3148F44B1172",
+    "cargo_lock_sha256": "9ED6154ECCB05E94C3A076A7432EB67A37ABDAA629771D3A6AEE4D8EA2811F9F",
+    "patch_lock_sha256": "466188B046CB72034CFA024DC041FC3916B5D81F67EBEF4020B459497406F7EC",
+    "host_sha256": "42C9BEA737152A3C6C67C7D62048576B931A83ACA1E965399DF90F045BCA370F",
+    "core_sha256": "3BD78529423965C07B3B17A977AA3DB23FC4C47AB66DDE17528BF1A7BE444C9B",
+    "host_bytes": 1782272,
+    "owned_manifest_sha256": "0F29BFA815CFF512B226C71D6939721DE96BBA3D3CA2590120FF3D0A82F3AD57",
+    "payload_files": 14320,
+    "payload_bytes": 593444697,
+    "baseline_payload_bytes": 779773059,
+    "baseline_installer_bytes": 192805277
+  },
+  "core": {
+    "clustering_equivalence": 62,
+    "geometry": {
+      "matched": 3911,
+      "ambiguous": 89
+    },
+    "fraction_cases": 1024,
+    "accepted": 258,
+    "layout_hits": 2,
+    "layout_misses": 3,
+    "fallback": "passed",
+    "seconds": 15.185900699987542,
+    "python": "3.12.13"
+  },
+  "workflow": {
+    "channel_reactivated": true,
+    "channels_tested": 2,
+    "glossary_reused_after_restart": true,
+    "initial_call_rows": 42,
+    "intermediate_progress": true,
+    "paper_elapsed_ms": [
+      25251,
+      24860
+    ],
+    "previews": 2,
+    "settings_survived_restart": true,
+    "source_and_custom_exports": 6,
+    "tasks": 4,
+    "extraction_requests": [
+      1,
+      0
+    ],
+    "prompts_with_terms": [
+      2,
+      0
+    ],
+    "identical_csv_exports": 2,
+    "provider_calls": {
+      "discovery": 2,
+      "test": 2,
+      "translation": 46
+    },
+    "pdfs": [
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      }
+    ]
+  },
+  "legacy": [
+    {
+      "baseline": false,
+      "font": "cmmi10 Regular",
+      "to_unicode": false,
+      "protected_and_rendered": "xi2",
+      "scale": 0.85,
+      "relative_positions_preserved": true,
+      "base_in_prose": false
+    },
+    {
+      "fraction_bar": true,
+      "width": 11.050003051757812,
+      "scale": 0.85,
+      "negative_cases": 4,
+      "between_glyphs": true
+    }
+  ],
+  "scan_cases": [
+    {
+      "case": "sparse",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 8
+    },
+    {
+      "case": "single_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2122
+    },
+    {
+      "case": "formula",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 6
+    },
+    {
+      "case": "rotated_table",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 2101
+    },
+    {
+      "case": "figure_caption",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 1871
+    },
+    {
+      "case": "tiled_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1926
+    },
+    {
+      "case": "hidden_ocr",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 2140
+    },
+    {
+      "case": "scan_with_header",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1463
+    },
+    {
+      "case": "exactly_80_percent",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1470
+    },
+    {
+      "case": "mixed",
+      "expected": "text",
+      "result": "text",
+      "detect_ms": 1627
+    },
+    {
+      "case": "selected_scan",
+      "expected": "scan",
+      "result": "scan",
+      "detect_ms": 1497
+    },
+    {
+      "case": "ocr_enabled",
+      "expected": "ocr",
+      "result": "ocr",
+      "detect_ms": 1760
+    }
+  ],
+  "model": {
+    "config.json": "4727d1229a04f95bf6f39abf949d8080615433d99d6ebd85f81c09edd247d5fa",
+    "decoder_model_merged_quantized.onnx": "023be4f841f4c47cd65fffcbaa81c0d99d7f7e0138f7ba0e03fa220a4e688aff",
+    "encoder_model_quantized.onnx": "d3b7912bf6a9bd27e4c074c2df91d4ff3d5b4bc5f7f6c8d7cc9c805c98fbafee",
+    "generation_config.json": "b743baabb7da4c1a2f19fe558bd6b4c0c7c3b0762fcb5ca7a48fe5a2c2219803",
+    "source.spm": "5775ddc9e3ff2fae91554da56468ad35ff56edaba870fea74447bc7234bfdaa8",
+    "target.spm": "81dc94efa84e4025ef38d25d5d07429fe41e3eb29d44003f1db6fe98487b0052",
+    "vocab.json": "22c957348eed495ee925afc40a36da3e387c8a34a734c8486967c2dca271613e"
+  },
+  "repeats": {
+    "againb": {
+      "layout_hits": 0,
+      "layout_misses": 9,
+      "protected": 29,
+      "assigned": 14913,
+      "enclosed": 75,
+      "rectangular": 9,
+      "terms": 30,
+      "file": "0209272.pdf",
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "result": "0209272.no_watermark.zh-CN.mono.pdf",
+      "pages": 9,
+      "hits": 24,
+      "requests": 187,
+      "elapsed": 145.0244493999926,
+      "stage": {
+        "LayoutParser.process": 16.652634700003546,
+        "ParagraphFinder.process": 0.4242365999962203,
+        "StylesAndFormulas.process": 0.1421666000096593,
+        "ILTranslator.translate": 83.85889309999766,
+        "Typesetting.typesetting_document": 0.5038391999842133,
+        "PDFCreater.subset_fonts_in_subprocess": 6.70859520000522,
+        "PDFCreater.save_pdf_with_timeout": 3.5969333999964874,
+        "PDFCreater.write": 11.591281400003936
+      },
+      "mt_thread_seconds": 165.20073849984328,
+      "startup_seconds": 21.21
+    },
+    "againa": {
+      "layout_hits": 0,
+      "layout_misses": 9,
+      "protected": 29,
+      "assigned": 0,
+      "enclosed": 0,
+      "rectangular": 0,
+      "terms": 0,
+      "file": "0209272.pdf",
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "result": "0209272.no_watermark.zh-CN.mono.pdf",
+      "pages": 9,
+      "hits": 46,
+      "requests": 195,
+      "elapsed": 121.69636639999226,
+      "stage": {
+        "LayoutParser.process": 20.333339000004344,
+        "ParagraphFinder.process": 1.0805492000072263,
+        "StylesAndFormulas.process": 0.10688979999395087,
+        "ILTranslator.translate": 63.736298100004205,
+        "Typesetting.typesetting_document": 0.4423209999804385,
+        "PDFCreater.subset_fonts_in_subprocess": 7.423656900005881,
+        "PDFCreater.save_pdf_with_timeout": 2.6083358000032604,
+        "PDFCreater.write": 10.821677900006762
+      },
+      "mt_thread_seconds": 126.90372049959842,
+      "startup_seconds": 29.18
+    },
+    "quieta": {
+      "layout_hits": 0,
+      "layout_misses": 9,
+      "protected": 29,
+      "assigned": 0,
+      "enclosed": 0,
+      "rectangular": 0,
+      "terms": 0,
+      "file": "0209272.pdf",
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "result": "0209272.no_watermark.zh-CN.mono.pdf",
+      "pages": 9,
+      "hits": 46,
+      "requests": 195,
+      "elapsed": 83.25253379999776,
+      "stage": {
+        "LayoutParser.process": 15.05712479999056,
+        "ParagraphFinder.process": 0.8594221999810543,
+        "StylesAndFormulas.process": 0.09255789997405373,
+        "ILTranslator.translate": 49.224627599993255,
+        "Typesetting.typesetting_document": 0.24009869998553768,
+        "PDFCreater.subset_fonts_in_subprocess": 2.1269952000002377,
+        "PDFCreater.save_pdf_with_timeout": 2.0248322999977972,
+        "PDFCreater.write": 4.412607799982652
+      },
+      "mt_thread_seconds": 98.10760779993143,
+      "startup_seconds": 32.8
+    },
+    "quietb": {
+      "layout_hits": 0,
+      "layout_misses": 9,
+      "protected": 29,
+      "assigned": 14913,
+      "enclosed": 75,
+      "rectangular": 9,
+      "terms": 30,
+      "file": "0209272.pdf",
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "result": "0209272.no_watermark.zh-CN.mono.pdf",
+      "pages": 9,
+      "hits": 23,
+      "requests": 188,
+      "elapsed": 75.90610119997291,
+      "stage": {
+        "LayoutParser.process": 12.826644499989925,
+        "ParagraphFinder.process": 0.3222030999895651,
+        "StylesAndFormulas.process": 0.09091949998401105,
+        "ILTranslator.translate": 46.709205400024075,
+        "Typesetting.typesetting_document": 0.17212279999512248,
+        "PDFCreater.subset_fonts_in_subprocess": 1.4957148000248708,
+        "PDFCreater.save_pdf_with_timeout": 1.50479579999228,
+        "PDFCreater.write": 3.304979300010018
+      },
+      "mt_thread_seconds": 93.1021659001126,
+      "startup_seconds": 7.23
+    },
+    "reverseb": {
+      "layout_hits": 0,
+      "layout_misses": 14,
+      "protected": 35,
+      "assigned": 23894,
+      "enclosed": 74,
+      "rectangular": 14,
+      "terms": 45,
+      "file": "0302270.pdf",
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "result": "0302270.no_watermark.zh-CN.mono.pdf",
+      "pages": 14,
+      "hits": 59,
+      "requests": 430,
+      "elapsed": 142.2004886000068,
+      "stage": {
+        "LayoutParser.process": 19.547585400025127,
+        "ParagraphFinder.process": 0.6163125000020955,
+        "StylesAndFormulas.process": 0.25577160000102594,
+        "ILTranslator.translate": 105.7456921999983,
+        "Typesetting.typesetting_document": 0.6431330000050366,
+        "PDFCreater.subset_fonts_in_subprocess": 1.5136796000006143,
+        "PDFCreater.save_pdf_with_timeout": 1.2996350999746937,
+        "PDFCreater.write": 3.1942233000008855
+      },
+      "mt_thread_seconds": 210.8970082004962,
+      "startup_seconds": 6.07
+    },
+    "reversea": {
+      "layout_hits": 0,
+      "layout_misses": 14,
+      "protected": 35,
+      "assigned": 0,
+      "enclosed": 0,
+      "rectangular": 0,
+      "terms": 0,
+      "file": "0302270.pdf",
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "result": "0302270.no_watermark.zh-CN.mono.pdf",
+      "pages": 14,
+      "hits": 92,
+      "requests": 442,
+      "elapsed": 141.04906289998326,
+      "stage": {
+        "LayoutParser.process": 20.954601100005675,
+        "ParagraphFinder.process": 1.310329300002195,
+        "StylesAndFormulas.process": 0.22580599997309037,
+        "ILTranslator.translate": 101.86092909998843,
+        "Typesetting.typesetting_document": 0.6667024999915157,
+        "PDFCreater.subset_fonts_in_subprocess": 2.0305045999994036,
+        "PDFCreater.save_pdf_with_timeout": 2.013688400009414,
+        "PDFCreater.write": 4.436897199979285
+      },
+      "mt_thread_seconds": 202.7110217998852,
+      "startup_seconds": 6.68
+    },
+    "largeb": {
+      "layout_hits": 0,
+      "layout_misses": 67,
+      "protected": 369,
+      "assigned": 138744,
+      "enclosed": 795,
+      "rectangular": 67,
+      "terms": 156,
+      "file": "9902004.pdf",
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "result": "9902004.no_watermark.zh-CN.mono.pdf",
+      "pages": 67,
+      "hits": 335,
+      "requests": 1589,
+      "elapsed": 746.4886783999682,
+      "stage": {
+        "LayoutParser.process": 85.55300200000056,
+        "ParagraphFinder.process": 2.396628899994539,
+        "StylesAndFormulas.process": 0.9881461999902967,
+        "ILTranslator.translate": 629.3116724000138,
+        "Typesetting.typesetting_document": 3.519667099986691,
+        "PDFCreater.subset_fonts_in_subprocess": 2.0468952999799512,
+        "PDFCreater.save_pdf_with_timeout": 2.253214000025764,
+        "PDFCreater.write": 6.5212610000162385
+      },
+      "mt_thread_seconds": 1255.9749368995836,
+      "startup_seconds": 5.83
+    },
+    "largea": {
+      "layout_hits": 0,
+      "layout_misses": 67,
+      "protected": 354,
+      "assigned": 0,
+      "enclosed": 0,
+      "rectangular": 0,
+      "terms": 0,
+      "file": "9902004.pdf",
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "result": "9902004.no_watermark.zh-CN.mono.pdf",
+      "pages": 67,
+      "hits": 426,
+      "requests": 1654,
+      "elapsed": 818.806238899997,
+      "stage": {
+        "LayoutParser.process": 113.14198449999094,
+        "ParagraphFinder.process": 7.964544599992223,
+        "StylesAndFormulas.process": 1.1791522999992594,
+        "ILTranslator.translate": 662.995282500051,
+        "Typesetting.typesetting_document": 4.110277800005861,
+        "PDFCreater.subset_fonts_in_subprocess": 3.100525799964089,
+        "PDFCreater.save_pdf_with_timeout": 3.040697199990973,
+        "PDFCreater.write": 8.66485180001473
+      },
+      "mt_thread_seconds": 1323.3239297004766,
+      "startup_seconds": 11.68
+    }
+  },
+  "repeat_renders": {
+    "quieta": {
+      "compare_with": "base",
+      "pages": 9,
+      "changed_pages_72dpi": []
+    },
+    "quietb": {
+      "compare_with": "checked",
+      "pages": 9,
+      "changed_pages_72dpi": []
+    },
+    "reversea": {
+      "compare_with": "base",
+      "pages": 14,
+      "changed_pages_72dpi": []
+    },
+    "reverseb": {
+      "compare_with": "checked",
+      "pages": 14,
+      "changed_pages_72dpi": []
+    },
+    "againa": {
+      "compare_with": "base",
+      "pages": 9,
+      "changed_pages_72dpi": []
+    },
+    "againb": {
+      "compare_with": "checked",
+      "pages": 9,
+      "changed_pages_72dpi": []
+    },
+    "largea": {
+      "compare_with": "base",
+      "pages": 67,
+      "changed_pages_72dpi": []
+    },
+    "largeb": {
+      "compare_with": "checked",
+      "pages": 67,
+      "changed_pages_72dpi": []
+    }
+  }
+}

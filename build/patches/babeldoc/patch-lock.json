@@ -32,7 +32,18 @@
         {
           "path": "babeldoc/format/pdf/document_il/backend/pdf_creater.py",
           "original_sha256": "67572926C787A2AF47D51C639EFB965245B08F1B6000BEC5262BAB1B04B4BFB5",
-          "patched_sha256": "E478B59421097D58E8D14C95261ECC3FB5774D050668682DF3F5262C3CD1F043"
+          "patched_sha256": "C629E6823312C249A206D244499E3821B5869EF7587E6E2A7018D666B61E684D"
+        }
+      ],
+      "from_payload": [
+        {
+          "file": "0003-native-pdf-join-from-2.9.3.patch",
+          "files": [
+            {
+              "path": "babeldoc/format/pdf/document_il/backend/pdf_creater.py",
+              "original_sha256": "E478B59421097D58E8D14C95261ECC3FB5774D050668682DF3F5262C3CD1F043"
+            }
+          ]
         }
       ]
     },
@@ -62,7 +73,7 @@
         {
           "path": "babeldoc/format/pdf/document_il/midend/styles_and_formulas.py",
           "original_sha256": "5EE979F1C7EF1D48F4A32D9D07402E134F8A8FC91C5BFB5C6CE87D5F3FA2BA1D",
-          "patched_sha256": "75EC7DB217077569EE3737CC932515BC3A05328DEFD05BD5CAEAD1B6A95EABCD"
+          "patched_sha256": "30EE743F46078A96164BAF03C27ADED686CAA6910094147D851E065FD352A922"
         }
       ]
     },
@@ -82,7 +93,7 @@
         {
           "path": "babeldoc/format/pdf/document_il/midend/il_translator.py",
           "original_sha256": "0B855F6D26E01C0B75A89F0E28F086DFC43D7B94C4D0E9DCC0B29BD0345481DB",
-          "patched_sha256": "74E002F9B80E983E03685A5C1028FE96250B7ADD1ECEE3ED2625724641BF1290"
+          "patched_sha256": "C0E496F03DD6D431227A7700DC9A50388A7291E109173667D33E850180A6F2B7"
         }
       ]
     },
@@ -92,7 +103,17 @@
         {
           "path": "babeldoc/format/pdf/document_il/midend/paragraph_finder.py",
           "original_sha256": "B67CCAF160F8963A60BFFB0661DBC1269AB5EFD0B699076EA9EF8C5A7E69A1DB",
-          "patched_sha256": "891AD3E6CFEF3E5A099221A17691BE5B28DD60F73D2D3C44AF2F251C566B8885"
+          "patched_sha256": "F215F6586B73770BB838622A3A2D344BB960CD552C7FE56DED0DBDA9B8633B33"
+        }
+      ]
+    },
+    {
+      "file": "0010-native-layout-order.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/utils/layout_helper.py",
+          "original_sha256": "C436B037E765C2D332F9925FEE6F32BA99B8E7A7AFCE3BDB30FE7AA04B38E5E5",
+          "patched_sha256": "A2E51988A339AC74575EC15E7AC63756609BFB68BD1FD23BE331EED1669C6397"
         }
       ]
     }
