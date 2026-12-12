@@ -288,7 +288,12 @@ function Password({saved}:{saved:boolean}) {
   return <label className="grid gap-1.5 text-sm font-medium">API 密钥<Input type="password" aria-label="API 密钥" placeholder={saved?"留空保留已保存密钥":"粘贴此服务商的 API 密钥"} autoComplete="off" onChange={event=>invoke('field',{field:'apiKey',value:event.target.value})}/></label>;
 }
 
-const glossaryColumns:ColumnDef<State['glossaryRows'][number]>[]=[{id:'source',header:'原文术语',accessorKey:'source',sortable:true},{id:'target',header:'译文术语',accessorKey:'target',sortable:true},{id:'file',header:'来源文件',accessorKey:'file',sortable:true}];
+type GlossaryRow=State['glossaryRows'][number];
+function glossaryColumn(id:keyof GlossaryRow,header:string):ColumnDef<GlossaryRow> {
+  return {id,header,accessorKey:id,sortable:true,cell:({row})=>
+    <span title={row[id]} className="block max-w-56 whitespace-normal wrap-anywhere">{row[id]}</span>};
+}
+const glossaryColumns=[glossaryColumn('source','原文术语'),glossaryColumn('target','译文术语'),glossaryColumn('file','来源文件')];
 function Glossary({state}:{state:State}) {
   return <div className="grid min-w-0 grid-cols-1 gap-4"><div className="flex gap-2"><Button variant="primary" onClick={()=>invoke('browseGlossary')}>导入术语表</Button><Button variant="secondary" onClick={()=>invoke('loadGlossary')}>刷新</Button></div><AdvancedDataTable title="术语表" searchPlaceholder="搜索术语" data={state.glossaryRows} columns={glossaryColumns}/></div>;
 }
