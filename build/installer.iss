@@ -272,14 +272,14 @@ begin
 end;
 
 #ifdef RustStable
-// The Win32 host uses ICoreWebView2_22. Check before replacing WPF files.
+// The frameless host needs ICoreWebView2Settings9. Check before replacing the installed app.
 function SupportedWebView(Root: Integer): Boolean;
 var Version: String; Installed, Minimum: Int64;
 begin
   Result:=False;
   if not RegQueryStringValue(Root, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) then exit;
   if not StrToVersion(Version, Installed) then exit;
-  if not StrToVersion('122.0.2365.46', Minimum) then exit;
+  if not StrToVersion('123.0.2420.47', Minimum) then exit;
   Result:=ComparePackedVersion(Installed, Minimum)>=0;
 end;
 #endif
@@ -290,7 +290,7 @@ begin
   Result:='';
 #ifdef RustStable
   if not (SupportedWebView(HKLM32) or SupportedWebView(HKCU) or SupportedWebView(HKLM64)) then begin
-    Result:='请先安装或更新 Microsoft Edge WebView2 运行时（122.0.2365.46 或更新版本），再重新运行安装程序。现有版本已保留。';exit;
+    Result:='请先安装或更新 Microsoft Edge WebView2 运行时（123.0.2420.47 或更新版本），再重新运行安装程序。现有版本已保留。';exit;
   end;
   if FileExists(ExpandConstant('{app}\rust-preview.marker')) then begin
     Result:='该目录含独立的 Rust 预览版，请选择正式版的安装目录。';exit;

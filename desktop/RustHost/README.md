@@ -1,6 +1,6 @@
 # Rust 桌面版
 
-## 2.10.1 候选版的保存与渠道
+## Windows x64 2.10.1 的保存与渠道
 
 新任务按提交时选择的目录和输出类型自动保存。选「源 PDF 旁边」时直接写入原目录，选其他目录时按文章建文件夹。已存在的文件保留，新版本带编号。保存失败时可以从「文档输出」选中相应版本补存。改默认目录只影响之后的任务和另存操作，已有文件不会移动。
 
@@ -8,9 +8,9 @@
 
 「保存渠道」只保存所编辑的渠道。星标代表当前默认模型。选择其他已保存渠道后点「切换到此渠道」，或直接在工作台选择。调用记录按文件内容归类，同一文件的多次翻译和术语请求可以一起查看。无文档的渠道测试和模型探测单列。历史任务已清理时，无法再确定内容相同的记录按任务分别显示。
 
-## Windows x64 正式版 2.10.0
+## 安装与升级
 
-正式安装沿用 2.9.3 的安装标识和 GitHub Releases 更新协议，使用已配置的 `PDF2ZH_HOME`，否则使用 `%LOCALAPPDATA%\PDFMathTranslate`。升级前请先退出旧版和预览版。需要 [Microsoft Edge WebView2 Runtime 122.0.2365.46 或更新版本](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/sdk/1-0-2365-46)。安装器在替换文件前检测运行时。新版使用 Rust 和 WebView2，不再提供 WPF 备用界面。首次安装需准备排版资源，翻译仍需要配置模型渠道。
+正式安装沿用 2.9.3 的安装标识和 GitHub Releases 更新协议，使用已配置的 `PDF2ZH_HOME`，否则使用 `%LOCALAPPDATA%\PDFMathTranslate`。升级前请先退出旧版和预览版。无标题栏窗口的拖动区域需要 [Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/sdk/1-0-2420-47)。安装器在替换文件前检测运行时。新版使用 Rust 和 WebView2，不再提供 WPF 备用界面。首次安装需准备排版资源，翻译仍需要配置模型渠道。
 
 构建正式安装包时，在下方脚本参数后加 `-Stable`，使用干净的已提交源码、原版运行时和指定的 ISCC。版本由 `Cargo.toml` 读取，输出安装包和构建报告写入 `dist/rust-stable-*`。省略该开关只会生成独立预览。正式包不含预览数据、便携标记或个人密钥，版本清单将启用正式更新检测。三篇论文及普通文档的已知限制见[排版实测](../../docs/verification/native-desktop/rust-reading/README.md)。
 
