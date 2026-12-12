@@ -256,8 +256,8 @@ export const ExpandableDataRow: React.FC<ExpandableDataRowProps> = ({
                     </div>
 
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-text-primary truncate">{item.user.name}</p>
-                      <p className="text-[11px] text-text-subtle truncate font-mono">{item.user.email}</p>
+                      <p className="text-xs font-medium text-text-primary truncate" title={item.user.name}>{item.user.name}</p>
+                      <p className="text-[11px] text-text-subtle truncate font-mono" title={item.user.email}>{item.user.email}</p>
                     </div>
                   </div>
 
@@ -273,7 +273,7 @@ export const ExpandableDataRow: React.FC<ExpandableDataRowProps> = ({
 
                   <div className="col-span-1 flex justify-end">
                     <span className="text-[11px] font-mono text-text-subtle hover:text-white transition-colors">
-                      {isExpanded ? 'Hide' : 'View'}
+                      {isExpanded ? '收起' : '展开'}
                     </span>
                   </div>
                 </div>
@@ -286,7 +286,7 @@ export const ExpandableDataRow: React.FC<ExpandableDataRowProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <p className="text-xs font-medium text-text-primary truncate">{item.user.name}</p>
+                        <p className="text-xs font-medium text-text-primary truncate" title={item.user.name}>{item.user.name}</p>
                         {getStatusBadge(item.status)}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-text-subtle">

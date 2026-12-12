@@ -154,7 +154,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
           {selectedCount > 0 && (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-muted/40 border border-border/40 text-xs text-foreground font-normal">
               <span className="w-1.5 h-1.5 rounded-full bg-foreground" />
-              {selectedCount} selected
+              已选 {selectedCount} 条
             </span>
           )}
         </div>
@@ -189,8 +189,8 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => setViewMode(viewMode === 'cards' ? 'table' : 'cards')}
             className="p-1.5 sm:p-2 rounded-lg border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border transition-colors cursor-pointer shrink-0"
-            title={viewMode === 'cards' ? 'Switch to Table view' : 'Switch to Cards view'}
-            aria-label="Toggle view mode"
+            title={viewMode === 'cards' ? '切换到表格视图' : '切换到卡片视图'}
+            aria-label="切换视图"
           >
             {viewMode === 'cards' ? <List className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />}
           </motion.button>
@@ -202,8 +202,8 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
               whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
               onClick={() => setIsColumnPickerOpen(!isColumnPickerOpen)}
               className="p-1.5 sm:p-2 rounded-lg border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border transition-colors cursor-pointer"
-              title="Toggle columns"
-              aria-label="Toggle visible columns"
+              title="选择显示列"
+              aria-label="选择显示列"
               aria-expanded={isColumnPickerOpen}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -212,7 +212,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
             {isColumnPickerOpen && (
               <div className="absolute right-0 top-full mt-2 w-48 max-h-60 overflow-y-auto rounded-xl border border-border/70 bg-surface p-2 shadow-elevated z-30 font-sans">
                 <div className="text-xs font-medium text-muted-foreground px-2 py-1">
-                  Columns
+                  显示列
                 </div>
                 <div className="divide-y divide-border/40">
                   {columns.map((col) => {
@@ -251,7 +251,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 p-2 sm:p-2.5 rounded-lg bg-surface-raised/30 border border-border/50 text-xs">
               <span className="text-xs text-muted-foreground font-normal">
-                {selectedCount} item{selectedCount === 1 ? '' : 's'} selected:
+                已选择 {selectedCount} 条
               </span>
               <div className="flex items-center gap-2">
                 {onBulkExport && (
@@ -262,7 +262,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
                     className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border/60 hover:bg-surface-hover text-foreground transition-colors text-xs font-normal cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
-                    <span>Export</span>
+                    <span>导出</span>
                   </motion.button>
                 )}
                 {onBulkDelete && (
@@ -273,7 +273,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
                     className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors text-xs font-normal cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>Delete</span>
+                    <span>删除</span>
                   </motion.button>
                 )}
               </div>
@@ -334,7 +334,7 @@ export const DataTableFilters: React.FC<DataTableFiltersProps> = ({ className })
           onClick={clearFilters}
           className="text-xs text-muted-foreground hover:text-foreground transition-colors ml-auto shrink-0 cursor-pointer"
         >
-          Reset ({activeCount})
+          重置（{activeCount}）
         </button>
       )}
     </div>
@@ -343,14 +343,16 @@ export const DataTableFilters: React.FC<DataTableFiltersProps> = ({ className })
 
 export interface DataTableContentProps {
   className?: string;
+  selectable?: boolean;
   emptyTitle?: string;
   emptyDescription?: string;
 }
 
 export const DataTableContent: React.FC<DataTableContentProps> = ({
   className,
-  emptyTitle = 'No matching records found',
-  emptyDescription = 'Try adjusting your search criteria or filters to locate what you are looking for.',
+  selectable = true,
+  emptyTitle = '没有匹配的记录',
+  emptyDescription = '试试其他关键词，或清除筛选条件。',
 }) => {
   const {
     columns,
@@ -383,7 +385,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
     return (
       <div className="py-12 px-6 text-center flex flex-col items-center justify-center gap-2 font-sans">
         <AlertCircle className="w-5 h-5 text-rose-500" />
-        <p className="text-sm font-medium text-foreground">Failed to load data</p>
+        <p className="text-sm font-medium text-foreground">数据加载失败</p>
         <p className="text-xs text-muted-foreground max-w-sm">{error}</p>
       </div>
     );
@@ -412,7 +414,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
           onClick={clearFilters}
           className="mt-2 px-3 py-1 rounded-md border border-border/60 hover:bg-surface-hover text-xs text-foreground transition-colors cursor-pointer"
         >
-          Clear filters
+          清除筛选
         </button>
       </div>
     );
@@ -444,13 +446,13 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  <input
+                  {selectable && <input
                     type="checkbox"
                     checked={isSelected}
                     onChange={() => toggleRowSelection(rowId)}
-                    aria-label={`Select row ${rowId}`}
+                    aria-label={`选择行 ${rowId}`}
                     className="rounded border-border accent-foreground cursor-pointer w-4 h-4 shrink-0"
-                  />
+                  />}
                   <span className="font-medium text-xs text-foreground truncate">
                     {primaryCol?.cell
                       ? primaryCol.cell({ row, value: primaryVal })
@@ -464,7 +466,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
                     onClick={() => toggleRowExpansion(rowId)}
                     className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
                     aria-expanded={isExpanded}
-                    aria-label={isExpanded ? 'Collapse row details' : 'Expand row details'}
+                    aria-label={isExpanded ? '收起详情' : '展开详情'}
                   >
                     <motion.div animate={{ rotate: isExpanded ? 90 : 0 }} transition={SPRING_PHYSICS}>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -520,7 +522,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
         <thead>
           <tr className="border-b border-border/50 bg-surface-raised/20 text-xs text-muted-foreground select-none">
             {/* Checkbox Column */}
-            <th className="w-10 sm:w-12 px-3.5 sm:px-6 py-3 sm:py-3.5">
+            {selectable && <th className="w-10 sm:w-12 px-3.5 sm:px-6 py-3 sm:py-3.5">
               <input
                 type="checkbox"
                 checked={isAllSelected}
@@ -528,10 +530,10 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
                   if (el) el.indeterminate = isIndeterminate;
                 }}
                 onChange={toggleSelectAll}
-                aria-label="Select all rows"
+                aria-label="选择全部行"
                 className="rounded border-border accent-foreground cursor-pointer w-4 h-4"
               />
-            </th>
+            </th>}
 
             {/* Expand Column */}
             {renderSubComponent && <th className="w-7 sm:w-8 px-1.5 sm:px-2 py-3 sm:py-3.5" />}
@@ -590,15 +592,15 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
                   )}
                 >
                   {/* Checkbox Cell */}
-                  <td className="w-10 sm:w-12 px-3.5 sm:px-6 py-3 sm:py-3.5">
+                  {selectable && <td className="w-10 sm:w-12 px-3.5 sm:px-6 py-3 sm:py-3.5">
                     <input
                       type="checkbox"
                       checked={isSelected}
                       onChange={() => toggleRowSelection(rowId)}
-                      aria-label={`Select row ${rowId}`}
+                      aria-label={`选择行 ${rowId}`}
                       className="rounded border-border accent-foreground cursor-pointer w-4 h-4"
                     />
-                  </td>
+                  </td>}
 
                   {/* Expand Toggle Cell */}
                   {renderSubComponent && (
@@ -608,7 +610,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
                         onClick={() => toggleRowExpansion(rowId)}
                         className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                         aria-expanded={isExpanded}
-                        aria-label={isExpanded ? 'Collapse row details' : 'Expand row details'}
+                        aria-label={isExpanded ? '收起详情' : '展开详情'}
                       >
                         <motion.div
                           animate={{ rotate: isExpanded ? 90 : 0 }}
@@ -646,7 +648,7 @@ export const DataTableContent: React.FC<DataTableContentProps> = ({
                 {/* Sub-component Expansion Drawer */}
                 {renderSubComponent && isExpanded && (
                   <tr className="bg-surface-raised/15">
-                    <td colSpan={visibleColumns.length + 2} className="p-0 border-b border-border/50">
+                    <td colSpan={visibleColumns.length + (selectable ? 2 : 1)} className="p-0 border-b border-border/50">
                       <motion.div
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: 'auto' }}
@@ -714,7 +716,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
               setPageSize(Number(e.target.value));
               setCurrentPage(1);
             }}
-            aria-label="Rows per page"
+            aria-label="每页条数"
             className="px-2 py-1 rounded-md border border-border/60 bg-surface-raised/20 text-foreground text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indicator-active)] focus:border-border cursor-pointer font-sans"
           >
             {pageSizeOptions.map((opt) => (
@@ -732,7 +734,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => setCurrentPage(1)}
             disabled={currentPage <= 1}
-            aria-label="First page"
+            aria-label="首页"
             className="p-1.5 rounded-md border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <ChevronsLeft className="w-3.5 h-3.5" />
@@ -742,7 +744,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => setCurrentPage(currentPage - 1)}
             disabled={currentPage <= 1}
-            aria-label="Previous page"
+            aria-label="上一页"
             className="p-1.5 rounded-md border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -757,7 +759,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => setCurrentPage(currentPage + 1)}
             disabled={currentPage >= totalPages}
-            aria-label="Next page"
+            aria-label="下一页"
             className="p-1.5 rounded-md border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -767,7 +769,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
             whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => setCurrentPage(totalPages)}
             disabled={currentPage >= totalPages}
-            aria-label="Last page"
+            aria-label="末页"
             className="p-1.5 rounded-md border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
           >
             <ChevronsRight className="w-3.5 h-3.5" />
@@ -811,7 +813,7 @@ export function DataTable<T = any>({
 }: DataTableProps<T>) {
   const [viewMode, setViewMode] = useState<DataTableViewMode>(() => {
     if (defaultViewMode === 'auto') {
-      if (typeof window !== 'undefined' && window.innerWidth < 640) {
+      if (typeof window !== 'undefined' && window.innerWidth < 900) {
         return 'cards';
       }
       return 'table';
@@ -821,16 +823,10 @@ export function DataTable<T = any>({
 
   useEffect(() => {
     if (defaultViewMode !== 'auto') return;
-    const handleResize = () => {
-      setViewMode((prev) => {
-        const isMobile = window.innerWidth < 640;
-        if (isMobile && prev === 'table') return 'cards';
-        if (!isMobile && prev === 'cards') return 'table';
-        return prev;
-      });
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const narrow = window.matchMedia('(width < 900px)');
+    const handleResize = () => setViewMode(narrow.matches ? 'cards' : 'table');
+    narrow.addEventListener('change', handleResize);
+    return () => narrow.removeEventListener('change', handleResize);
   }, [defaultViewMode]);
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
@@ -1072,7 +1068,7 @@ export function AdvancedDataTable<T = any>({
         onBulkExport={onBulkExport}
       />
       <DataTableFilters />
-      <DataTableContent />
+      <DataTableContent selectable={Boolean(onBulkDelete || onBulkExport)} />
       <DataTablePagination />
     </DataTable>
   );

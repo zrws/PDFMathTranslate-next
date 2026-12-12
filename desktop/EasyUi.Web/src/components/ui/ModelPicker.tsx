@@ -237,7 +237,7 @@ function Panel(p: PanelProps) {
             {p.query && (
               <button
                 type="button"
-                aria-label="Clear search"
+                aria-label="清空搜索"
                 onClick={() => {
                   p.setQuery("");
                   p.searchRef.current?.focus();
@@ -264,7 +264,7 @@ function Panel(p: PanelProps) {
         >
           {p.total === 0 ? (
             <p className="px-4 py-10 text-center text-[13.5px] text-neutral-500">
-              No models match “{p.query}”.
+              没有匹配“{p.query}”的模型。
             </p>
           ) : (
             p.groups.map((g, gi) => (
@@ -302,7 +302,7 @@ function Panel(p: PanelProps) {
 
                       <span className="relative min-w-0 flex-1">
                         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="text-[14px] font-medium leading-tight tracking-[-0.01em] text-neutral-900 dark:text-neutral-100">{m.name}</span>
+                          <span className="min-w-0 break-all text-[14px] font-medium leading-tight tracking-[-0.01em] text-neutral-900 dark:text-neutral-100">{m.name}</span>
                           {tags.map((t) => (
                             <span key={t} className="rounded-full bg-black/[0.06] px-1.5 py-px text-[10.5px] font-medium leading-4 text-neutral-600 dark:bg-white/[0.09] dark:text-neutral-300">
                               {t}
@@ -440,7 +440,7 @@ export function ModelPicker({
     if (m.disabled) return;
     if (value === undefined) setInner(m.id);
     onChange?.(m.id, m);
-    setAnnounce(`${m.name} selected`);
+    setAnnounce(`已选择 ${m.name}`);
     close();
   };
 
@@ -599,7 +599,7 @@ export function ModelPicker({
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-controls={open ? `${uid}-pop` : undefined}
-      aria-label={`${label}: ${selected?.name ?? placeholder}. Change`}
+      aria-label={`更改${label}，${selected?.name ?? placeholder}`}
       onClick={() => (open ? close(false) : openPicker())}
       onKeyDown={onTriggerKey}
       className={cx(
@@ -616,6 +616,7 @@ export function ModelPicker({
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
             key={selected?.id ?? "none"}
+            title={selected?.name}
             className={cx("block truncate", !selected && "text-neutral-500")}
             initial={{ opacity: 0, y: reduce ? 0 : 8, filter: reduce ? "blur(0px)" : "blur(4px)" }}
             animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
@@ -666,7 +667,7 @@ export function ModelPicker({
                 ref={popRef}
                 id={`${uid}-pop`}
                 role="dialog"
-                aria-label={`Choose ${label.toLowerCase()}`}
+                aria-label={`选择${label}`}
                 className="fixed z-[var(--z-dropdown)] flex flex-col overflow-hidden rounded-2xl bg-white/95 backdrop-blur-xl shadow-xl ring-1 ring-black/[0.08] dark:bg-slate-900/95 dark:ring-white/[0.1]"
                 style={{
                   left: pos.left,
@@ -702,7 +703,7 @@ export function ModelPicker({
                     id={`${uid}-pop`}
                     role="dialog"
                     aria-modal="true"
-                    aria-label={`Choose ${label.toLowerCase()}`}
+                    aria-label={`选择${label}`}
                     className="pointer-events-auto flex max-h-[84dvh] w-full flex-col overflow-hidden rounded-t-[26px] bg-white shadow-2xl dark:bg-[#121213]"
                     style={{ paddingBottom: "max(8px, env(safe-area-inset-bottom))" }}
                     initial={{ y: "100%" }}
@@ -724,7 +725,7 @@ export function ModelPicker({
                         <p className="text-[16px] font-semibold tracking-[-0.01em] text-neutral-900 dark:text-neutral-100">{label}</p>
                         <button
                           type="button"
-                          aria-label="Close"
+                          aria-label="关闭"
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => close()}
                           className={`-mr-2 grid h-11 w-11 place-items-center rounded-full text-neutral-500 active:bg-black/[0.05] dark:active:bg-white/[0.08] ${focusRing}`}
