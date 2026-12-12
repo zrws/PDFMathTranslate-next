@@ -1,3 +1,8 @@
+[workspace]
+members = ["engine"]
+default-members = [".", "engine"]
+resolver = "3"
+
 [package]
 name = "pdfmathtranslate-host"
 version = "2.9.3"

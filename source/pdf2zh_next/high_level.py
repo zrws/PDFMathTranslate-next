@@ -646,6 +646,9 @@ def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfi
         term_extraction_translator=term_extraction_translator,
         term_pool_max_workers=settings.translation.term_pool_max_workers,
     )
+    from pdf2zh_next.desktop.native_engine import attach
+
+    attach(babeldoc_config, ignore_cache=settings.translation.ignore_cache)
     return babeldoc_config
 
 

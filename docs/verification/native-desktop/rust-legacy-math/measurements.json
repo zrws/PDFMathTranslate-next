@@ -1,0 +1,451 @@
+{
+  "before": [
+    {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 715,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 4295
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ]
+    },
+    {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 41,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ]
+    },
+    {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 62,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ]
+    }
+  ],
+  "after": [
+    {
+      "id": "9902004",
+      "pages": 67,
+      "sha256": "d185dc9aa4c264170246938a291bac726198c217289c2e2e63b386554c4b62d0",
+      "cjk_pages": 67,
+      "source_math": 12776,
+      "missing": 0,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 26,
+          "rect": [
+            65,
+            155,
+            515,
+            243
+          ],
+          "pixels": 0
+        },
+        {
+          "page": 26,
+          "rect": [
+            98,
+            395,
+            480,
+            485
+          ],
+          "pixels": 0
+        }
+      ]
+    },
+    {
+      "id": "0209272",
+      "pages": 9,
+      "sha256": "7a154b426f81e07a83e11a08a0c77a8827b1d487815c4344f658aa3ec6217d1e",
+      "cjk_pages": 9,
+      "source_math": 3301,
+      "missing": 0,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 7,
+          "rect": [
+            67,
+            123,
+            520,
+            248
+          ],
+          "pixels": 0
+        }
+      ]
+    },
+    {
+      "id": "0302270",
+      "pages": 14,
+      "sha256": "11433cc26cc435459677a7fe946624e4c40b8c5ee8ee1ec6de7ac73be8ef271c",
+      "cjk_pages": 14,
+      "source_math": 3566,
+      "missing": 0,
+      "extra": 0,
+      "pixel_differences": [
+        {
+          "page": 8,
+          "rect": [
+            115,
+            251,
+            500,
+            338
+          ],
+          "pixels": 0
+        }
+      ]
+    }
+  ],
+  "paired": {
+    "bypass": [
+      {
+        "layout_hits": 0,
+        "layout_misses": 0,
+        "protected": 29,
+        "pages": 9,
+        "hits": 241,
+        "requests": 0,
+        "elapsed": 47.97577299998375,
+        "stage": {
+          "LayoutParser.process": 20.86842459999025,
+          "ParagraphFinder.process": 1.515895200020168,
+          "StylesAndFormulas.process": 0.16255450001335703,
+          "ILTranslator.translate": 0.30570679999073036,
+          "Typesetting.typesetting_document": 0.2979535000049509
+        },
+        "mt_thread_seconds": 0,
+        "id": "0209272"
+      },
+      {
+        "layout_hits": 0,
+        "layout_misses": 0,
+        "protected": 35,
+        "pages": 14,
+        "hits": 534,
+        "requests": 0,
+        "elapsed": 54.572480200004065,
+        "stage": {
+          "LayoutParser.process": 27.65992639999604,
+          "ParagraphFinder.process": 1.6607508000161033,
+          "StylesAndFormulas.process": 0.41025669997907244,
+          "ILTranslator.translate": 0.9346095000219066,
+          "Typesetting.typesetting_document": 0.7928907999885269
+        },
+        "mt_thread_seconds": 0,
+        "id": "0302270"
+      }
+    ],
+    "repeat": [
+      {
+        "layout_hits": 9,
+        "layout_misses": 0,
+        "protected": 29,
+        "pages": 9,
+        "hits": 241,
+        "requests": 0,
+        "elapsed": 27.320579599996563,
+        "stage": {
+          "LayoutParser.process": 0.36171919998014346,
+          "ParagraphFinder.process": 1.0723029999935534,
+          "StylesAndFormulas.process": 0.13990300000295974,
+          "ILTranslator.translate": 0.3149697000044398,
+          "Typesetting.typesetting_document": 0.2884368999802973
+        },
+        "mt_thread_seconds": 0,
+        "id": "0209272"
+      },
+      {
+        "layout_hits": 14,
+        "layout_misses": 0,
+        "protected": 35,
+        "pages": 14,
+        "hits": 534,
+        "requests": 0,
+        "elapsed": 24.374812099995324,
+        "stage": {
+          "LayoutParser.process": 0.5225846999965142,
+          "ParagraphFinder.process": 2.2989833999890834,
+          "StylesAndFormulas.process": 0.3098242999985814,
+          "ILTranslator.translate": 0.43509179999819025,
+          "Typesetting.typesetting_document": 0.8279625999857672
+        },
+        "mt_thread_seconds": 0,
+        "id": "0302270"
+      }
+    ]
+  },
+  "first_translation": [
+    {
+      "pages": 67,
+      "hits": 445,
+      "requests": 1627,
+      "elapsed": 1223.3471496999846,
+      "stage": {
+        "LayoutParser.process": 142.34444149999763,
+        "ParagraphFinder.process": 10.957803700002842,
+        "StylesAndFormulas.process": 2.0079085000033956,
+        "ILTranslator.translate": 1002.2305496999761,
+        "Typesetting.typesetting_document": 8.196970199991483
+      },
+      "mt_thread_seconds": 1993.4407936998468,
+      "id": "9902004"
+    },
+    {
+      "pages": 9,
+      "hits": 45,
+      "requests": 196,
+      "elapsed": 145.97803989998647,
+      "stage": {
+        "LayoutParser.process": 21.687051499990048,
+        "ParagraphFinder.process": 1.1929641999886371,
+        "StylesAndFormulas.process": 0.18227170000318438,
+        "ILTranslator.translate": 68.75479460001225,
+        "Typesetting.typesetting_document": 0.4381422000005841
+      },
+      "mt_thread_seconds": 137.1360720001103,
+      "id": "0209272"
+    },
+    {
+      "pages": 14,
+      "hits": 99,
+      "requests": 435,
+      "elapsed": 187.676979699987,
+      "stage": {
+        "LayoutParser.process": 33.41715669998666,
+        "ParagraphFinder.process": 1.9514459000201896,
+        "StylesAndFormulas.process": 0.3845467000210192,
+        "ILTranslator.translate": 122.51823899999727,
+        "Typesetting.typesetting_document": 0.8606947000080254
+      },
+      "mt_thread_seconds": 244.42042029977893,
+      "id": "0302270"
+    }
+  ],
+  "packaged_reading": [
+    {
+      "matrices": 1,
+      "native_parsed": 384,
+      "layout_hits": 67,
+      "layout_misses": 0,
+      "protected": 354,
+      "pages": 67,
+      "hits": 2080,
+      "requests": 0,
+      "elapsed": 76.21803620000719,
+      "stage": {
+        "LayoutParser.process": 4.077939200011315,
+        "ParagraphFinder.process": 14.657326499989722,
+        "StylesAndFormulas.process": 1.569198100012727,
+        "ILTranslator.translate": 3.5346518000005744,
+        "Typesetting.typesetting_document": 5.67081139999209
+      },
+      "mt_thread_seconds": 0,
+      "id": "9902004"
+    },
+    {
+      "matrices": 0,
+      "native_parsed": 49,
+      "layout_hits": 9,
+      "layout_misses": 0,
+      "protected": 29,
+      "pages": 9,
+      "hits": 241,
+      "requests": 0,
+      "elapsed": 26.955580900015775,
+      "stage": {
+        "LayoutParser.process": 0.3464696000155527,
+        "ParagraphFinder.process": 1.1582805000070948,
+        "StylesAndFormulas.process": 0.11376989999553189,
+        "ILTranslator.translate": 0.31094880000455305,
+        "Typesetting.typesetting_document": 0.4309447999985423
+      },
+      "mt_thread_seconds": 0,
+      "id": "0209272"
+    },
+    {
+      "matrices": 0,
+      "native_parsed": 99,
+      "layout_hits": 14,
+      "layout_misses": 0,
+      "protected": 35,
+      "pages": 14,
+      "hits": 534,
+      "requests": 0,
+      "elapsed": 30.69023130001733,
+      "stage": {
+        "LayoutParser.process": 0.3855405999929644,
+        "ParagraphFinder.process": 2.89081390001229,
+        "StylesAndFormulas.process": 0.3858438000024762,
+        "ILTranslator.translate": 0.8453342999855522,
+        "Typesetting.typesetting_document": 0.9723523999855388
+      },
+      "mt_thread_seconds": 0,
+      "id": "0302270"
+    }
+  ],
+  "model_boxes_67": [
+    {
+      "layout_hits": 0,
+      "layout_misses": 67,
+      "elapsed": 198.70775600001798,
+      "sha": "5bd43508730b784d2562556d020600cf4045f90d16fc1142e1c84d374544b7a5"
+    },
+    {
+      "layout_hits": 67,
+      "layout_misses": 0,
+      "elapsed": 1.7828925999929197,
+      "sha": "5bd43508730b784d2562556d020600cf4045f90d16fc1142e1c84d374544b7a5"
+    }
+  ],
+  "runtime": {
+    "channel": "rust-preview",
+    "runtime_manifest_sha256": "FA5F49AE82AA678EBA57C3B65298CD00D3F827C3118674399C9B3148F44B1172",
+    "cargo_lock_sha256": "9ED6154ECCB05E94C3A076A7432EB67A37ABDAA629771D3A6AEE4D8EA2811F9F",
+    "patch_lock_sha256": "AE9CE77810FAA8EDCBCC2FF043D3DCEBFF101627580A83069C1674E64A6351CD",
+    "host_sha256": "42C9BEA737152A3C6C67C7D62048576B931A83ACA1E965399DF90F045BCA370F",
+    "core_sha256": "A25E7EC4856D455CBB840D6B8F616D65B1178B5413BE1127A7F4406CE0E41F81",
+    "host_bytes": 1782272,
+    "owned_manifest_sha256": "90C1FE91827071038DB306581D29CD05AB9B8D11E417709345757CA2FDA07E75",
+    "payload_files": 14320,
+    "payload_bytes": 593429803,
+    "baseline_payload_bytes": 779773059,
+    "baseline_installer_bytes": 192805277
+  },
+  "test": {
+    "clustering_equivalence": 62,
+    "layout_hits": 2,
+    "layout_misses": 3,
+    "fallback": "passed",
+    "seconds": 9.405349400010891,
+    "python": "3.12.13"
+  },
+  "workflow": {
+    "channel_reactivated": true,
+    "channels_tested": 2,
+    "glossary_reused_after_restart": true,
+    "initial_call_rows": 42,
+    "intermediate_progress": true,
+    "paper_elapsed_ms": [
+      44513,
+      45125
+    ],
+    "previews": 2,
+    "settings_survived_restart": true,
+    "source_and_custom_exports": 6,
+    "tasks": 4,
+    "extraction_requests": [
+      1,
+      0
+    ],
+    "prompts_with_terms": [
+      2,
+      0
+    ],
+    "identical_csv_exports": 2,
+    "provider_calls": {
+      "discovery": 2,
+      "test": 2,
+      "translation": 46
+    },
+    "pdfs": [
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 1,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      },
+      {
+        "pages": 7,
+        "every_page_chinese": true
+      }
+    ]
+  },
+  "line_clustering": {
+    "pages": 23,
+    "glyphs": 42376,
+    "lines": 1567,
+    "identical": true,
+    "seconds": {
+      "rust": [
+        0.40546310000354424,
+        0.41416350001236424
+      ],
+      "sklearn": [
+        2.1596209999988787,
+        2.3460550000017975
+      ]
+    },
+    "mean": {
+      "rust": 0.40981330000795424,
+      "sklearn": 2.252838000000338
+    }
+  },
+  "paired_render_gray_72dpi_identical_pages": 23
+}

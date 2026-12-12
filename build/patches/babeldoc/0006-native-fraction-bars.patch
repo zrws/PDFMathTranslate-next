@@ -58,3 +58,71 @@ diff --git a/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py b/bab
                      distance = self._calculate_element_formula_distance(
                          curve.box, formula.box
                      )
+@@ -363,6 +404,11 @@
+         """处理页面，包括公式识别和偏移量计算"""
+         self.process_page_formulas(page)
+         # self.process_page_offsets(page)
++        self._native_fonts = None
++        if getattr(self.translation_config, "native_math", None):
++            self._native_fonts = collect_page_formula_font_ids(
++                page, self.translation_config.formular_font_pattern
++            )
+         self.process_comma_formulas(page)
+         self.merge_overlapping_formulas(page)
+         if not self.translation_config.skip_formula_offset_calculation:
+@@ -632,6 +678,14 @@
+                 if (
+                     composition.pdf_formula is not None
+                     and not composition.pdf_formula.is_corner_mark
++                    # Numerals and punctuation in a symbol font include matrix
++                    # leaders. Never let the provider collapse them to one dot.
++                    and not (
++                        self._native_fonts and any(
++                            c.pdf_style and c.pdf_style.font_id in self._math_font_ids(paragraph)
++                            for c in composition.pdf_formula.pdf_character
++                        )
++                    )
+                     and self.is_translatable_formula(
+                         composition.pdf_formula,
+                     )
+@@ -946,6 +1000,10 @@
+             new_line = PdfLine(pdf_character=chars)
+             self.update_line_data(new_line)
+             return PdfParagraphComposition(pdf_line=new_line)
++
++    def _math_font_ids(self, paragraph):
++        fonts, objects = self._native_fonts
++        return objects.get(paragraph.xobj_id, fonts)
+
+     def is_translatable_formula(self, formula: PdfFormula) -> bool:
+         """判断公式是否只包含需要正常翻译的字符（数字、空格和英文逗号）"""
+@@ -1187,6 +1245,7 @@
+         if not page.pdf_paragraph:
+             return
+
++        native = getattr(self.translation_config, "native_math", None)
+         for paragraph in page.pdf_paragraph:
+             if not paragraph.pdf_paragraph_composition:
+                 continue
+@@ -1197,7 +1256,20 @@
+                     composition.pdf_formula,
+                 ):
+                     # 按逗号拆分公式
+-                    char_groups = self.split_formula_by_comma(composition.pdf_formula)
++                    char_groups = None
++                    if native:
++                        char_groups = native.split(
++                            composition.pdf_formula.pdf_character,
++                            self._math_font_ids(paragraph),
++                        )
++                        if (
++                            char_groups is not None and len(char_groups) == 1
++                            and char_groups[0][1] is None
++                        ):
++                            new_compositions.append(composition)
++                            continue
++                    if char_groups is None:
++                        char_groups = self.split_formula_by_comma(composition.pdf_formula)
+                     for chars, comma in char_groups:
+                         if chars:  # 忽略空组（连续的逗号）
+                             # 继承原公式的行 ID

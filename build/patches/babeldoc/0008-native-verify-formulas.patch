@@ -1,0 +1,40 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/il_translator.py b/babeldoc/format/pdf/document_il/midend/il_translator.py
+--- a/babeldoc/format/pdf/document_il/midend/il_translator.py
++++ b/babeldoc/format/pdf/document_il/midend/il_translator.py
+@@ -1001,13 +1001,30 @@
+             if llm_translate_tracker := tracker.last_llm_translate_tracker():
+                 llm_translate_tracker.set_placeholder_full_match()
+             return False
++        native = getattr(self.translation_config, "native_math", None)
++        parts = native.restore(translate_input, translated_text) if native else None
++        if parts is None:
++            parts = self.parse_translate_output(
++                translate_input,
++                translated_text,
++                tracker,
++                tracker.last_llm_translate_tracker(),
++            )
++        elif llm_tracker := tracker.last_llm_translate_tracker():
++            llm_tracker.set_placeholder_full_match()
++        if native:
++            expected = sorted(
++                id(p.formula) for p in translate_input.placeholders
++                if isinstance(p, FormulaPlaceholder)
++            )
++            received = sorted(id(p.pdf_formula) for p in parts if p.pdf_formula is not None)
++            if received != expected:
++                # Do not replace even the paragraph text until validated. The bulk
++                # translator retries this paragraph, and the final fallback retains
++                # the original if the provider still dropped a mathematical term.
++                raise ValueError("Formula placeholders missing or duplicated")
+         paragraph.unicode = translated_text
+-        paragraph.pdf_paragraph_composition = self.parse_translate_output(
+-            translate_input,
+-            translated_text,
+-            tracker,
+-            tracker.last_llm_translate_tracker(),
+-        )
++        paragraph.pdf_paragraph_composition = parts
+         for composition in paragraph.pdf_paragraph_composition:
+             if (
+                 composition.pdf_same_style_unicode_characters

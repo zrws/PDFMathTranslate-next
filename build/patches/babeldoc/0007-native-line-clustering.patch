@@ -1,0 +1,43 @@
+diff --git a/babeldoc/format/pdf/document_il/utils/extract_char.py b/babeldoc/format/pdf/document_il/utils/extract_char.py
+--- a/babeldoc/format/pdf/document_il/utils/extract_char.py
++++ b/babeldoc/format/pdf/document_il/utils/extract_char.py
+@@ -7,7 +7,7 @@
+ import numpy as np
+ import pymupdf
+ from rich.logging import RichHandler
+-from sklearn.cluster import DBSCAN
++from pdf2zh_next.desktop.native_engine import line_clusters
+
+ from babeldoc.const import get_process_pool
+ from babeldoc.format.pdf.document_il import il_version_1
+@@ -285,10 +285,10 @@
+         )
+
+         if centroids.size > 0:
+-            db = DBSCAN(eps=eps, min_samples=1, metric="manhattan").fit(centroids)
++            labels = line_clusters(centroids, eps)
+
+             line_groups = defaultdict(list)
+-            for i, label in enumerate(db.labels_):
++            for i, label in enumerate(labels):
+                 if label != -1:
+                     line_groups[label].append(band[i])
+
+@@ -333,13 +333,12 @@
+                     for c in line.chars
+                 ]
+             )
+-            db = DBSCAN(
+-                eps=max_char_secondary_size * LINE_SPLIT_DBSCAN_EPS_MULTIPLIER,
+-                min_samples=1,
+-            ).fit(centers)
++            labels = line_clusters(
++                centers, max_char_secondary_size * LINE_SPLIT_DBSCAN_EPS_MULTIPLIER
++            )
+
+             sub_lines = defaultdict(list)
+-            for i, label in enumerate(db.labels_):
++            for i, label in enumerate(labels):
+                 sub_lines[label].append(line.chars[i])
+
+             for _, sub_line_chars in sub_lines.items():

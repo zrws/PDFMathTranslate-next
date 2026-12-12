@@ -46,6 +46,7 @@ def runtime(source, app):
 
 def rust_components(app, meta, binary):
     copy(binary, app / "PDFMathTranslate.exe")
+    copy(binary.with_name("pdfmath_core.dll"), app / SITE / "pdf2zh_next/desktop/pdfmath_core.dll")
     notices = app / "licenses/rust-dependencies.txt"
     with notices.open("w", encoding="utf-8") as output:
         for pkg in meta["packages"]:
@@ -110,6 +111,7 @@ def main():
         "cargo_lock_sha256": digest(host / "Cargo.lock"),
         "patch_lock_sha256": patch_digest,
         "host_sha256": digest(app / "PDFMathTranslate.exe"),
+        "core_sha256": digest(app / SITE / "pdf2zh_next/desktop/pdfmath_core.dll"),
         "host_bytes": (app / "PDFMathTranslate.exe").stat().st_size,
         "owned_manifest_sha256": digest(manifest),
         "payload_files": len(files) + 1,

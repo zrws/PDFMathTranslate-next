@@ -1,0 +1,13 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+--- a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
++++ b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+@@ -233,6 +233,9 @@
+         )
+
+     def process_page(self, page: Page):
++        native = getattr(self.translation_config, "native_math", None)
++        if native and not self.translation_config.ocr_workaround:
++            native.protect_matrices(page)
+         layout_index, layout_map = build_layout_index(page)
+         # 预处理公式布局的标签
+         self._preprocess_formula_layouts(page)

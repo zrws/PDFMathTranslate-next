@@ -62,7 +62,37 @@
         {
           "path": "babeldoc/format/pdf/document_il/midend/styles_and_formulas.py",
           "original_sha256": "5EE979F1C7EF1D48F4A32D9D07402E134F8A8FC91C5BFB5C6CE87D5F3FA2BA1D",
-          "patched_sha256": "1DF98F1D60C04E1E75214AD613BF08964A4C9CBB8D7EC175D3D567C4E9C0E80E"
+          "patched_sha256": "75EC7DB217077569EE3737CC932515BC3A05328DEFD05BD5CAEAD1B6A95EABCD"
+        }
+      ]
+    },
+    {
+      "file": "0007-native-line-clustering.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/utils/extract_char.py",
+          "original_sha256": "DEEAB4EDE9AE0CAF63ABA3FA9E6A938C81BBD5B3B4AFE5E0079A321F98C4CA1F",
+          "patched_sha256": "41CDA0529F05F61920C97C19EA11DCFF04FFBCDE1C0281D7D4AE24965505B365"
+        }
+      ]
+    },
+    {
+      "file": "0008-native-verify-formulas.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/il_translator.py",
+          "original_sha256": "0B855F6D26E01C0B75A89F0E28F086DFC43D7B94C4D0E9DCC0B29BD0345481DB",
+          "patched_sha256": "74E002F9B80E983E03685A5C1028FE96250B7ADD1ECEE3ED2625724641BF1290"
+        }
+      ]
+    },
+    {
+      "file": "0009-native-tex-matrices.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/paragraph_finder.py",
+          "original_sha256": "B67CCAF160F8963A60BFFB0661DBC1269AB5EFD0B699076EA9EF8C5A7E69A1DB",
+          "patched_sha256": "891AD3E6CFEF3E5A099221A17691BE5B28DD60F73D2D3C44AF2F251C566B8885"
         }
       ]
     }
