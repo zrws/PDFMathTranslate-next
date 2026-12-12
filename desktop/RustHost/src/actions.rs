@@ -57,7 +57,7 @@ impl App {
         };
         let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
             "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
-            "save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
+            "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
         let batch = rows(&s["files"]).to_owned();
         self.tasks.batch.clear();
         self.state["submitting"] = json!(true);
@@ -81,8 +81,10 @@ impl App {
             }
         }
         self.state["submitting"] = json!(false);
+        self.state["taskDirectory"] = json!("");
+        self.state["useSourceDirectory"] = self.state["savedToSource"].clone();
         self.state["notice"] = json!(format!(
-            "已加入 {} 份任务。完成后可在文档输出保存。",
+            "已加入 {} 份任务。完成后自动保存，可在文档输出查看文件。",
             batch.len()
         ));
         Ok(())
@@ -91,6 +93,10 @@ impl App {
         self.tasks.selection(&mut self.state);
         let s = &self.state;
         ensure!(s["canExport"] == true, "请选择已完成的任务和要保存的结果。");
+        ensure!(
+            s["exportToSource"] == true || !text(&s["exportDirectory"]).trim().is_empty(),
+            "请先选择保存目录。"
+        );
         let endpoint = format!("api/tasks/{}/export", text(&s["selectedTask"]));
         let body = json!({"directory":s["exportDirectory"],"save_mode":mode(&s["exportToSource"]),"kinds":export_kinds(s)});
         let task = self
@@ -99,15 +105,16 @@ impl App {
             .unwrap()
             .send(api, "export", &endpoint, body)
             .await?;
-        self.state["notice"] = json!(format!(
-            "已按本次选择保存，任务累计 {} 个文件。",
-            rows(&task["saved_paths"]).len()
-        ));
+        let path = rows(&task["saved_paths"])
+            .last()
+            .and_then(Value::as_str)
+            .context("没有收到已保存文件的路径。")?;
+        self.state["notice"] = json!(format!("已保存到 {path}"));
         self.accepted(task);
         Ok(())
     }
     async fn save_dir(&mut self, api: &Api) -> Result<()> {
-        let data = json!({"download_dir":self.state["saveDirectory"],"save_mode":mode(&self.state["useSourceDirectory"])});
+        let data = json!({"download_dir":self.state["saveDirectory"],"save_mode":mode(&self.state["defaultToSource"])});
         state::prefs(
             &mut self.state,
             &api.send(Method::PUT, "api/prefs", &data, None).await?,
@@ -124,7 +131,7 @@ impl App {
             .filter(|n| (1..=1000).contains(n))
             .context("QPS 需为 1–1000 的整数。")?;
         let body = json!({"qps":qps,"resource_tier":s["tier"],"lang_in":s["source"],"lang_out":s["target"],
-            "download_dir":s["saveDirectory"],"save_mode":mode(&s["useSourceDirectory"]),"auto_update":s["autoCheckUpdates"]});
+            "download_dir":s["saveDirectory"],"save_mode":mode(&s["defaultToSource"]),"auto_update":s["autoCheckUpdates"]});
         state::settings(
             &mut self.state,
             &api.send(Method::PUT, "api/settings", &body, None).await?,
@@ -137,12 +144,10 @@ impl App {
         self.cancel(true);
         let s = &self.state;
         let id = text(&s["selectedChannel"]);
-        let (method, path, body) = if name == "saveChannel" {
-            (
-                Method::POST,
-                "api/channels".to_owned(),
-                state::draft(s, &self.key),
-            )
+        let (method, path, body) = if matches!(name, "saveChannel" | "saveProfile") {
+            let mut draft = state::draft(s, &self.key);
+            draft["activate"] = json!(name == "saveChannel");
+            (Method::POST, "api/channels".to_owned(), draft)
         } else {
             ensure!(
                 by_id(rows(&s["channels"]), &s["selectedChannel"]).is_some(),
@@ -160,8 +165,15 @@ impl App {
         };
         let profiles = api.send(method, &path, &body, None).await?;
         self.revision = state::channels(&mut self.state, &mut self.key, &profiles)?;
+        if profiles["saved_id"].is_string() {
+            state::select(&mut self.state, &mut self.key, &profiles["saved_id"])?;
+        }
         let active = text(&self.state["activeChannelName"]);
         self.state["channelState"] = match name {
+            "saveProfile" => json!(format!(
+                "已保存「{}」。当前使用「{active}」。",
+                text(&self.state["channelName"])
+            )),
             "saveChannel" => json!(format!("已保存并使用「{active}」。")),
             "activateChannel" => json!(format!("已切换到「{active}」。")),
             _ => json!("已删除所选渠道。"),
@@ -250,7 +262,7 @@ impl App {
                         self.cancel(true);
                         state::select(&mut self.state, &mut self.key, &Value::Null)?;
                     }
-                    "saveChannel" | "deleteChannel" | "activateChannel" => {
+                    "saveProfile" | "saveChannel" | "deleteChannel" | "activateChannel" => {
                         self.channel(&api, name).await?
                     }
                     "testChannel" | "discoverModels" => {
@@ -284,7 +296,7 @@ impl App {
                     "export" => self.export(&api).await?,
                     "defaultExport" => {
                         self.state["exportToSource"] = json!(false);
-                        self.state["exportDirectory"] = self.state["saveDirectory"].clone();
+                        self.state["exportDirectory"] = self.state["defaultDirectory"].clone();
                     }
                     "prepareAssets" | "cancelAssets" => {
                         let path = if name == "prepareAssets" {
@@ -367,6 +379,19 @@ impl App {
                 self.cancel(true);
                 state::discard(&mut self.state, &mut self.key);
             }
+            "switchChannel" => {
+                ensure!(
+                    !state::channel_dirty(&self.state, &self.key),
+                    "渠道有未保存的修改，请先到渠道管理保存或重新选择。"
+                );
+                ensure!(
+                    ident.is_string() && by_id(rows(&self.state["channels"]), ident).is_some(),
+                    "请选择已保存的渠道。"
+                );
+                let api = self.api()?;
+                state::select(&mut self.state, &mut self.key, ident)?;
+                self.channel(&api, "activateChannel").await?;
+            }
             "selectChannel" => {
                 self.cancel(true);
                 state::select(&mut self.state, &mut self.key, ident)?;
@@ -430,17 +455,29 @@ impl App {
                 let task = text(&data["taskId"]);
                 ensure!(task.len() <= 80, "任务标识过长");
                 let cursor = data["before"].as_u64().unwrap_or(0);
+                let document = text(&data["document"]);
+                ensure!(document.len() <= 80, "文件标识过长");
                 let url = format!(
-                    "api/model-calls?task_id={}&before={cursor}&failures={}",
+                    "api/model-calls?task_id={}&before={cursor}&failures={}&grouped={}&document={}",
                     escape(task),
-                    data["failures"] == true
+                    data["failures"] == true,
+                    data["grouped"] == true,
+                    escape(document)
                 );
                 return Ok(Some(self.api()?.get(&url).await?));
             }
             "openFile" => {
                 let task = by_id(&self.tasks.entries, &data["task"]).context("找不到任务。")?;
-                let i = data["index"].as_u64().context("未选择结果文件。")? as usize;
-                let path = task["saved_paths"][i].as_str().context("文件已移动。")?;
+                let path = if let Some(kind) = data["staged"].as_str() {
+                    ensure!(
+                        task["status"] == "done" && matches!(kind, "dual" | "mono" | "glossary"),
+                        "无法打开该版本。"
+                    );
+                    task["outputs"][kind].as_str().context("暂存文件不可用。")?
+                } else {
+                    let i = data["index"].as_u64().context("未选择结果文件。")? as usize;
+                    task["saved_paths"][i].as_str().context("文件已移动。")?
+                };
                 window::open(
                     self.output.id,
                     std::path::Path::new(path),
@@ -453,7 +490,7 @@ impl App {
                 if let Some(path) = paths.first() {
                     match text(&data["target"]) {
                         "default" => {
-                            self.state["useSourceDirectory"] = json!(false);
+                            self.state["defaultToSource"] = json!(false);
                             self.state["saveDirectory"] = json!(path);
                             self.save_dir(&api).await?;
                         }

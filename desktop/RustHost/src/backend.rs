@@ -151,6 +151,8 @@ impl Server {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
+            // The loopback server closes idle HTTP/1 connections after five seconds.
+            .pool_idle_timeout(Duration::from_secs(2))
             .connect_timeout(Duration::from_secs(3))
             .build()?;
         let api = Api {
@@ -179,7 +181,66 @@ impl Server {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn dropped_export_response_reuses_same_operation() {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = Api::fixture(format!("http://{}/", listener.local_addr().unwrap()));
+    let server = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            let lower = headers.to_lowercase();
+            assert!(lower.contains("idempotency-key: fixture-key\r\n"));
+            let length: usize = lower
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["export_id"],
+                "fixture-key"
+            );
+            if attempt == 1 {
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .unwrap();
+            }
+        }
+    });
+    let value = api
+        .send(
+            Method::POST,
+            "api/tasks/test/export",
+            &json!({"export_id":"fixture-key"}),
+            Some("fixture-key"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(value, json!({}));
+    server.join().unwrap();
+}
+
 impl Api {
+    #[cfg(test)]
+    fn fixture(base: String) -> Self {
+        Self {
+            base,
+            token: "fixture".to_owned(),
+            client: Client::builder().no_proxy().build().unwrap(),
+        }
+    }
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
             .request(method, format!("{}{path}", self.base))
@@ -210,11 +271,28 @@ impl Api {
         body: &Value,
         key: Option<&str>,
     ) -> Result<Value> {
-        let mut req = self.request(method, path).json(body);
-        if let Some(key) = key {
-            req = req.header("Idempotency-Key", key);
+        let build = || {
+            let req = self.request(method.clone(), path).json(body);
+            if let Some(key) = key {
+                req.header("Idempotency-Key", key)
+            } else {
+                req
+            }
+        };
+        let result = self.read(build()).await;
+        // Only retry a transport failure for an outbox operation. In particular
+        // an export must keep its original export_id if the response was lost.
+        if key.is_some()
+            && result.as_ref().is_err_and(|e| {
+                e.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+                    !e.is_timeout() && (e.is_connect() || e.is_request() || e.is_body())
+                })
+            })
+        {
+            sleep(Duration::from_millis(200)).await;
+            return self.read(build()).await;
         }
-        self.read(req).await
+        result
     }
     pub async fn upload(&self, path: &Path, glossary: bool) -> Result<Value> {
         let ext = if glossary { "csv" } else { "pdf" };

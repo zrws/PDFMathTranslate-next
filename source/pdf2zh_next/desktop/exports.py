@@ -42,10 +42,11 @@ class Exports:
             try:mutate(self.store.state);self.store._persist()
             except Exception:self.store.state=before;raise
 
-    def receipt(self, payload):
+    def receipt(self, payload, *, automatic=False):
         with self.lock:
             task = self.store.retained(payload["task_id"])
-            if not task or task["status"] != "done": raise ValueError("任务尚无可保存的产物。")
+            if not task or not (task["status"] == "done" or automatic and task.get("saving")):
+                raise ValueError("任务尚无可保存的产物。")
             output = task["outputs"].get(payload["kind"])
             if not output or payload["output_revision"] != output["output_revision"] or any(payload[k] != output[k] for k in ("size_bytes", "sha256")):
                 raise ValueError("保存回执与产物内容或修订不一致，暂存产物已保留。")
@@ -68,12 +69,13 @@ class Exports:
             # Policy: retain staging. No path-existence-based destructive cleanup.
             return copy.deepcopy({k:v for k,v in record.items() if k!="task"})
 
-    def save(self, task_id, destination, export_id, *, alongside=False, kinds=None):
+    def save(self, task_id, destination, export_id, *, alongside=False, kinds=None, automatic=False):
         uuid.UUID(export_id)
         target = directory(destination)
         with self.lock:
             task = self.store.retained(task_id)
-            if not task or task["status"] != "done" or not task["outputs"]: raise ValueError("请选择已完成且有输出的任务。")
+            if not task or not (task["status"] == "done" or automatic and task.get("saving")) or not task["outputs"]:
+                raise ValueError("请选择已完成且有输出的任务。")
             options=task.get('options',{})
             outputs={kind:out for kind,out in task['outputs'].items() if kind in {'dual','mono','glossary'} and not (kind=='dual' and options.get('no_dual')) and not (kind=='mono' and options.get('no_mono'))}
             if kinds is not None:
@@ -128,14 +130,16 @@ class Exports:
                     finally:
                         reservation.unlink(missing_ok=True)
                 receipt_id = str(uuid.uuid5(uuid.UUID(export_id), kind))
-                self.receipt({"export_id": receipt_id, "task_id": task_id, "kind": kind, "output_revision": output["output_revision"], "saved_path": str(path), "size_bytes": output["size_bytes"], "sha256": output["sha256"]})
+                record = self.receipt({"export_id": receipt_id, "task_id": task_id, "kind": kind, "output_revision": output["output_revision"], "saved_path": str(path), "size_bytes": output["size_bytes"], "sha256": output["sha256"]}, automatic=automatic)
+                if record["status"] != "verified":
+                    raise ValueError("无法确认已保存的文件，请检查保存目录。暂存产物已保留。")
             paths = list(dict.fromkeys(self.store.retained(task_id).get("saved_paths", [])+list(operation["files"].values())))
             return self.store.saved(task_id,paths)
 
     @staticmethod
     def _copy(source, target, identity):
         if target.exists(): raise ValueError("目标文件已存在，请重新选择版本。")
-        partial = target.with_name(target.name+"."+uuid.uuid4().hex+".partial")
+        partial = target.with_name("."+uuid.uuid4().hex+".partial")
         try:
             with source.open("rb") as src, partial.open("xb") as dest:
                 shutil.copyfileobj(src, dest, length=1024*1024)

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
-import { BookOpen, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
+import { BookOpen, Star, FileText, Files, History, Network, ListChecks, Settings as SettingsIcon, PanelsTopLeft, FolderOpen, ScanSearch, Radio, Maximize2, Minimize2, ArrowRight, ChevronLeft, ChevronRight, Trash2, Moon, Sun } from 'lucide-react';
 import { Progress } from '@base-ui/react/progress';
 import { GlassNavbar } from './components/ui/GlassNavbar';
 import appMark from './assets/app-mark.png';
@@ -84,12 +84,12 @@ function ProgressBar({label,value}:{label:string;value:number}) {
 function report(error:unknown) {window.dispatchEvent(new CustomEvent('desktop-error',{detail:error instanceof Error?error.message:String(error)}));}
 function invoke(action:string,data?:object) {void call(action,data).catch(report);}
 
-function AsyncAction({name,label,busy,success,disabled,icon,primary=false}:{name:string;label:string;busy:string;success:string;disabled?:boolean;icon?:ReactNode;primary?:boolean}) {
+function AsyncAction({name,label,busy,success,disabled,icon,primary=false,onSuccess}:{name:string;label:string;busy:string;success:string;disabled?:boolean;icon?:ReactNode;primary?:boolean;onSuccess?:()=>void}) {
   const [status,setStatus]=useState<'idle'|'loading'|'success'|'error'>('idle');
   useEffect(()=>{if(status==='success'||status==='error'){const timer=window.setTimeout(()=>setStatus('idle'),1700);return()=>clearTimeout(timer);}},[status]);
   return <MorphingButton type="button" variant={primary ? "primary" : "secondary"} idleIcon={icon} className={primary ? "bg-accent text-surface hover:bg-accent/90" : undefined} status={status} idleText={label} loadingText={busy} successText={success} errorText="操作未完成" disabled={disabled||status==='loading'} onClick={async()=>{
     setStatus('loading');
-    try{const result=await command(name);setStatus(result?.success===false?'error':'success');}
+    try{const result=await command(name);setStatus(result?.success===false?'error':'success');if(result?.success!==false)onSuccess?.();}
     catch(error){setStatus('error');report(error);}
   }}/>;
 }
@@ -112,7 +112,7 @@ function Toggle({name,label,value,disabled}:{name:string;label:string;value:bool
 }
 
 function Status({task}:{task:Task}) {
-  return <Badge tone={task.status==='done'?'success':task.status==='failed'?'danger':task.status==='cancelled'?'warning':'neutral'}>{task.statusLabel}</Badge>;
+  return <Badge tone={task.status==='done'?(task.saveError||!task.savedFiles.length?'warning':'success'):task.status==='failed'?'danger':task.status==='cancelled'?'warning':'neutral'}>{task.statusLabel}</Badge>;
 }
 
 function TaskProgress({task}:{task:Task}) {
@@ -184,7 +184,7 @@ function Preview({state,task}:{state:State;task?:Task}) {
 function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>void}) {
   const hasDocument=Boolean(state.files.length || task);
   const systemReduced=useReducedMotion();
-  const destination=state.workSaveDestination || state.taskDirectory || state.saveDirectory;
+  const destination=state.workSaveDestination || state.taskDirectory || state.defaultDirectory || state.saveDirectory;
   const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && '术语表'].filter(Boolean).join('、');
   const options=[
     {id:'format', title:'页码与输出', subtitle:[state.allPages?'全部页面':state.pages || '指定页码', formats].filter(Boolean).join(' · '),
@@ -199,8 +199,10 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
      content:<div className="grid min-w-0 grid-cols-1 gap-3">
        <Toggle name="useSourceDirectory" value={state.useSourceDirectory} label="直接保存到源 PDF 旁边"/>
-       {!state.useSourceDirectory&&<><TextField name="taskDirectory" label="本次目录" value={state.taskDirectory} placeholder={state.saveDirectory}/>
-         <Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button></>}
+       {!state.useSourceDirectory&&<><TextField name="taskDirectory" label="本次目录" value={state.taskDirectory} placeholder={state.defaultDirectory??state.saveDirectory}/>
+         <Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button>
+         {state.taskDirectory&&<Button variant="ghost" size="sm" onClick={()=>invoke('field',{field:'taskDirectory',value:''})}>恢复默认目录</Button>}</>}
+       <p className={quiet+' break-all'}>{state.useSourceDirectory?'每份译文直接保存在源文件旁。':'本批自动保存到 '+destination+'，按文章建文件夹。'}</p>
      </div>},
   ];
   return <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
@@ -212,6 +214,10 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
           dropIcon={hasDocument?undefined:<Files aria-hidden className="size-8 text-blue-600 dark:text-blue-300" strokeWidth={1.5}/>} dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
           uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div></SpotlightCard>
       </section>
+      {task?.status==='done'&&!state.selectedFile&&<section className={sectionClass+' grid gap-3'} aria-label="翻译结果">
+        <div className="flex flex-wrap items-center justify-between gap-2"><Status task={task}/><Button variant="secondary" size="sm" onClick={()=>go('results')}>查看全部结果</Button></div>
+        <FileActions key={task.id} task={task} compact/>
+      </section>}
       {hasDocument&&<Preview key={state.selectedFile || task?.id} state={state} task={task}/>}
       {task&&<section className="grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
       {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
@@ -234,12 +240,17 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
         <SmoothAccordion items={options} allowMultiple className="divide-border rounded-none border-x-0 bg-transparent [&_button[aria-expanded]]:px-0 [&_button[aria-expanded]>div:first-child]:min-w-0 [&_button[aria-expanded]>div:first-child>div]:truncate"/>
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
           <div className="min-w-0">
-            <p className="text-xs text-text-muted">翻译渠道</p>
+            <p className="flex items-center gap-1 text-xs text-text-muted"><Star aria-hidden size={13} fill="currentColor"/>默认渠道</p>
             <p className="truncate text-sm font-medium" title={state.activeChannelName}>{state.activeChannelName}</p>
             {state.activeModel&&<p className="truncate text-xs text-text-secondary" title={state.activeModel}>{state.activeModel}</p>}
           </div>
           <Button variant="ghost" size="sm" className="whitespace-nowrap" onClick={()=>go('channels')}>渠道管理</Button>
         </div>
+        {state.host==='rust'&&state.channels.length>1&&<label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium">切换翻译渠道
+          <Select aria-label="切换翻译渠道" value={state.activeChannelId}
+            options={state.channels.map(item=>({value:item.id,label:item.name+' · '+(item.model||item.service)}))}
+            onChange={event=>invoke('switchChannel',{id:event.target.value})}/>
+        </label>}
       </section>
     </aside>
   </div>;
@@ -260,32 +271,113 @@ function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCall
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" onClick={()=>showTask(task.id,'workbench')}>预览文档</Button>
         <Button variant="secondary" onClick={()=>showCalls(task)}>查看调用记录</Button>
-        {task.status==='done'&&<Button variant="secondary" onClick={()=>showTask(task.id,'results')}>保存结果</Button>}
-        {!task.terminal&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'cancel'})}>取消任务</Button>}
+        {task.status==='done'&&<Button variant="secondary" onClick={()=>showTask(task.id,'results')}>查看结果与另存</Button>}
+        {!task.terminal&&!task.saving&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'cancel'})}>取消任务</Button>}
         {['failed','cancelled'].includes(task.status)&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'retry'})}>按原配置重试</Button>}
-        {task.savedFiles.length>0&&<><Button variant="secondary" onClick={()=>invoke('openFile',{task:task.id,index:0,folder:false})}>打开已保存文件</Button><Button variant="secondary" onClick={()=>invoke('openFile',{task:task.id,index:0,folder:true})}>所在目录</Button></>}
+        {task.status==='done'&&<div className="w-full"><FileActions task={task} compact/></div>}
       </div>
     </div>}/></div>
     <div className="flex flex-wrap gap-2"><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action><ConfirmAction name="clearHistory" label="清除终态历史" description="将清除已完成、已取消和失败的任务记录。已保存的文件会保留。"/></div>
   </div>;
 }
 
+const kindLabel:Record<string,string>={dual:'双语对照',mono:'仅译文',glossary:'术语表'};
+function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
+  const [problem,setProblem]=useState('');
+  const saved=task.savedFiles.map((file,index)=>({...file,index,staged:undefined as string|undefined})).reverse()
+    .sort((a,b)=>Number(b.filename.toLowerCase().endsWith('.pdf'))-Number(a.filename.toLowerCase().endsWith('.pdf')));
+  const staged=(task.stagedFiles??[]).map(file=>({...file,staged:file.kind,index:undefined}));
+  const available=saved.length&&!task.saveError?saved:[...saved,...staged];
+  const latest=available.find(file=>file.filename.toLowerCase().endsWith('.pdf'))??available[0];
+  const files=compact?(latest?[latest]:[]):available;
+  async function open(file:typeof available[number],folder:boolean){
+    setProblem('');
+    try{await call('openFile',{task:task.id,index:file.index,staged:file.staged,folder});}
+    catch(e){setProblem(e instanceof Error?e.message:'打开失败，请另存一份。');}
+  }
+  return <div className="grid min-w-0 grid-cols-1 gap-2">
+    {task.saveError&&<Alert tone="warning">{task.saveError}</Alert>}
+    {!saved.length&&<Alert tone="warning">{staged.length?'译文仍在应用暂存目录，请保存到自己的文件夹。':'此版本没有保存记录，请检查可用的输出。'}</Alert>}
+    {problem&&<Alert tone="danger">{problem}</Alert>}
+    {files.map(file=><div key={file.fullPath} className="grid min-w-0 grid-cols-1 gap-2 rounded-xl bg-surface-raised p-3">
+      <strong className="break-all text-sm">{file.staged?'暂存 · '+kindLabel[file.staged]:'已保存 · '+file.filename}</strong>
+      <p className={quiet+' select-text break-all'}>{file.fullPath}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" size="sm" onClick={()=>void open(file,false)}>{file.staged?'打开暂存文件':'打开文件'}</Button>
+        <Button variant="secondary" size="sm" leftIcon={<FolderOpen size={15}/>} onClick={()=>void open(file,true)}>{file.staged?'打开暂存目录':'所在目录'}</Button>
+      </div>
+    </div>)}
+  </div>;
+}
+
 function Results({state,task}:{state:State;task?:Task}) {
-  const history=state.tasks.filter(item=>item.terminal);
+  const [focus,setFocus]=useState('');
+  const [problem,setProblem]=useState('');
+  useEffect(()=>{
+    if(!focus||task?.id!==focus)return;
+    const element=document.getElementById('selected-result');
+    if(!element)return;
+    element.focus({preventScroll:true});
+    element.scrollIntoView({block:'start'});
+    setFocus('');
+  },[focus,task?.id]);
+  async function view(id:string) {
+    setProblem('');
+    try {await call('selectTask',{id});setFocus(id);}
+    catch(e){setProblem(e instanceof Error?e.message:'无法查看所选版本');}
+  }
   const groups=new Map<string,Task[]>();
-  for(const item of history) {
+  for(const item of state.tasks.filter(item=>item.terminal)) {
     const group=groups.get(item.articleKey);
     if(group) group.push(item);
     else groups.set(item.articleKey,[item]);
   }
-  const items:DataRowItem[]=Array.from(groups,([id,tasks])=>({id,user:{name:tasks[0].articleTitle,email:tasks[0].channelName},status:tasks[0].status==='done'?'active':tasks[0].status==='failed'?'churned':'paused',revenue:`${tasks.length} 次`,date:tasks[0].createdLabel}));
+  const items:DataRowItem[]=Array.from(groups,([id,tasks])=>{
+    const latest=tasks[0];
+    const pending=tasks.some(t=>t.status==='done'&&(!t.savedFiles.length||t.saveError));
+    return {id,user:{name:latest.articleTitle,email:latest.channelName},status:pending?'pending':latest.status==='done'?'active':latest.status==='failed'?'churned':'paused',revenue:`${tasks.length} 次`,date:latest.createdLabel};
+  });
   return <div className="grid min-w-0 grid-cols-1 gap-4">
-    <section className="grid min-w-0 grid-cols-1 gap-3" aria-label="文章记录"><h2 className="font-semibold">文章记录</h2>{items.length>0?<div data-component="ExpandableDataRow"><ExpandableDataRow items={items} defaultExpandedIds={[]} renderDetails={item=><div className="grid gap-2">{groups.get(item.id)?.map(record=><div className="flex flex-wrap items-center justify-between gap-2" key={record.id}><div><div className="text-sm font-medium">{record.createdLabel} · {record.languages}</div><div className={quiet}>{record.channelName}</div></div><Status task={record}/><Button variant="secondary" size="sm" onClick={()=>invoke('selectTask',{id:record.id})}>查看版本</Button></div>)}</div>}/></div>:<Alert>完成的翻译会按文章显示在这里。</Alert>}<div><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action></div></section>
-    {task?.terminal&&<section className={`${sectionClass} grid gap-4`} aria-label="当前结果"><div className="flex items-center justify-between gap-2"><h2 className="min-w-0 truncate font-semibold" title={task.filename}>{task.filename}</h2><Status task={task}/></div>
-      {task.status==='done'&&<><div className="flex flex-wrap gap-4"><Toggle name="exportDual" label="双语对照" value={state.exportDual} disabled={!state.hasDualOutput}/><Toggle name="exportMono" label="仅译文" value={state.exportMono} disabled={!state.hasMonoOutput}/>{state.hasGlossaryOutput&&<Toggle name="exportGlossary" label="术语表" value={state.exportGlossary}/>}</div><Toggle name="exportToSource" label="直接保存到源 PDF 旁边" value={state.exportToSource} disabled={!state.hasSourceDirectory}/>{!state.exportToSource&&<TextField name="exportDirectory" label="保存目录" value={state.exportDirectory}/>}<p className={`${quiet} break-all`}>{state.exportDestination}</p><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'export'})}>{state.exportToSource?"改用其他目录":"更改目录"}</Button><Action name="defaultExport">使用默认目录</Action><AsyncAction name="export" label="保存选中结果" busy="正在保存…" success="已保存" disabled={!state.canExport}/></div></>}
+    {task?.terminal&&<section key={task.id} id="selected-result" tabIndex={-1} className={sectionClass+' grid grid-cols-1 scroll-mt-24 gap-4 focus:outline-none'} aria-label="当前结果">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="min-w-0 break-all font-semibold">{task.filename}</h2><Status task={task}/>
+      </div>
+      <p className={quiet}>{task.createdLabel} · {task.languages} · {task.channelName} · 版本 {task.id.slice(-6)}</p>
       {task.error&&<Alert tone="danger">{task.error}</Alert>}
-      {task.savedFiles.map((file,index)=><div key={file.fullPath} className="grid gap-2 rounded-lg bg-surface-raised p-3"><strong className="break-all text-sm">{file.filename}</strong><p className={`${quiet} break-all`}>{file.fullPath}</p><div className="flex flex-wrap gap-2"><Button variant="secondary" size="sm" onClick={()=>invoke('openFile',{task:task.id,index,folder:false})}>打开文件</Button><Button variant="secondary" size="sm" onClick={()=>invoke('openFile',{task:task.id,index,folder:true})}>所在目录</Button></div></div>)}
+      {task.status==='done'&&<>
+        <FileActions task={task}/>
+        <h3 className="border-t border-border pt-4 text-sm font-semibold">{task.savedFiles.length?'另存一份':'保存译文'}</h3>
+        <div className="flex flex-wrap gap-4">
+          <Toggle name="exportDual" label="双语对照" value={state.exportDual} disabled={!state.hasDualOutput}/>
+          <Toggle name="exportMono" label="仅译文" value={state.exportMono} disabled={!state.hasMonoOutput}/>
+          {state.hasGlossaryOutput&&<Toggle name="exportGlossary" label="术语表" value={state.exportGlossary}/>}
+        </div>
+        <Toggle name="exportToSource" label="直接保存到源 PDF 旁边" value={state.exportToSource} disabled={!state.hasSourceDirectory}/>
+        {!state.exportToSource&&<TextField name="exportDirectory" label="保存目录" value={state.exportDirectory}/>}
+        <p className={quiet+' break-all'}>{state.exportToSource?'直接保存到 ':'将在以下目录按文章建文件夹 '}{state.exportDestination}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={()=>invoke('folder',{target:'export'})}>{state.exportToSource?'改用其他目录':'更改目录'}</Button>
+          <Action name="defaultExport">使用默认目录</Action>
+          <AsyncAction primary name="export" label="保存选中结果" busy="正在保存…" success="已保存" disabled={!state.canExport} onSuccess={()=>setFocus(task.id)}/>
+        </div>
+      </>}
+      <Button variant="ghost" size="sm" onClick={()=>document.getElementById('version-list')?.scrollIntoView({block:'start'})}>查看全部文章记录</Button>
     </section>}
+    <section id="version-list" className="grid min-w-0 scroll-mt-24 grid-cols-1 gap-3" aria-label="文章记录">
+      <h2 className="font-semibold">文章记录</h2>
+      {problem&&<Alert tone="danger">{problem}</Alert>}
+      {items.length>0?<div data-component="ExpandableDataRow"><ExpandableDataRow items={items} defaultExpandedIds={[]} renderDetails={item=>
+        <div className="grid min-w-0 grid-cols-1 gap-2">{groups.get(item.id)?.map(record=>
+          <div className="flex flex-wrap items-center justify-between gap-2" key={record.id}>
+            <div className="min-w-0 flex-1">
+              <div className="break-all text-sm font-medium">{record.createdLabel} · {record.languages} · 版本 {record.id.slice(-6)}</div>
+              <div className={quiet+' truncate'} title={record.channelName}>{record.channelName}</div>
+            </div>
+            <Status task={record}/>
+            <Button variant={task?.id===record.id?'primary':'secondary'} aria-pressed={task?.id===record.id} size="sm" onClick={()=>void view(record.id)}>查看版本</Button>
+          </div>)}</div>}/></div>:<Alert>完成的翻译会按文章显示在这里。</Alert>}
+      <div><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action></div>
+    </section>
   </div>;
 }
 
@@ -297,8 +389,34 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
   if(!state.ready)return <Alert>翻译服务就绪后可编辑模型渠道。</Alert>;
   const endpoint=guide?.defaultUrl || 'https://你的服务地址/v1';
   return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-5 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-8`}>
-    <aside className="grid min-w-0 grid-cols-1 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5"><div className="flex justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>{state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'} className="min-w-0 justify-start [&>span]:truncate" aria-pressed={channel.id===state.selectedChannel} title={channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}><span className="block truncate">{channel.name}{channel.id===state.activeChannelId?' · 使用中':''}</span></Button>)}<Action name="activateChannel" disabled={!profile||active}>使用所选渠道</Action><ConfirmAction key={profile?.id} name="deleteChannel" label="删除所选渠道" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} description={`将删除渠道「${profile?.name??''}」及其保存的配置。`}/></aside>
-    <div className="grid min-w-0 grid-cols-1 gap-3" key={state.selectedChannel??'draft'}><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>{active&&<Badge tone="success">当前使用</Badge>}</div>
+    <aside className="grid min-w-0 grid-cols-1 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5">
+      <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Action name="newChannel" variant="ghost">新建</Action></div>
+      {state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'}
+        className="h-auto min-w-0 justify-start py-2 [&>span]:min-w-0 [&>span]:flex-1 [&>span]:text-left"
+        aria-label={channel.name} aria-pressed={channel.id===state.selectedChannel} title={channel.name+' · '+channel.summary} onClick={()=>invoke('selectChannel',{id:channel.id})}>
+        <span className="flex min-w-0 items-center gap-1">
+          {channel.id===state.activeChannelId&&<Star className="shrink-0" size={14} fill="currentColor" aria-label="默认渠道"/>}
+          <span className="truncate">{channel.name}</span>
+        </span>
+        <span className="block truncate text-xs text-text-secondary">{channel.model||channel.service}</span>
+      </Button>)}
+      <ConfirmAction key={profile?.id} name="deleteChannel" label="删除所选渠道" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} description={`将删除渠道「${profile?.name??''}」及其保存的配置。`}/>
+    </aside>
+    <div className="grid min-w-0 grid-cols-1 gap-3" key={state.selectedChannel??'draft'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {state.host==='rust'&&<AsyncAction name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={!state.ready}/>}
+          {profile&&!active&&<AsyncAction primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={!state.ready}/>}
+          {(!profile||state.host!=='rust')&&<AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/>}
+          {active&&<Badge tone="success">当前使用</Badge>}
+        </div>
+      </div>
+      <div className="flex min-w-0 items-center gap-2 text-sm" title={state.activeChannelName+' · '+state.activeModel}>
+        <Star className="shrink-0" size={15} fill="currentColor" aria-hidden/>
+        <span className="shrink-0">默认模型</span><span className="truncate">{state.activeChannelName} · {state.activeModel||'引擎默认'}</span>
+      </div>
+      {state.channelState!==state.notice&&<p role="status" className={quiet}>{state.channelState}</p>}
       <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"><TextField name="channelName" label="渠道名称" value={state.channelName}/><Pick name="service" label="翻译引擎" value={state.service} options={state.services.map(code=>({code,label:labels[code]||code}))}/></div>
       <section className="grid min-w-0 grid-cols-1 gap-3" aria-label="服务连接">
         {guide?.endpoint?<div className="grid gap-1.5"><TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder={endpoint}/><p className={quiet}>{guide.defaultUrl?'留空使用 '+guide.defaultUrl:'填写服务商提供的基础地址，可粘贴完整的模型列表或对话接口地址。'}</p></div>:guide?.defaultUrl&&<p className={quiet}>服务地址　{guide.defaultUrl}</p>}
@@ -306,15 +424,15 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
       </section>
       {guide?.probe && state.detectedModels.length>0 && <div className="min-w-0" data-component="ModelPicker"><Suspense fallback={<span className={quiet}>正在加载模型列表…</span>}><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={state.detectedModels.map(id=>({id,name:id,provider:state.service}))} onChange={id=>void field('model',id).catch(report)}/></Suspense></div>}
       {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID"/>}
-      <div className="flex flex-wrap gap-2">{guide?.probe&&<><AsyncAction icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||!state.model.trim()}/></>}<AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/></div>
+      <div className="flex flex-wrap gap-2">{guide?.probe&&<><AsyncAction icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||!state.model.trim()}/></>}</div>
       {!guide?.probe&&<p className={quiet}>此引擎沿用自身的翻译接口，完成翻译后可查看调用记录。</p>}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><p role="status" className={quiet}>{state.channelState}</p><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><span className={quiet}>星标渠道用于新任务，已提交的任务沿用原配置。</span><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
     </div>
   </section></div>;
 }
 
 function Settings({state}:{state:State}) {
-  return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name="useSourceDirectory" label="默认保存到源 PDF 旁边" value={state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div><p className={`${quiet} break-all`}>{state.dataDirectory}</p></section>
+  return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}<p className={quiet+' break-all'}>应用数据目录　{state.dataDirectory}</p></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求数（QPS）" value={state.qps}/></div><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action><Action name="downloadUpdate" disabled={!state.canDownloadUpdate}>下载更新</Action><Action name="installUpdate" disabled={!state.canInstallUpdate}>安装已校验的更新</Action></div></section>
   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -361,7 +479,7 @@ function App() {
     if(next==='glossary')invoke('loadGlossary');
   };
   const task=state?.tasks.find(x=>x.id===state.selectedTask);
-  const firstResult=state?.tasks.find(x=>x.terminal)?.id;
+  const firstResult=state?.tasks.find(x=>x.status==='done')?.id??state?.tasks.find(x=>x.terminal)?.id;
   useEffect(()=>{
     if(page==='results'&&!task?.terminal&&firstResult)invoke('selectTask',{id:firstResult});
   },[page,task?.terminal,firstResult]);

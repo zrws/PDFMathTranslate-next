@@ -119,7 +119,7 @@ for n, path in enumerate(sys.argv[1:]):
     result = json.loads((sandbox / "result.json").read_text())
     assert terms[0] > 0 and terms[1] == 0, terms
     assert sum(hints) > 0, hints
-    csvs = list((sandbox / "论文").glob("含术语论文_术语表*.csv"))
+    csvs = list((sandbox / "自定义译文" / "含术语论文").glob("含术语论文_术语表*.csv"))
     assert len(csvs) == 2 and csvs[0].read_bytes() == csvs[1].read_bytes()
     assert "光谱成像" in csvs[0].read_text(encoding="utf-8-sig")
     result.update(extraction_requests=terms, prompts_with_terms=hints, identical_csv_exports=2)
@@ -137,7 +137,7 @@ for path in Path('.').rglob('*_双语对照*.pdf'):
         assert len(doc)>=(7 if '多页' in path.stem else 1)
         assert all(any('\\u4e00'<=ch<='\\u9fff' for ch in page.get_text()) for page in doc)
         rows.append({'pages':len(doc),'every_page_chinese':True})
-assert len(rows)==6,rows
+assert len(rows)==8,rows
 print(json.dumps(rows))
 """
     result.update(provider_calls=counts, pdfs=json.loads(subprocess.check_output(

@@ -484,11 +484,16 @@ pub fn run() -> Result<()> {
         configure(&view, env, &assets, tx.clone())?;
         let (shutdown, stop) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
+            // ShellExecute and SHOpenFolderAndSelectItems run on the dispatcher thread.
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             runtime.block_on(crate::run(root, home, tx, rx, output, stop));
+            if initialized {
+                CoUninitialize();
+            }
         });
         let _ = ShowWindow(window, SW_SHOW);
         let mut msg = MSG::default();

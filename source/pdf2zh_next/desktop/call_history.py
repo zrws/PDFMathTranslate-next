@@ -124,6 +124,33 @@ class CallHistory:
                 rows = [dict(zip(names, row)) for row in cursor]
         return {"rows": rows[:limit], "next": rows[limit-1]["id"] if len(rows)>limit else None}
 
+    def by_document(self, identities, document="", before=0, limit=100, failures=False):
+        """Group the full bounded log before paging. Never mix unrelated same-name files."""
+        entries = self.page(limit=LIMIT, failures=failures)["rows"]
+        groups = {}
+        rows = []
+        for row in entries:
+            task = row["task_id"]
+            key = (identities.get(task) or task) if task else "probes"
+            if document:
+                if key == document and (not before or row["id"] < before):
+                    rows.append(row)
+                continue
+            item = groups.setdefault(key, {
+                "id": key, "filename": row["filename"] if task else "渠道测试与模型探测",
+                "started": row["started"], "channel": row["channel"],
+                "count": 0, "failures": 0, "tasks": set(),
+            })
+            item["count"] += 1
+            item["failures"] += int(row["status"] == "error")
+            if task:
+                item["tasks"].add(task)
+        if document:
+            return {"rows": rows[:limit], "next": rows[limit-1]["id"] if len(rows)>limit else None}
+        for group in groups.values():
+            group["tasks"] = len(group["tasks"])
+        return {"rows": [], "groups": list(groups.values()), "next": None}
+
     def close(self):
         with self.lock:
             if self.db is not None:

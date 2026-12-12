@@ -71,6 +71,32 @@ def completed(store, tmp_path):
     return store.get(task["id"]), out
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_recover_staged_pdf_after_failed_or_interrupted_auto_save(store, tmp_path, interrupted):
+    from pdf2zh_next.desktop.engine import Engine
+    task = new_task(store, tmp_path)
+    ident = task["id"]
+    file = tmp_path / "译文.pdf"
+    file.write_bytes(b"%PDF-1.7 generated output")
+    output = {"path": str(file), "output_revision": 1, **file_identity(file)}
+    store.start(ident)
+    store.update(ident, persist=True, saving=True, progress=99, outputs={"dual": output})
+    assert not store.cancel(ident)["cancel_requested"]
+    if not interrupted:
+        engine = Engine(tmp_path / "home", store)
+        try:
+            # An ordinary file in place of the destination directory.
+            engine.save_outputs(ident, {"export_dir": str(file)})
+        finally:
+            engine.close()
+    recovered = Store(tmp_path / "home", tmp_path / "downloads")
+    current = recovered.public(recovered.get(ident))
+    assert current["status"] == "done" and current["export_error"]
+    assert current["saved_paths"] == [] and current["outputs"]["dual"] == str(file)
+    saved = Exports(recovered).save(ident, tmp_path / "改存", str(uuid.uuid4()))
+    assert Path(saved["saved_paths"][0]).read_bytes() == file.read_bytes()
+
+
 def test_concurrent_idempotency_and_conflict(store, tmp_path):
     task = new_task(store, tmp_path)
     file = {"filename": task["filename"], "path": task["file_path"], "sha256": "source", "page_count": 1}

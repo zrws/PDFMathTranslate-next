@@ -69,6 +69,11 @@ class Store:
             except FileNotFoundError:self.state["prefs"]["auto_update"]=True
             except (OSError,ValueError,AttributeError):self.state["prefs"]["auto_update"]=False
         for task in self.state["tasks"].values():
+            if task.get("saving") and task.get("outputs"):
+                task.update(status="done", saving=False, progress=100, stage="自动保存中断",
+                            export_error="上次保存中断，请核对已保存文件并补存缺少的版本。",
+                            finished_at=time.time(), revision=task.get("revision", 0)+1)
+                continue
             if task["status"] not in TERMINAL:
                 task.update(status="failed", stage="任务已中断", error="应用上次退出时任务未完成，请重试。", finished_at=time.time(), revision=task.get("revision", 0)+1)
         self._persist()
@@ -83,7 +88,10 @@ class Store:
             result.pop(key, None)
         for key in ("settings_snapshot", "credential_fields"):
             result.get("options", {}).pop(key, None)
-        if result.get("status")=="done" and result.get("saved_paths"):
+        if result.get("export_error"):
+            result["stage"]="翻译完成 · 保存未完成"
+            result["message"]=result["export_error"]
+        elif result.get("status")=="done" and result.get("saved_paths"):
             result["stage"]="已有结果保存记录";result["message"]="文件已保存，可打开结果或目录"
         result["output_identities"] = result.get("outputs", {})
         result["outputs"] = {kind: data["path"] for kind, data in result.get("outputs", {}).items()}
@@ -183,7 +191,7 @@ class Store:
             task = self.state["tasks"][ident]
             if task["status"] in TERMINAL and changes.get("status", task["status"]) not in TERMINAL:
                 return copy.deepcopy(task)
-            if task["status"] in TERMINAL and not set(changes)<= {"saved_paths"}:
+            if task["status"] in TERMINAL and not set(changes)<= {"saved_paths","export_error"}:
                 return copy.deepcopy(task)
             previous = copy.deepcopy(task)
             task.update(changes)
@@ -212,7 +220,7 @@ class Store:
             task = self.state["tasks"][ident]
             if task["status"] == "queued":
                 return self.update(ident, persist=True, status="cancelled", stage="已取消", message="未启动翻译", finished_at=time.time(), cancel_requested=True)
-            if task["status"] == "running":
+            if task["status"] == "running" and not task.get("saving"):
                 return self.update(ident, persist=True, cancel_requested=True, message="正在取消并回收工作进程…")
             return copy.deepcopy(task)
 

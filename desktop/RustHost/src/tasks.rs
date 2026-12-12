@@ -58,7 +58,9 @@ fn display(task: &Value) -> Value {
     let label = match status {
         "queued" => "等待中",
         "running" => "翻译中",
-        "done" => "翻译完成",
+        "done" if !text(&task["export_error"]).is_empty() => "保存未完成",
+        "done" if !rows(&task["saved_paths"]).is_empty() => "已保存",
+        "done" => "待保存",
         "cancelled" => "已取消",
         "failed" => "失败",
         _ => status,
@@ -79,7 +81,16 @@ fn display(task: &Value) -> Value {
             json!({"filename":filename(s),"fullPath":s,"format":format})
         })
         .collect();
+    let staged: Vec<_> = ["dual", "mono", "glossary"]
+        .iter()
+        .filter_map(|kind| {
+            let path = task["outputs"][*kind].as_str()?;
+            Some(json!({"kind":kind,"fullPath":path,"filename":filename(path)}))
+        })
+        .collect();
     json!({"id":task["id"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
+        "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
+        "requestedDirectory":text(&opts["export_dir"]),
         "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
         "stage":text(&task["stage"]),"error":text(&task["error"]),"progress":task["progress"],"terminal":terminal(task),
         "articleKey":format!("{}|{name}",text(&opts["source_directory"])),"articleTitle":title,
@@ -195,18 +206,16 @@ impl Tasks {
         s["hasGlossaryOutput"] = json!(t["outputs"]["glossary"].is_string());
         if self.selected_shape != shape {
             self.selected_shape = shape;
-            s["exportDirectory"] = if text(&options["export_dir"]).is_empty() {
-                s["saveDirectory"].clone()
-            } else {
-                options["export_dir"].clone()
-            };
-            s["exportToSource"] = json!(options["save_mode"] == "source");
+            // Previous exports keep their original paths. A new copy starts at the
+            // current saved preference, never the task's historical destination.
+            s["exportDirectory"] = s["defaultDirectory"].clone();
+            s["exportToSource"] = json!(s["savedToSource"] == true && !src.is_empty());
             s["exportDual"] = s["hasDualOutput"].clone();
             s["exportMono"] = s["hasMonoOutput"].clone();
             s["exportGlossary"] = s["hasGlossaryOutput"].clone();
         }
         s["canExport"] = json!(t["status"] == "done" && !export_kinds(s).is_empty());
-        s["canCancel"] = json!(task.is_some() && !terminal(t));
+        s["canCancel"] = json!(task.is_some() && !terminal(t) && t["saving"] != true);
         s["canRetry"] = json!(matches!(text(&t["status"]), "failed" | "cancelled"));
         s["exportDestination"] = if s["exportToSource"] == true {
             json!(src)

@@ -196,6 +196,8 @@ const data = {
               ],
               next: null,
             };
+          if (action === 'modelCalls' && data.grouped && !data.document)
+            value = { rows: [], next: null, groups: [{ id: 'file1', started: 1745600000, filename: state.files[0].filename, channel: state.activeChannelName, tasks: 2, count: 3, failures: 0 }] };
           if (action === 'selectChannel') {
             state.selectedChannel = data.id;
             const channel = state.channels.find((c) => c.id === data.id);
@@ -294,6 +296,11 @@ const data = {
           );
           await p.locator('[data-motion]').evaluate((el) => el.scrollTo(0, 0));
         }
+        if (index === 5) {
+          await button('查看调用').click();
+          await button('返回文件列表').click();
+          await button('查看调用').click();
+        }
         if (index === 3 || index === 5) {
           await button('展开详情').click();
           await p.waitForTimeout(400);
@@ -355,8 +362,8 @@ const data = {
       await p.getByRole('dialog').waitFor({ state: 'hidden' });
       for (const name of ['第二渠道', channel]) {
         await p.locator('main aside button').filter({ hasText: name }).click();
-        await button('使用所选渠道').click();
-        await p.locator('main aside button[aria-pressed=true]').filter({ hasText: '使用中' }).waitFor();
+        await button('切换到此渠道').click();
+        await p.locator('main aside button[aria-pressed=true]').locator('[aria-label="默认渠道"]').waitFor();
         await goto('翻译工作台');
         await p.locator('main aside p').filter({ hasText: name }).first().waitFor();
         assert(await p.locator('[data-motion]').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));

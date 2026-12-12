@@ -9,6 +9,26 @@ from pdf2zh_next.desktop import channels
 from pdf2zh_next.desktop.call_history import CallHistory
 
 
+def test_group_files_across_tasks_before_paging_and_keep_probes_separate(tmp_path):
+    db = CallHistory(tmp_path)
+    try:
+        ids = {"a": "file-one", "b": "file-one", "c": "file-two"}
+        for index, task in enumerate(["a", "c", "", "b", "a"]):
+            db.append("translation" if task else "test", "渠道", "m",
+                      {"started": index, "duration": 12, "status": "error" if index == 3 else "ok"},
+                      task, "同名.pdf" if task else "")
+        groups = db.by_document(ids, limit=1)["groups"]
+        assert [(g["id"], g["tasks"], g["count"], g["failures"]) for g in groups] == [
+            ("file-one", 2, 3, 1), ("probes", 0, 1, 0), ("file-two", 1, 1, 0)]
+        first = db.by_document(ids, "file-one", limit=2)
+        assert [r["id"] for r in first["rows"]] == [5, 4]
+        assert [r["id"] for r in db.by_document(ids, "file-one", first["next"])["rows"]] == [1]
+        assert [r["id"] for r in db.by_document(ids, "file-one", failures=True)["rows"]] == [4]
+        assert db.by_document(ids, "probes")["rows"][0]["kind"] == "test"
+    finally:
+        db.close()
+
+
 def test_bounded_history_paginates_filters_and_survives_restart(tmp_path):
     db = CallHistory(tmp_path)
     def append(n):

@@ -84,17 +84,28 @@ async fn batch() -> Result<()> {
             "{}",
             app.state["channelState"]
         );
-        app.test_command("saveChannel").await?;
+        let previous = app.state["activeChannelId"].clone();
+        app.test_command("saveProfile").await?;
+        assert_eq!(app.state["activeChannelId"], previous);
+        assert_ne!(app.state["selectedChannel"], previous);
+        app.test_command("activateChannel").await?;
+        assert_eq!(app.state["activeModel"], format!("test-{code}"));
         assert!(app.key.is_empty() && !app.state.to_string().contains("fixture-"));
     }
     let active = app.state["channels"][1]["id"].clone();
-    app.dispatch(req("selectChannel", json!({"id":active})))
+    app.dispatch(req("switchChannel", json!({"id":active})))
         .await?;
-    app.test_command("activateChannel").await?;
     assert_eq!(app.state["activeModel"], "test-a");
+    app.set("taskDirectory", json!(sandbox.join("过期目录")))
+        .await?;
     app.set("saveDirectory", json!(sandbox.join("自定义译文")))
         .await?;
     app.test_command("saveDirectory").await?;
+    assert_eq!(
+        app.state["workSaveDestination"],
+        json!(sandbox.join("自定义译文"))
+    );
+    assert_eq!(app.state["taskDirectory"], "");
     app.test_command("saveSettings").await?;
     app.set("useSourceDirectory", json!(true)).await?;
     app.set("mono", json!(false)).await?;
@@ -145,9 +156,19 @@ async fn batch() -> Result<()> {
         assert_eq!(task["options"]["channel_id"], active);
         assert_eq!(task["outputs"].as_object().unwrap().len(), 1);
         assert!(task["outputs"]["dual"].is_string());
+        assert_eq!(
+            rows(&task["saved_paths"]).len(),
+            1,
+            "{}",
+            task["export_error"]
+        );
+        assert!(PathBuf::from(text(&task["saved_paths"][0])).is_file());
         app.dispatch(req("selectTask", json!({"id":task["id"]})))
             .await?;
-        app.test_command("export").await?;
+        assert_eq!(
+            app.state["exportDirectory"],
+            json!(sandbox.join("自定义译文"))
+        );
         app.test_command("defaultExport").await?;
         app.test_command("export").await?;
         app.test_command("export").await?;
@@ -198,7 +219,7 @@ async fn batch() -> Result<()> {
         }
         fs::write(sandbox.join("round.txt"), round.to_string())?;
         app.set("autoTerms", json!(true)).await?;
-        app.set("useSourceDirectory", json!(true)).await?;
+        app.set("useSourceDirectory", json!(false)).await?;
         let mut request = req("import", Value::Null);
         request.file = Some(inputs[2].clone());
         app.dispatch(request).await?;
@@ -215,13 +236,44 @@ async fn batch() -> Result<()> {
         );
         assert_eq!(task["glossary_reused"] == true, round == 1);
         assert_eq!(app.state["tasks"][0]["glossaryReused"], round == 1);
-        app.dispatch(req("selectTask", json!({"id":task["id"]})))
-            .await?;
-        app.set("exportDual", json!(false)).await?;
-        app.set("exportMono", json!(false)).await?;
-        app.set("exportGlossary", json!(true)).await?;
-        app.test_command("export").await?;
+        assert_eq!(
+            rows(&task["saved_paths"]).len(),
+            2,
+            "{}",
+            task["export_error"]
+        );
+        for path in rows(&task["saved_paths"]) {
+            let path = PathBuf::from(text(path));
+            assert!(path.is_file() && path.starts_with(sandbox.join("自定义译文/含术语论文")));
+        }
     }
+    let groups = app
+        .dispatch(req("modelCalls", json!({"grouped":true})))
+        .await?
+        .unwrap();
+    assert_eq!(
+        rows(&groups["groups"]).len(),
+        4,
+        "three documents and probes"
+    );
+    let paper = rows(&groups["groups"])
+        .iter()
+        .find(|g| g["filename"] == "含术语论文.pdf")
+        .unwrap();
+    assert_eq!(paper["tasks"], 2);
+    let page = app
+        .dispatch(req(
+            "modelCalls",
+            json!({"grouped":true,"document":paper["id"]}),
+        ))
+        .await?
+        .unwrap();
+    assert!(!rows(&page["rows"]).is_empty());
+    assert!(
+        rows(&page["rows"])
+            .iter()
+            .all(|r| r["filename"] == "含术语论文.pdf")
+    );
     app.events.take().unwrap().abort();
     app.server.take().unwrap().stop().await;
     fs::write(
@@ -229,7 +281,8 @@ async fn batch() -> Result<()> {
         serde_json::to_vec_pretty(&json!({
             "tasks":4,"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
             "glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
-            "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,"source_and_custom_exports":6
+            "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,
+            "auto_saved_files":6,"manual_exports":4,"document_groups":3,"source_and_custom_exports":10
         }))?,
     )?;
     Ok(())

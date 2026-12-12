@@ -44,7 +44,7 @@ pub fn initial(home: &Path, stable: Option<&str>) -> Value {
         "serviceState":"正在启动本机翻译服务…","syncState":"等待服务","notice":"导入 PDF，确认语言和保存目录后开始翻译。",
         "effectivePolicy":"生效值将在服务就绪后显示","versionDescription":version,"canSubmit":false,
         "importBusy":false,"submitLabel":"开始翻译","batchSummary":"","languageSummary":"","workSaveDestination":"",
-        "pages":"","allPages":true,"dual":true,"mono":true,"autoTerms":false,"saveDirectory":"","taskDirectory":"","useSourceDirectory":false,
+        "pages":"","allPages":true,"dual":true,"mono":true,"autoTerms":false,"saveDirectory":"","defaultDirectory":"","taskDirectory":"","useSourceDirectory":false,"defaultToSource":false,"savedToSource":false,
         "source":"en","target":"zh-CN","languages":languages,"targets":rows(&languages)[1..],
         "channels":[],"selectedChannel":null,"activeChannelName":"等待服务","activeModel":"","activeChannelId":"","channelGuides":{},
         "channelName":"","channelState":"","service":"","services":[],"baseUrl":"","model":"","detectedModels":[],"apiKeyState":"","clearChannelKey":false,"keyReset":0,
@@ -93,7 +93,7 @@ pub fn derived(s: &mut Value) {
 }
 pub fn destination(s: &Value) -> &Value {
     if text(&s["taskDirectory"]).trim().is_empty() {
-        &s["saveDirectory"]
+        &s["defaultDirectory"]
     } else {
         &s["taskDirectory"]
     }
@@ -133,7 +133,14 @@ pub fn settings(s: &mut Value, v: &Value) {
 }
 pub fn prefs(s: &mut Value, v: &Value) {
     s["saveDirectory"] = v["download_dir"].clone();
-    s["useSourceDirectory"] = json!(v["save_mode"] == "source");
+    s["defaultDirectory"] = v["download_dir"].clone();
+    s["taskDirectory"] = json!("");
+    let source = v["save_mode"] == "source";
+    s["defaultToSource"] = json!(source);
+    s["savedToSource"] = json!(source);
+    s["useSourceDirectory"] = json!(source);
+    s["exportDirectory"] = v["download_dir"].clone();
+    s["exportToSource"] = json!(source && s["hasSourceDirectory"] == true);
 }
 pub fn assets(s: &mut Value, v: &Value) {
     let total = v["total_bytes"].as_f64().unwrap_or_default();
@@ -196,6 +203,20 @@ pub fn channels(s: &mut Value, key: &mut String, data: &Value) -> Result<u64> {
     select(s, key, id)?;
     Ok(active["revision"].as_u64().unwrap_or(1))
 }
+pub fn channel_dirty(s: &Value, key: &str) -> bool {
+    let Some(p) = by_id(rows(&s["channels"]), &s["selectedChannel"]) else {
+        return !key.is_empty()
+            || !text(&s["model"]).is_empty()
+            || !text(&s["baseUrl"]).is_empty()
+            || !matches!(text(&s["channelName"]), "" | "新渠道");
+    };
+    !key.is_empty()
+        || s["clearChannelKey"] == true
+        || s["channelName"] != p["name"]
+        || ["service", "baseUrl", "model"]
+            .iter()
+            .any(|field| s[*field] != p[*field])
+}
 pub fn draft(s: &Value, key: &str) -> Value {
     let mut data = json!({"id":s["selectedChannel"],"name":s["channelName"],"service":s["service"],"base_url":s["baseUrl"],"model":s["model"]});
     if s["clearChannelKey"] == true {
@@ -207,9 +228,9 @@ pub fn draft(s: &Value, key: &str) -> Value {
 }
 pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value) -> Result<()> {
     let limit = match name {
-        "dual" | "mono" | "autoTerms" | "allPages" | "useSourceDirectory" | "exportToSource"
-        | "exportDual" | "exportMono" | "exportGlossary" | "clearChannelKey" | "reduceMotion"
-        | "autoCheckUpdates" => 0,
+        "dual" | "mono" | "autoTerms" | "allPages" | "useSourceDirectory" | "defaultToSource"
+        | "exportToSource" | "exportDual" | "exportMono" | "exportGlossary" | "clearChannelKey"
+        | "reduceMotion" | "autoCheckUpdates" => 0,
         "pages" => 4000,
         "channelName" => 80,
         "service" => 100,
@@ -249,6 +270,9 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
         return Ok(());
     }
     match name {
+        "saveDirectory" => s["defaultToSource"] = json!(false),
+        "taskDirectory" if !text(v).trim().is_empty() => s["useSourceDirectory"] = json!(false),
+        "exportDirectory" if !text(v).trim().is_empty() => s["exportToSource"] = json!(false),
         "allPages" if *v == true => s["pages"] = json!(""),
         "service" => {
             ensure!(rows(&s["services"]).contains(v), "请选择有效服务。");

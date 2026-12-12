@@ -7,10 +7,12 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .storage import file_identity
+from .exports import Exports
 from .call_history import CallHistory
 from .paper_glossary import PaperGlossary
 
@@ -26,6 +28,7 @@ class Engine:
     def __init__(self, home, store):
         self.home = Path(home)
         self.store = store
+        self.exports = Exports(store)
         self.calls = CallHistory(self.home)
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-document")
 
@@ -37,6 +40,24 @@ class Engine:
         except Exception:
             self.store.fail(ident,"服务正在停止，任务未启动，请重试。")
             raise
+
+    def save_outputs(self, ident, options):
+        # The job stays active until each copy is checked and its receipt persisted.
+        # Disk IO must not hold the store lock or block progress on the UI thread.
+        problem = ""
+        try:
+            self.exports.save(
+                ident, options["export_dir"],
+                str(uuid.uuid5(uuid.NAMESPACE_URL, "pdfmathtranslate:auto:" + ident)),
+                alongside=options.get("save_mode") == "source", automatic=True,
+            )
+        except (ValueError, OSError, KeyError, RuntimeError):
+            problem = "自动保存未完成。请检查目录权限、路径长度和剩余空间，或更换目录保存。译文仍在暂存目录。"
+        self.store.update(
+            ident, persist=True, status="done", saving=False, export_error=problem,
+            stage="自动保存未完成" if problem else "已保存", message=problem or "译文已保存",
+            progress=100, finished_at=time.time(),
+        )
 
     def run(self, ident, settings, policy):
         if not self.store.start(ident): return
@@ -153,14 +174,22 @@ class Engine:
                 if not outputs:raise ValueError("翻译引擎未生成输出")
                 required={kind for kind,flag in (('dual','no_dual'),('mono','no_mono')) if flag in options and not options[flag]}
                 if not required.issubset(outputs):raise ValueError('翻译引擎没有生成全部勾选的 PDF 类型')
+            saving = False
             with self.store.lock:
                 cancelled = cancelled or self.store.get(ident)["cancel_requested"]
                 if cancelled:
                     self.store.update(ident, persist=True, status="cancelled", stage="已取消", message="任务与工作进程已回收", finished_at=time.time())
                 elif finished and not failure and child.returncode == 0:
-                    self.store.update(ident, persist=True, status="done", phase="finalizing", stage="翻译完成 · 待保存", message="产物已生成，请保存到所选目录", progress=100, outputs=outputs, finished_at=time.time())
+                    saving = options.get("auto_export") is True
+                    if saving:
+                        self.store.update(ident, persist=True, phase="finalizing", saving=True,
+                                          stage="正在保存译文", message="正在校验保存文件", progress=99, outputs=outputs)
+                    else:
+                        self.store.update(ident, persist=True, status="done", phase="finalizing", stage="翻译完成 · 待保存", message="产物已生成，请保存到所选目录", progress=100, outputs=outputs, finished_at=time.time())
                 else:
                     self.store.update(ident, persist=True, status="failed", stage="翻译失败", error=failure or "工作进程未正常完成，请检查服务、资源与 PDF 后重试。", message="可按原配置重试", worker_exit=child.returncode, worker_finish_received=bool(finished), finished_at=time.time())
+            if saving:
+                self.save_outputs(ident, options)
             if paper and not reused and extraction_complete and not cancelled and "glossary" in outputs:
                 paper.remember(outputs["glossary"])
         except Exception:

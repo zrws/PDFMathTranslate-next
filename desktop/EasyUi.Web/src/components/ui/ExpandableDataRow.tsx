@@ -178,14 +178,14 @@ export const ExpandableDataRow: React.FC<ExpandableDataRowProps> = ({
         return (
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-mono border border-emerald-500/20">
             <span className="w-1 h-1 rounded-full bg-emerald-400" />
-            {renderDetails ? '已完成' : 'Active'}
+            {renderDetails ? '已保存' : 'Active'}
           </span>
         );
       case 'pending':
         return (
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 text-[10px] font-mono border border-amber-500/20">
             <span className="w-1 h-1 rounded-full bg-amber-400" />
-            {renderDetails ? '等待中' : 'Pending'}
+            {renderDetails ? '待保存' : 'Pending'}
           </span>
         );
       case 'paused':

@@ -1,12 +1,12 @@
 export type Choice = {code: string; label: string};
 export type SavedFile = {filename: string; fullPath: string; format: string};
-export type Task = {id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; glossaryReused?:boolean; glossaryScope?:string};
+export type Task = {id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; glossaryReused?:boolean; glossaryScope?:string};
 export type Channel = {id:string; name:string; summary:string; service:string; model:string; apiKeySet:boolean};
 export type State = {
-  host?:'rust';
+  host?:'rust'; channelDirty?:boolean;
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
-  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; saveDirectory:string; taskDirectory:string; useSourceDirectory:boolean;
+  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
   activeChannelId:string; channelGuides:Record<string,{endpoint:boolean;key:boolean;model:boolean;probe:boolean;defaultUrl:string}>;
   channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;

@@ -123,6 +123,7 @@ impl App {
     fn publish(&mut self) {
         if self.connected {
             state::derived(&mut self.state);
+            self.state["channelDirty"] = json!(state::channel_dirty(&self.state, &self.key));
             self.tasks.selection(&mut self.state);
             self.output.emit(json!({"type":"state","data":self.state}));
         }

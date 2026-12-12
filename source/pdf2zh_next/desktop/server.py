@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.exceptions import RequestValidationError
 from .assets import Assets
 from .engine import Engine
-from .exports import Exports, directory
+from .exports import directory
 from .policy import effective_policy, apply_engine_budget
 from .runtime import DataOwner, migrate_config, migrate_history
 from .storage import Store, atomic_json, file_identity, fingerprint
@@ -47,7 +47,7 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
     if legacy_root: migrate_history(home, legacy_root, store)
     assets = Assets(home, store)
     engine = Engine(home, store)
-    exports = Exports(store)
+    exports = engine.exports
     channels = Channels(store)
     manager=legacy.ConfigManager()
     if manager._settings is None:manager.initialize_config(credential_resolver=channels.inject)
@@ -207,7 +207,12 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
     @app.post('/api/channels')
     def save_channel(payload:dict):
         with settings_lock:
+            current = channels.data()['active_id']
             data,row=channels.draft(payload,legacy.settings_payload()['services'])
+            if payload.get('activate') is False and row['id'] != current:
+                data['active_id'] = current
+                commit_settings(None, {}, data)
+                return {**channels.public(), 'saved_id': row['id']}
             return activate_channel(data,row)
 
     @app.post('/api/channels/{ident}/activate')
@@ -237,9 +242,16 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
         except PreviewDisconnected:raise HTTPException(499,'渠道探测已取消。')
 
     @app.get("/api/model-calls")
-    def model_calls(task_id: str = "", before: int = 0, limit: int = 100, failures: bool = False):
+    def model_calls(task_id: str = "", before: int = 0, limit: int = 100, failures: bool = False,
+                    grouped: bool = False, document: str = ""):
         if not 1 <= limit <= 200 or not 0 <= before <= 2**63-1 or len(task_id) > 80:
             raise HTTPException(400, "调用记录查询范围无效。")
+        if grouped and not task_id:
+            if len(document) > 80:
+                raise HTTPException(400, "文件标识无效。")
+            with store.lock:
+                identities = {k: v.get("file_sha256") for k, v in store.state["tasks"].items()}
+            return engine.calls.by_document(identities, document, before, limit, failures)
         return engine.calls.page(task_id, before, limit, failures)
 
     @app.get("/api/capabilities")
@@ -423,7 +435,7 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
         return result
 
     def request_fingerprint(payload, file_sha, parent):
-        values={k:payload[k] for k in ("lang_in","lang_out","pages","no_dual","no_mono","auto_term_extraction","watermark_output_mode","export_dir","save_mode","channel_id","channel_revision") if k in payload}
+        values={k:payload[k] for k in ("lang_in","lang_out","pages","no_dual","no_mono","auto_term_extraction","watermark_output_mode","export_dir","save_mode","channel_id","channel_revision","auto_export") if k in payload}
         for key in ("lang_in","lang_out"):
             if key in values: values[key]=legacy._normalize_lang(values[key])
         if "pages" in values: values["pages"]=re.sub(r"\s+","",values["pages"] or "")
@@ -455,11 +467,11 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
             selected=channels.get(payload.get('channel_id') or current['active_channel_id'])
             if 'channel_revision' in payload and payload['channel_revision']!=selected.get('revision',1):raise HTTPException(409,'渠道配置已改变，其余文件仍保留；请核对后重新提交。')
             current.update({k:selected[k] for k in ('service','model','base_url')})
-            for flag in ('no_dual','no_mono','auto_term_extraction'):
+            for flag in ('no_dual','no_mono','auto_term_extraction','auto_export'):
                 if flag in payload and not isinstance(payload[flag],bool):raise HTTPException(400,'输出与术语选项需为开关值。')
             if not isinstance(payload.get('pages',''),str):raise HTTPException(400,'页码范围需为文本，留空表示全部页面。')
             options = {"lang_in": legacy._normalize_lang(payload.get("lang_in")) or current["lang_in"], "lang_out": legacy._normalize_lang(payload.get("lang_out")) or current["lang_out"], "pages": payload.get("pages", ""), "no_dual": payload.get("no_dual", current["no_dual"]), "no_mono": payload.get("no_mono", current["no_mono"]), "auto_term_extraction": payload.get("auto_term_extraction", current["auto_term_extraction"]), "watermark_output_mode":payload.get("watermark_output_mode",current["watermark_output_mode"]), "export_dir": str(directory(payload.get("export_dir") or store.prefs()["download_dir"])), "resource_policy": current["effective_policy"], "engine": {k: current[k] for k in ("service", "base_url", "model")}}
-            options.update(channel_id=selected['id'],channel_name=selected['name'],channel_revision=selected.get('revision',1),source_directory=file.get('source_directory',''),save_mode=payload.get('save_mode',store.prefs().get('save_mode','custom')))
+            options.update(channel_id=selected['id'],channel_name=selected['name'],channel_revision=selected.get('revision',1),source_directory=file.get('source_directory',''),save_mode=payload.get('save_mode',store.prefs().get('save_mode','custom')),auto_export=payload.get('auto_export',False))
             if options['save_mode'] not in {'custom','source'}:raise HTTPException(400,'请选择有效的保存方式。')
             if options['save_mode']=='source':
                 if not options['source_directory']:raise HTTPException(400,'无法确定源文件目录，请重新从本地导入 PDF。')
@@ -519,7 +531,10 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
         if mode=='source':
             if not options.get('source_directory'):raise HTTPException(400,'该历史任务没有源目录，请选择另存目录或重新导入。')
             destination=options['source_directory']
-        return store.public(exports.save(ident,destination,payload['export_id'],alongside=mode=='source',kinds=payload.get('kinds')))
+        saved = exports.save(ident,destination,payload['export_id'],alongside=mode=='source',kinds=payload.get('kinds'))
+        if saved.get("export_error") and store.get(ident):
+            saved = store.update(ident, persist=True, export_error="")
+        return store.public(saved)
 
     @app.post("/api/export-receipts")
     def receipt(payload: dict): return exports.receipt(payload)

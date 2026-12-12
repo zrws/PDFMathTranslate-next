@@ -6,4 +6,4 @@
 
 本地工作台由 EasyUI 组件、React、Framer Motion 和 Lucide 构成。上游版本见 desktop/EasyUi.Web/upstream.json，许可见 easyui/EASYUI-LICENSE 和 easyui/THIRD-PARTY-LICENSES.txt。
 
-正式版源码与构建说明见 https://github.com/zrws/PDFMathTranslate-next/tree/v2.10.0/desktop/RustHost 。
+源码与构建说明见 https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop/desktop/RustHost 。

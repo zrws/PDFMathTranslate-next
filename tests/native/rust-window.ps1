@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Payload,
     [Parameter(Mandatory)][string]$Assets,
-    [Parameter(Mandatory)][string]$Sample
+    [Parameter(Mandatory)][string]$Sample,
+    [string]$WorkflowFixture
 )
 $ErrorActionPreference='Stop'
 $exe=(Resolve-Path -LiteralPath (Join-Path $Payload 'PDFMathTranslate.exe')).Path
@@ -14,6 +15,26 @@ $homeDir=Join-Path $box 'home'
 $dest=Join-Path $box '中文保存目录'
 New-Item -ItemType Directory -Path $dest,"$homeDir/.cache" | Out-Null
 Copy-Item -LiteralPath $Assets -Destination "$homeDir/.cache/babeldoc" -Recurse
+if($WorkflowFixture){
+    # Only use an isolated, completed rust-workflow.py run. Recreate a pre-auto-save
+    # result in a private copy and keep the original, verified outputs untouched.
+    $fixture=(Resolve-Path -LiteralPath $WorkflowFixture).Path
+    if(!(Test-Path -LiteralPath "$fixture/test.marker") -or (Split-Path $fixture -Leaf) -notlike 'rust-flow-*'){throw 'Use a workflow fixture'}
+    foreach($dir in 'config','.config','work'){Copy-Item -LiteralPath "$fixture/home/$dir" -Destination "$homeDir/$dir" -Recurse}
+    $config="$homeDir/config/desktop-state.json"
+    $copy=Get-Content $config -Raw|ConvertFrom-Json -AsHashtable
+    $paper=@($copy.tasks.Values | Where-Object {$_.filename -eq '含术语论文.pdf'} | Sort-Object created_at -Descending)
+    if($paper.Count -ne 2){throw 'Missing two paper versions'}
+    $old=$paper[-1]
+    $old.saved_paths=@()
+    $old.options.Remove('auto_export')
+    $copy.exports=@{}
+    $copy.receipts=@{}
+    foreach($entry in $copy.tasks.Values){
+        foreach($output in $entry.outputs.Values){$output.path=$output.path.Replace("$fixture\home\","$homeDir\")}
+    }
+    $copy|ConvertTo-Json -Depth 55 -Compress|Set-Content $config -Encoding utf8NoBOM
+}
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @'
 using System;
@@ -46,8 +67,12 @@ function Find-Control([string]$Name,[string]$Kind,[int]$Wait=45) {
 }
 function Invoke-Control([string]$Name,[string]$Kind='Button') {
     $item=Find-Control $Name $Kind
+    Invoke-Element $item
+}
+function Invoke-Element($item) {
     $pattern=$null
     if($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){$pattern.Invoke()}
+    elseif($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)){$pattern.Expand()}
     else{$item.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()}
 }
 function Save-Frame([string]$Name){
@@ -114,6 +139,49 @@ try{
     Set-DialogPath $dest
     Wait-Preference 'custom'
     Save-Frame 'settings'
+    if($WorkflowFixture){
+        Invoke-Control '文档输出' Hyperlink
+        Invoke-Control '*含术语论文*'
+        $null=Find-Control '查看版本' Button
+        $versions=@(Get-Controls|Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -eq '查看版本'})
+        if($versions.Count -ne 2){throw 'Missing version buttons'}
+        Invoke-Element $versions[-1]
+        $null=Find-Control '打开暂存目录' Button 12
+        $field=Find-Control '保存目录' Edit
+        if($field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $dest){throw 'Directory did not follow settings'}
+        Save-Frame 'legacy-version'
+        Invoke-Control '保存选中结果'
+        $null=Find-Control '所在目录' Button 15
+        $saved=Join-Path $dest '含术语论文/含术语论文_双语对照.pdf'
+        if((Get-FileHash -LiteralPath $saved).Hash -ne $old.outputs.dual.sha256){throw 'Saved PDF differs from selected version'}
+        Save-Frame 'saved-version'
+        Invoke-Control '模型渠道' Hyperlink
+        Invoke-Control '本地测试 b'
+        $null=Find-Control '切换到此渠道' Button
+        Save-Frame 'channel-options'
+        Invoke-Control '保存渠道'
+        $null=Find-Control '*已保存*本地测试 b*当前使用*本地测试 a*' Text 12
+        Invoke-Control '切换到此渠道'
+        $null=Find-Control '*已切换到*本地测试 b*' Text 12
+        $null=Find-Control 'test-b' Text 12
+        $state=Get-Content $config -Raw|ConvertFrom-Json
+        if(($state.channels.profiles|Where-Object id -eq $state.channels.active_id).model -ne 'test-b'){throw 'Active model was not persisted'}
+        $null=Find-Control '保存渠道' Button 10
+        Save-Frame 'default-model'
+        Invoke-Control '调用记录' Hyperlink
+        $null=Find-Control '查看调用' Button 18
+        $groups=@(Get-Controls|Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -eq '查看调用'})
+        if($groups.Count -lt 3){throw 'Missing document groups'}
+        Save-Frame 'documents'
+        Invoke-Control '查看调用'
+        $null=Find-Control '展开详情' Button 12
+        Invoke-Control '返回文件列表'
+        $null=Find-Control '查看调用' Button 12
+        $result=[ordered]@{passed=$true;sha256=(Get-FileHash $exe).Hash;version=$old.id;pdf=$saved;sha256_pdf=$old.outputs.dual.sha256;save_channel=$true;switch_channel=$true;groups=$groups.Count}
+        $result|ConvertTo-Json|Set-Content "$box/window.json"
+        $result
+        return
+    }
     Invoke-Control '翻译工作台' Hyperlink
     Invoke-Control '拖入要翻译的 PDF*'
     Set-DialogPath $samplePath
