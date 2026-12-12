@@ -26,7 +26,7 @@ pub fn fingerprint(w: u32, h: u32, classes: u32, rgb: &[u8]) -> [u8; 32] {
 fn slot(dir: &Path, k: &[u8; 32]) -> PathBuf {
     dir.join(format!("{:02x}{:x}.boxes", k[0], k[1] >> 4))
 }
-fn valid(data: &[f32], classes: u32) -> bool {
+pub(crate) fn valid(data: &[f32], classes: u32) -> bool {
     data.as_chunks::<6>().0.iter().all(|r| {
         r.iter().all(|x| x.is_finite() && x.abs() <= 65536.0)
             && r[0] <= r[2]

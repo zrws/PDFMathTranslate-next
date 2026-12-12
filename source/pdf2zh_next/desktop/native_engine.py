@@ -56,6 +56,31 @@ def _load():
             ct.c_size_t,
         )
         dll.math_tensor_v1.restype = ct.c_int
+        dll.math_tensor_plan_v2.argtypes = (
+            ct.c_uint32,
+            ct.c_uint32,
+            ct.POINTER(ct.c_uint32),
+        )
+        dll.math_tensor_plan_v2.restype = ct.c_int
+        dll.math_tensor_v2.argtypes = (
+            ct.c_uint32,
+            ct.c_uint32,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_size_t,
+        )
+        dll.math_tensor_v2.restype = ct.c_int
+        dll.math_detections_v1.argtypes = (
+            ct.c_uint32,
+            ct.c_uint32,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.c_uint32,
+        )
+        dll.math_detections_v1.restype = ct.c_int
         dll.math_term_zh_v1.argtypes = (
             ct.c_char_p,
             ct.c_size_t,
@@ -301,6 +326,7 @@ class Core:
 
     def _infer(self, model, image):
         """CPU only. Preserve image scale and restore the square coordinate frame."""
+        import cv2
         import numpy as np
         from babeldoc.docvision.base_doclayout import YoloResult
         from babeldoc.docvision.doclayout import OnnxModel
@@ -308,37 +334,59 @@ class Core:
         if type(model) is not OnnxModel:
             return model.predict(image)
         h, w = image.shape[:2]
-        if not h or not w:
+        if not 0 < min(h, w) <= max(h, w) <= 16384:
             return model.predict(image)
-        gain = 1024 / max(h, w)
-        rh, rw = round(h * gain), round(w * gain)
-        pix = model.resize_and_pad_image(image, new_shape=1024)
+
+        plan = (ct.c_uint32 * 4)()
+        if self.dll.math_tensor_plan_v2(w, h, plan) != 0:
+            return model.predict(image)
+        rw, rh, width, height = plan
+        # The renderer exposes a negative-stride BGR view over packed RGB.
+        # Resize the original RGB storage. Rust swaps planes while packing.
+        pix = cv2.resize(image[:, :, ::-1], (rw, rh), interpolation=cv2.INTER_LINEAR)
         if (
-            pix.shape != (1024, 1024, 3)
-            or pix.dtype != np.uint8
+            pix.dtype != np.uint8
             or not pix.flags.c_contiguous
+            or pix.shape != (rh, rw, 3)
         ):
             return model.predict(image)
-        tensor = np.empty(3 * 1024**2, dtype=np.float32)
-        crop = self.dll.math_tensor_v1(pix.ctypes.data, tensor.ctypes.data, rw, rh)
-        if crop < 0:
+        data = np.empty((1, 3, height, width), dtype=np.float32)
+        if self.dll.math_tensor_v2(
+            w, h, pix.ctypes.data, pix.size, data.ctypes.data, data.size
+        ):
             return model.predict(image)
-        dh, dw = (crop, 0) if h < w else (0, crop)
-        height, width = 1024 - 2 * dh, 1024 - 2 * dw
-        data = tensor[: 3 * height * width].reshape(1, 3, height, width)
+        del pix
+        rectangular = width != height
         try:
             pred = model.model.run(None, {"images": data})[0][0]
         except Exception:
-            if not crop:
+            if not rectangular:
                 raise
             _LOG.warning("Rectangular layout inference failed, retrying square input")
             return model.predict(image)
-        boxes = pred[pred[:, 4] > 0.25]
-        if len(boxes):
-            boxes[:, :4] += (dw, dh, dw, dh)
-            model.scale_boxes((1024, 1024), boxes[:, :4], image.shape[:2])
-        self.rectangular += int(crop > 0)
-        return [YoloResult(names=model._names, boxes_data=boxes)]
+        del data
+        if (
+            pred.dtype != np.float32
+            or pred.ndim != 2
+            or pred.shape[1] != 6
+            or not pred.flags.c_contiguous
+            or not pred.flags.aligned
+        ):
+            return model.predict(image)
+        boxes = np.empty((min(len(pred), _MAX_ROWS), 6), dtype=np.float32)
+        n = self.dll.math_detections_v1(
+            w,
+            h,
+            pred.ctypes.data,
+            len(pred),
+            boxes.ctypes.data,
+            len(boxes),
+            len(model._names),
+        )
+        if n < 0:
+            return model.predict(image)
+        self.rectangular += int(rectangular)
+        return [YoloResult(names=model._names, boxes_data=boxes[:n])]
 
     def fraction(self, stroke, formula):
         """Resolve a zero-area rule using only its local glyph geometry."""
