@@ -228,9 +228,9 @@ pub fn draft(s: &Value, key: &str) -> Value {
 }
 pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value) -> Result<()> {
     let limit = match name {
-        "dual" | "mono" | "autoTerms" | "allPages" | "useSourceDirectory" | "defaultToSource"
-        | "exportToSource" | "exportDual" | "exportMono" | "exportGlossary" | "clearChannelKey"
-        | "reduceMotion" | "autoCheckUpdates" => 0,
+        "dual" | "mono" | "autoTerms" | "rustLayout" | "allPages" | "useSourceDirectory"
+        | "defaultToSource" | "exportToSource" | "exportDual" | "exportMono" | "exportGlossary"
+        | "clearChannelKey" | "reduceMotion" | "autoCheckUpdates" => 0,
         "pages" => 4000,
         "channelName" => 80,
         "service" => 100,

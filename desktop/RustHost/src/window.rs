@@ -19,6 +19,7 @@ use windows::{
     core::{HSTRING, Interface, PCWSTR, PWSTR, w},
 };
 
+include!(concat!(env!("OUT_DIR"), "/easyui.rs"));
 const ENTRY: &str = "https://pdfmathtranslate.local/index.html";
 const WAKE: u32 = WM_APP + 1;
 thread_local! {
@@ -199,7 +200,6 @@ fn configure(
     host: HWND,
     view: &ICoreWebView2,
     env: ICoreWebView2Environment,
-    assets: &Path,
     tx: Sender<Message>,
 ) -> Result<()> {
     unsafe {
@@ -214,12 +214,6 @@ fn configure(
             .SetIsNonClientRegionSupportEnabled(true)?;
         settings.SetIsGeneralAutofillEnabled(false)?;
         settings.SetIsPasswordAutosaveEnabled(false)?;
-        view.cast::<ICoreWebView2_3>()?
-            .SetVirtualHostNameToFolderMapping(
-                w!("pdfmathtranslate.local"),
-                &HSTRING::from(assets.as_os_str()),
-                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
-            )?;
         let mut token = 0;
         view.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(|_, args| {
@@ -276,7 +270,13 @@ fn configure(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(a) = args {
                     let req = a.Request()?;
-                    if !read(|out| req.Uri(out)).is_ok_and(|s| local_resource(&s)) {
+                    let url=read(|out|req.Uri(out))?;
+                    if local_resource(&url) && let Some((mime,body))=resource(&url) {
+                        let stream=SHCreateMemStream(Some(body)).ok_or_else(windows::core::Error::from_thread)?;
+                        let headers=HSTRING::from(format!("Content-Type: {mime}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store"));
+                        let response=env.CreateWebResourceResponse(&stream,200,w!("OK"),&headers)?;
+                        a.SetResponse(&response)?;
+                    } else {
                         let denied =
                             env.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!(""))?;
                         a.SetResponse(&denied)?;
@@ -480,11 +480,7 @@ impl Output {
 
 pub fn run() -> Result<()> {
     let root = std::env::current_exe()?.parent().unwrap().to_owned();
-    let assets = root.join("easyui");
-    ensure!(
-        assets.join("index.html").is_file(),
-        "本地 EasyUI 组件缺失，请重新解压。"
-    );
+    ensure!(resource(ENTRY).is_some(), "构建时缺少 EasyUI 资源。");
     let home = crate::backend::home(&root)?;
     unsafe {
         let mutex = CreateMutexW(
@@ -540,7 +536,7 @@ pub fn run() -> Result<()> {
             id: window.0 as usize,
             tx: out,
         };
-        configure(window, &view, env, &assets, tx.clone())?;
+        configure(window, &view, env, tx.clone())?;
         let (shutdown, stop) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
             // ShellExecute and SHOpenFolderAndSelectItems run on the dispatcher thread.

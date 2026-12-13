@@ -218,6 +218,9 @@ async fn batch() -> Result<()> {
             .await?;
         }
         fs::write(sandbox.join("round.txt"), round.to_string())?;
+        if app.state["hasRustLayout"] == true {
+            app.set("rustLayout", json!(true)).await?;
+        }
         app.set("autoTerms", json!(true)).await?;
         app.set("useSourceDirectory", json!(false)).await?;
         let mut request = req("import", Value::Null);
@@ -274,15 +277,55 @@ async fn batch() -> Result<()> {
             .iter()
             .all(|r| r["filename"] == "含术语论文.pdf")
     );
+    // Repeat the same document with different output choices. Verify disk paths,
+    // not just the frontend flags, including the next version in each series.
+    fs::remove_file(sandbox.join("round.txt"))?;
+    app.set("autoTerms", json!(false)).await?;
+    app.set("mono", json!(true)).await?;
+    for dual in [false, true] {
+        app.set("dual", json!(dual)).await?;
+        let mut request = req("import", Value::Null);
+        request.file = Some(inputs[1].clone());
+        app.dispatch(request).await?;
+        state::derived(&mut app.state);
+        app.test_command("submit").await?;
+        app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
+        let task = &app.tasks.entries[0];
+        assert_eq!(task["status"], "done", "{}", task["error"]);
+        assert_eq!(task["outputs"]["dual"].is_string(), dual);
+        assert!(task["outputs"]["mono"].is_string());
+        let saved = rows(&task["saved_paths"]);
+        assert_eq!(saved.len(), if dual { 2 } else { 1 });
+        for name in saved {
+            let path = PathBuf::from(text(name));
+            assert!(path.is_file() && path.starts_with(sandbox.join("自定义译文")));
+        }
+    }
+    let preview = app.state["hasRustLayout"] == true;
+    if preview {
+        app.set("rustLayout", json!(true)).await?;
+        app.set("mono", json!(false)).await?;
+        let mut request = req("import", Value::Null);
+        request.file = Some(inputs[1].clone());
+        app.dispatch(request).await?;
+        state::derived(&mut app.state);
+        app.test_command("submit").await?;
+        app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
+        let task = &app.tasks.entries[0];
+        assert_eq!(task["status"], "done", "{}", task["error"]);
+        assert_eq!(rows(&task["saved_paths"]).len(), 1);
+        assert!(task["outputs"]["mono"].is_null());
+        assert!(text(&task["outputs"]["dual"]).contains(".no_watermark."));
+    }
     app.events.take().unwrap().abort();
     app.server.take().unwrap().stop().await;
     fs::write(
         sandbox.join("result.json"),
         serde_json::to_vec_pretty(&json!({
-            "tasks":4,"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
+            "rust_preview":preview,"tasks":6 + usize::from(preview),"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
             "glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
             "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,
-            "auto_saved_files":6,"manual_exports":4,"document_groups":3,"source_and_custom_exports":10
+            "auto_saved_files":9 + usize::from(preview),"manual_exports":4,"document_groups":3,"source_and_custom_exports":13 + usize::from(preview)
         }))?,
     )?;
     Ok(())

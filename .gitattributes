@@ -7,3 +7,6 @@ desktop/EasyUi.Web/src/lib/** -text
 desktop/EasyUi.Web/src/styles/tokens.css -text
 desktop/EasyUi.Web/tailwind.config.js -text
 desktop/EasyUi.Web/EASYUI-LICENSE -text
+
+build/patches/brayer-desktop.patch text eol=lf
+build/patches/babeldoc/0013-native-flow.patch text eol=lf

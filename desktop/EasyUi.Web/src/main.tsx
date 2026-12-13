@@ -226,6 +226,10 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
        <Toggle name="dual" label="双语对照" value={state.dual}/>
        <Toggle name="mono" label="仅译文" value={state.mono}/>
        <Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/>
+       {state.hasRustLayout&&state.allPages&&state.dual&&!state.mono&&state.source==='en'&&state.target==='zh-CN'&&<>
+         <Toggle name="rustLayout" label="优先试用 Rust 排版" value={!!state.rustLayout}/>
+         {state.rustLayout&&<p className={quiet}>生成无水印双语版。暂支持 OpenAI 兼容渠道，其他配置沿用兼容排版。请核对公式。</p>}
+       </>}
        {state.autoTerms&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
      </div>},
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
@@ -238,10 +242,10 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
      </div>},
   ];
   return <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
+    <div className="contents min-[900px]:grid min-[900px]:min-w-0 min-[900px]:grid-cols-[minmax(0,1fr)] min-[900px]:gap-5">
       <section aria-label="文件导入" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
         <SpotlightCard data-component="SpotlightCard" {...(state.reduceMotion||systemReduced?{onMouseMove:()=>{}}:{})} className={hasDocument?'rounded-2xl p-2 shadow-sm':'rounded-3xl border-white/70 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-slate-900/80 sm:p-4'}>
-        <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
+        <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-44 min-[900px]:[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
           variant={hasDocument?'compact':'standard'} disabled={!state.ready || state.importBusy} externalCompletedList
           dropIcon={hasDocument?undefined:<Files aria-hidden className="size-8 text-blue-600 dark:text-blue-300" strokeWidth={1.5}/>} dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
           uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div></SpotlightCard>
@@ -250,8 +254,8 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
         <div className="flex flex-wrap items-center justify-between gap-2"><Status task={task}/><Button variant="secondary" size="sm" onClick={()=>go('results')}>查看全部结果</Button></div>
         <FileActions key={task.id} task={task} compact/>
       </section>}
-      {hasDocument&&<Preview key={state.selectedFile || task?.id} state={state} task={task}/>}
       {task&&<section className="grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
+      {hasDocument&&<div className="order-last min-w-0 min-[900px]:order-none"><Preview key={state.selectedFile || task?.id} state={state} task={task}/></div>}
       {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
     </div>
     <aside id="translation-options" tabIndex={-1} aria-label="翻译设置" className="grid min-w-0 scroll-mt-24 grid-cols-1 content-start gap-6 rounded-3xl border border-border bg-surface p-5 shadow-sm sm:p-6">
@@ -378,7 +382,7 @@ function Results({state,task}:{state:State;task?:Task}) {
       {task.error&&<Alert tone="danger">{task.error}</Alert>}
       {task.status==='done'&&<>
         <FileActions task={task}/>
-        <h3 className="border-t border-border pt-4 text-sm font-semibold">{task.savedFiles.length?'另存一份':'保存译文'}</h3>
+        <SaveOptions saved={Boolean(task.savedFiles.length)}>
         <div className="flex flex-wrap gap-4">
           <Toggle name="exportDual" label="双语对照" value={state.exportDual} disabled={!state.hasDualOutput}/>
           <Toggle name="exportMono" label="仅译文" value={state.exportMono} disabled={!state.hasMonoOutput}/>
@@ -392,6 +396,7 @@ function Results({state,task}:{state:State;task?:Task}) {
           <Action name="defaultExport">使用默认目录</Action>
           <AsyncAction primary name="export" label="保存选中结果" busy="正在保存…" success="已保存" disabled={!state.canExport} onSuccess={()=>setFocus(task.id)}/>
         </div>
+        </SaveOptions>
       </>}
       <Button variant="ghost" size="sm" onClick={()=>document.getElementById('version-list')?.scrollIntoView({block:'start'})}>查看全部文章记录</Button>
     </section>}
@@ -463,14 +468,27 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
   </section></div>;
 }
 
+function SaveOptions({saved,children}:{saved:boolean;children:ReactNode}) {
+  if(!saved)return <><h3 className="border-t border-border pt-4 text-sm font-semibold">保存译文</h3>{children}</>;
+  return <SmoothAccordion items={[{id:'save',title:'另存一份',content:<div className="grid min-w-0 grid-cols-1 gap-4">{children}</div>}]}/>;
+}
+
 function Settings({state}:{state:State}) {
-  return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}<p className={quiet+' break-all'}>应用数据目录　{state.dataDirectory}</p></section>
-  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求数（QPS）" value={state.qps}/></div><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></section>
-  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action><Action name="downloadUpdate" disabled={!state.canDownloadUpdate}>下载更新</Action><Action name="installUpdate" disabled={!state.canInstallUpdate}>安装已校验的更新</Action></div></section>
+  const [details,setDetails]=useState(false);
+  const resources=<><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></>;
+  return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Button variant="ghost" onClick={()=>setDetails(true)}>数据与维护</Button></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}</section>
+  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求上限" value={state.qps}/></div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
+  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action>{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate">安装更新</Action>}</div></section></div>
   <div className="flex flex-wrap items-center justify-between gap-3">
     <AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
     {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
-  </div>
+  </div>  {details&&<Suspense fallback={null}><SettleModal open onClose={()=>setDetails(false)} title="数据与维护" size="lg">
+    <div className="grid max-h-[60vh] min-w-0 grid-cols-1 gap-4 overflow-y-auto wrap-anywhere">
+      <p>应用数据目录　{state.dataDirectory}</p>
+      <div className="flex flex-wrap gap-2"><Action name="resume">重试待同步操作</Action><Action name="dismissPending" variant="ghost">清除待同步记录</Action></div>
+      {resources}
+    </div>
+  </SettleModal></Suspense>}
   </div>;
 }
 
@@ -518,7 +536,7 @@ function App() {
   },[page,task?.terminal,firstResult]);
   if(!state)return <main className="grid h-dvh place-items-center bg-background text-text-primary"><Alert>正在连接本机翻译工作区…</Alert></main>;
   const title=navigation.find(item=>item.id===page)?.label;
-  const showNotice=state.notice && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
+  const showNotice=state.notice && !(task?.terminal && /^已加入 \d+ 份任务/.test(state.notice)) && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
   const reduced=state.reduceMotion||Boolean(systemReducedMotion);
   const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
   return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">

@@ -56,3 +56,19 @@ python -B build/seed-rust-assets.py --app $app --assets $babeldocCache
 - `cargo test --locked` 验证宿主逻辑。独立集成测试由 `python -B tests/native/rust-workflow.py --payload $app --assets $babeldocCache --test-exe $rustTestBinary` 启动，参数是 cargo test 输出中列出的测试程序路径。使用本地模拟的 OpenAI 兼容服务、隔离目录及真实 Python/BabelDOC。它不访问付费服务。
 - `tests/native/rust-window.ps1 -Payload $app -Assets $babeldocCache -Sample $pdf` 用 Windows UI Automation 操作桌面窗口。选择测试用长文件名 PDF，运行前关闭其他实例。
 - 用便携目录的 Python 设置 `PYTHONPATH` 指向 `uv-tools/pdf2zh-next/Lib/site-packages`，`USERPROFILE` 和 `HOME` 指向有离线资源的测试目录，再运行 `tests/native/babeldoc-layout.py` 和 `tests/native/babeldoc-legacy-formulas.py --font <cmmi10.ttf>`。字体使用 Matplotlib 自带的测试字体。用原 2.9.3 运行环境对照时添加 `--baseline`。
+
+## Rust 排版预览与全文对比
+
+构建便携目录时可额外指定 `-PreviewEngineWheel <BabelDOC 0.8.2 cp311-abi3-win_amd64 的 wheel 路径>`。脚本校验哈希并从固定提交构建 Brayer。预览依赖仅供本地验证，不能与 `-Iscc` 或 `-Stable` 合用。工作台选择英语到简体中文、全部页面、仅双语对照时，可在页码与输出中试用。自动术语提取支持与正文相同的 OpenAI 兼容渠道。自定义词表、单独术语渠道、其他输出与特殊排版参数等仍需兼容引擎。引擎在请求前选定，失败后不会自动在第二个引擎重复请求。
+
+Rust 核心负责文档排队、取消和保存状态判定、术语缓存校验。Python 控制服务继续管理持久化和兼容调用。按文章复用术语时会匹配论文摘要、语言、模型与排版参数。忽略缓存或使用外部词表时跳过复用。
+
+用预览目录的 Python 和上文的 PYTHONPATH，另备 psutil、SentencePiece、ONNX Runtime 和 PyMuPDF。将 `PDFMATH_BENCH_ROOT` 指向含 `papers` 和 `models` 的测试目录，使用 legacy-mt 的 OPUS-MT 英中量化模型与三篇公开论文。`$testHome` 为含 `.cache/babeldoc` 离线资源的隔离目录，`$results` 为新目录。
+
+```powershell
+$env:PDF2ZH_ORT_DYLIB="$app/uv-tools/pdf2zh-next/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"
+& $python -B tests/native/legacy-mt/brayer.py $results --home $testHome
+& $python -B tests/native/dual-engine-audit.py "$env:PDFMATH_BENCH_ROOT/papers" $results --render "$results/render" --check
+```
+
+逐篇清空译文缓存，计时含工作进程启动，不含模型预加载。峰值数组依次为工作进程、工作进程与本地模型服务的合计工作集字节数，每 100 毫秒采样。全文测量关闭自动提词，词表另用工作流测试验证。审查脚本检查译文侧的数学字体字形、公式截图、已知漏译标题和占位符。连续六个相同拉丁单词只提示复核，可能来自参考文献。上述检查不能判定译文语义是否准确。

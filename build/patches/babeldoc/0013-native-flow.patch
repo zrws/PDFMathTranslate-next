@@ -1,0 +1,53 @@
+diff --git a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+--- a/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
++++ b/babeldoc/format/pdf/document_il/midend/paragraph_finder.py
+@@ -443,6 +443,16 @@
+             paragraphs.extend(page.pdf_paragraph)
+             page.pdf_paragraph = []
+ 
++        native = getattr(self.translation_config, "native_math", None)
++        if getattr(native, "flow_counts", None) is not None:
++            from pdf2zh_next.desktop.native_flow import group_page
++            grouped = group_page(native, self, page, layout_index, layout_map)
++            if grouped is not None:
++                paragraphs.extend(grouped)
++                for para in paragraphs:
++                    self.update_paragraph_data(para)
++                return paragraphs
++
+         char_areas = [
+             (char.visual_bbox.box.x2 - char.visual_bbox.box.x)
+             * (char.visual_bbox.box.y2 - char.visual_bbox.box.y)
+diff --git a/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py b/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
+--- a/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
++++ b/babeldoc/format/pdf/document_il/midend/styles_and_formulas.py
+@@ -459,6 +459,13 @@
+         if not line or not line.pdf_character:
+             return [], first_is_bullet_so_far
+ 
++        native = getattr(self.translation_config, "native_math", None)
++        if getattr(native, "flow_counts", None) is not None:
++            from pdf2zh_next.desktop.native_flow import classify
++            result = classify(native, self, line.pdf_character, formula_font_ids, first_is_bullet_so_far)
++            if result is not None:
++                return result
++
+         first_is_bullet = first_is_bullet_so_far
+         in_formula_state = False
+         in_corner_mark_state = False
+diff --git a/babeldoc/format/pdf/document_il/backend/pdf_creater.py b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+--- a/babeldoc/format/pdf/document_il/backend/pdf_creater.py
++++ b/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+@@ -849,6 +849,12 @@
+         """Render sorted render units to appropriate draw streams."""
+         # Sort render units by (render_order, sub_render_order)
+         sorted_units = sorted(render_units, key=lambda unit: unit.get_sort_key())
++
++        native = getattr(self.translation_config, "native_math", None)
++        if getattr(native, "flow_counts", None) is not None:
++            from pdf2zh_next.desktop.native_flow import write_units
++            write_units(native, sorted_units, context, page_op, xobj_draw_ops)
++            return
+ 
+         for unit in sorted_units:
+             # Determine which draw_op to use based on xobj_id

@@ -8,6 +8,7 @@ import threading
 import uuid
 from pathlib import Path
 
+from .native_engine import transfer
 from .storage import file_identity, fingerprint
 
 
@@ -140,14 +141,30 @@ class Exports:
     def _copy(source, target, identity):
         if target.exists(): raise ValueError("目标文件已存在，请重新选择版本。")
         partial = target.with_name("."+uuid.uuid4().hex+".partial")
+        expected = {k: identity[k] for k in ("size_bytes", "sha256")}
+        created = False
         try:
-            with source.open("rb") as src, partial.open("xb") as dest:
-                shutil.copyfileobj(src, dest, length=1024*1024)
-                dest.flush()
-                os.fsync(dest.fileno())
-            if file_identity(partial) != {k: identity[k] for k in ("size_bytes", "sha256")}: raise ValueError("文件校验失败，未提交保存。")
-            # Same-volume hard link is atomic and refuses replacement on Windows/Linux.
-            if os.name == "nt": os.rename(partial, target)  # Windows refuses replacement, including FAT/SMB.
-            else: os.link(partial, target)
+            with source.open("rb", buffering=0) as src, partial.open("xb", buffering=0) as dest:
+                created = True
+                copied = transfer(src, dest)
+                if copied is None:
+                    while chunk := src.read(1024 * 1024):
+                        remaining = memoryview(chunk)
+                        while remaining:
+                            count = dest.write(remaining)
+                            if not count:
+                                raise OSError("写入保存文件失败。")
+                            remaining = remaining[count:]
+                    os.fsync(dest.fileno())
+                elif copied != expected:
+                    raise ValueError("文件校验失败，未提交保存。")
+            if file_identity(partial) != expected:
+                raise ValueError("文件校验失败，未提交保存。")
+            # Publish only the verified file. Neither operation replaces an existing target.
+            if os.name == "nt":
+                os.rename(partial, target)
+            else:
+                os.link(partial, target)
         finally:
-            partial.unlink(missing_ok=True)
+            if created:
+                partial.unlink(missing_ok=True)

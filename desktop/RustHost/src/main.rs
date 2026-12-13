@@ -91,7 +91,11 @@ struct App {
 impl App {
     fn new(root: PathBuf, home: PathBuf, tx: Sender<Message>, output: Output) -> Self {
         let stable = update::stable(&root);
-        let state = state::initial(&home, stable.as_deref());
+        let mut state = state::initial(&home, stable.as_deref());
+        state["hasRustLayout"] = json!(stable.is_none() && root.join(
+            "uv-tools/pdf2zh-next/Lib/site-packages/pdf2zh_next/desktop/rust-preview/enabled"
+        ).is_file());
+        state["rustLayout"] = json!(false);
         Self {
             root,
             home,

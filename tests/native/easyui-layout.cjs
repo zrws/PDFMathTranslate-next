@@ -305,6 +305,13 @@ const data = {
           await button('展开详情').click();
           await p.waitForTimeout(400);
         }
+        if (index === 6) {
+          await button('数据与维护').click();
+          const dialog = p.getByRole('dialog', {name:'数据与维护'});
+          await dialog.getByText(/应用数据目录/).waitFor({timeout:3000});
+          await p.keyboard.press('Escape');
+          await dialog.waitFor({state:'hidden',timeout:3000});
+        }
         if (index === 1) await p.locator('[data-component="ExpandableDataRow"] button').first().click();
         const r = await p.evaluate(() => {
           const sc = document.querySelector('[data-motion]'),

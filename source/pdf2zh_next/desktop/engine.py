@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .storage import file_identity
+from .native_jobs import NativeQueue, core, transition
 from .exports import Exports
 from .call_history import CallHistory
 from .paper_glossary import PaperGlossary
@@ -24,13 +25,67 @@ def chinese_stage(stage):
     return "处理文档"
 
 
+def worker_command(settings, *, restored=False):
+    """Preview payloads opt in by shipping a marker beside the pinned worker.
+    Choose once before any model request. Never retry a paid job on another engine.
+    """
+    legacy = [sys.executable, "-u", "-m", "pdf2zh_next.desktop.worker", "--translate"]
+    here = Path(__file__).resolve().parent
+    preview = here / "rust-preview"
+    if not (preview / "enabled").is_file() or preview.is_symlink():
+        return legacy
+    tr = settings["translation"]
+    pdf = settings["pdf"]
+    service = settings.get("translate_engine_settings") or {}
+    # Existing per-paper glossary, CSV and term extraction behavior is mandatory.
+    extract = not tr.get("no_auto_extract_glossary")
+    separate = settings.get("term_extraction_engine_settings")
+    if ((extract and ((separate and separate != service) or tr.get("term_qps") or tr.get("term_pool_max_workers")))
+            or (tr.get("glossaries") and not restored)
+            or tr.get("save_auto_extracted_glossary") or tr.get("rpc_doclayout")
+            or pdf.get("watermark_output_mode") != "no_watermark"):
+        return legacy
+    worker = preview / "pdfmath-brayer.exe"
+    if (worker.is_file() and not worker.is_symlink()
+            and service.get("translate_engine_type") == "OpenAICompatible"
+            and service.get("openai_compatible_model") and service.get("openai_compatible_api_key")
+            and service.get("openai_compatible_base_url")
+            and tr.get("lang_in") == "en" and tr.get("lang_out") == "zh-CN"
+            and not tr.get("primary_font_family") and not tr.get("custom_system_prompt")
+            and pdf.get("no_mono") and pdf.get("no_dual") is False
+            and not any(pdf.get(k) for k in (
+                "pages", "use_alternating_pages_dual", "dual_translate_first", "enhance_compatibility",
+                "max_pages_per_part", "only_include_translated_page", "ocr_workaround",
+                "auto_enable_ocr_workaround", "skip_scanned_detection", "skip_clean",
+                "formular_font_pattern", "formular_char_pattern", "split_short_lines",
+                "disable_rich_text_translate", "skip_formula_offset_calculation",
+                "no_merge_alternating_line_numbers", "no_remove_non_formula_lines"))
+            and pdf.get("non_formula_line_iou_threshold", .9) == .9
+            and pdf.get("figure_table_protection_threshold", .9) == .9):
+        from urllib.parse import urlsplit
+
+        url = urlsplit(service["openai_compatible_base_url"])
+        if (url.hostname and not (url.username or url.password or url.query or url.fragment)
+                and not url.path.rstrip("/").endswith("/chat/completions")
+                and (url.scheme == "https" or (url.scheme == "http"
+                     and url.hostname in {"127.0.0.1", "localhost", "::1"}))):
+            return [str(worker)]
+    if extract or restored:
+        return legacy
+    # 0.8.2 explicitly ignores the old RapidOCR table option.
+    if (not pdf.get("translate_table_text", True)
+            and (preview / "babeldoc/_rust_il.pyd").is_file()):
+        return [*legacy, "--rust-il"]
+    return legacy
+
+
 class Engine:
     def __init__(self, home, store):
         self.home = Path(home)
         self.store = store
         self.exports = Exports(store)
         self.calls = CallHistory(self.home)
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-document")
+        self.executor = NativeQueue() if core() else ThreadPoolExecutor(max_workers=1, thread_name_prefix="desktop-document")
 
     def submit(self, ident, settings, policy):
         def observed(future):
@@ -40,6 +95,12 @@ class Engine:
         except Exception:
             self.store.fail(ident,"服务正在停止，任务未启动，请重试。")
             raise
+
+    def cancel(self, ident):
+        task = self.store.cancel(ident)
+        if task["status"] == "cancelled" and isinstance(self.executor, NativeQueue):
+            self.executor.discard(ident)
+        return task
 
     def save_outputs(self, ident, options):
         # The job stays active until each copy is checked and its receipt persisted.
@@ -89,7 +150,16 @@ class Engine:
                 }}
                 self.store.update(ident, persist=True, glossary_reused=True, glossary_scope=scope,
                                   stage="复用论文术语表", message="已加载本篇论文词表，跳过重复提取")
-            child = subprocess.Popen([sys.executable, "-u", "-m", "pdf2zh_next.desktop.worker", "--translate"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=0x08000000 if os.name == "nt" else 0)
+            command = worker_command(settings, restored=bool(reused))
+            environment = None
+            if len(command) == 1:
+                environment = os.environ.copy()
+                runtime = Path(__file__).resolve().parents[2] / "onnxruntime/capi/onnxruntime.dll"
+                environment.update(PDF2ZH_NO_BRIEF="1", PDF2ZH_TERMS="0" if settings["translation"]["no_auto_extract_glossary"] else "1",
+                                   PDF2ZH_NO_BATCH="0",
+                                   PDF2ZH_ORT_DYLIB=str(runtime),
+                                   RAYON_NUM_THREADS=str(policy["local_compute_threads"]))
+            child = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=0x08000000 if os.name == "nt" else 0)
             started=time.monotonic();last_event=started;engine_started=False
             def write_input():
                 try:
@@ -176,11 +246,14 @@ class Engine:
                 if not required.issubset(outputs):raise ValueError('翻译引擎没有生成全部勾选的 PDF 类型')
             saving = False
             with self.store.lock:
-                cancelled = cancelled or self.store.get(ident)["cancel_requested"]
-                if cancelled:
+                current = self.store.get(ident)
+                cancelled = cancelled or current["cancel_requested"]
+                decision = transition(3, current, finished and not failure and child.returncode == 0,
+                                      current["options"].get("auto_export") is True)
+                if cancelled or decision == 4:
                     self.store.update(ident, persist=True, status="cancelled", stage="已取消", message="任务与工作进程已回收", finished_at=time.time())
-                elif finished and not failure and child.returncode == 0:
-                    saving = options.get("auto_export") is True
+                elif decision in (6, 7):
+                    saving = decision == 6
                     if saving:
                         self.store.update(ident, persist=True, phase="finalizing", saving=True,
                                           stage="正在保存译文", message="正在校验保存文件", progress=99, outputs=outputs)

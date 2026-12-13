@@ -58,6 +58,16 @@ impl App {
         let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
             "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
             "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
+        if s["hasRustLayout"] == true
+            && s["rustLayout"] == true
+            && s["dual"] == true
+            && s["mono"] == false
+            && s["allPages"] == true
+            && s["source"] == "en"
+            && s["target"] == "zh-CN"
+        {
+            payload["watermark_output_mode"] = json!("no_watermark");
+        }
         let batch = rows(&s["files"]).to_owned();
         self.tasks.batch.clear();
         self.state["submitting"] = json!(true);
@@ -119,7 +129,7 @@ impl App {
             &mut self.state,
             &api.send(Method::PUT, "api/prefs", &data, None).await?,
         );
-        self.state["notice"] = json!("保存方式与默认目录已保存并读回。");
+        self.state["notice"] = json!("已保存默认目录和保存方式。");
         Ok(())
     }
     async fn save_settings(&mut self, api: &Api) -> Result<()> {
@@ -137,7 +147,7 @@ impl App {
             &api.send(Method::PUT, "api/settings", &body, None).await?,
         );
         state::prefs(&mut self.state, &api.get("api/prefs").await?);
-        self.state["notice"] = json!("设置已保存，并已读回后端实际生效值。");
+        self.state["notice"] = json!("设置已保存。");
         Ok(())
     }
     async fn channel(&mut self, api: &Api, name: &str) -> Result<()> {

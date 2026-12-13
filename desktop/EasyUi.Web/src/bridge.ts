@@ -6,7 +6,7 @@ export type State = {
   host?:'rust'; channelDirty?:boolean;
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
-  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
+  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; hasRustLayout?:boolean; rustLayout?:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
   activeChannelId:string; channelGuides:Record<string,{endpoint:boolean;key:boolean;model:boolean;probe:boolean;defaultUrl:string}>;
   channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;

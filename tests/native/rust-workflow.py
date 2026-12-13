@@ -34,6 +34,9 @@ def main():
                ALL_PROXY="http://127.0.0.1:9", NO_PROXY="127.0.0.1,localhost,::1")
     for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"):
         env[key] = str(home)
+    # Exercise the packaged DLL and the compatibility path with identical inputs.
+    subprocess.run([python, Path(__file__).with_name("export-parity.py").resolve()],
+                   cwd=sandbox, env=env, check=True)
     names = ["多页论文", "Chen_DSL-FIQA_Assessing_Facial_Image_Quality_via_Dual-Set_Degradation_Learning_and_CVPR_2024_paper", "含术语论文"]
     inputs = [str(sandbox / "论文" / (name + ".pdf")) for name in names]
     (sandbox / "inputs.json").write_text(json.dumps(inputs), encoding="utf8")
@@ -127,7 +130,14 @@ for n, path in enumerate(sys.argv[1:]):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
         counts = dict(connection.execute("SELECT kind,COUNT(*) FROM calls GROUP BY kind"))
     assert counts["translation"] > 0 and counts["test"] == counts["discovery"] == 2
+    preview = (payload / "uv-tools/pdf2zh-next/Lib/site-packages/pdf2zh_next/desktop/rust-preview/enabled").is_file()
+    if preview:
+        assert counts.get("terminology") == terms[0], counts
     assert len(calls) == sum(counts.values())
+    assert result["rust_preview"] == preview
+    if preview:
+        assert len(list(home.rglob("brayer-work"))) >= 3, "Rust task or glossary bypassed"
+        assert len(list(home.rglob("terms.csv"))) == 1, "expected one Rust extraction across restart"
     audit = """
 from pathlib import Path
 import pymupdf,json
@@ -137,9 +147,15 @@ for path in Path('.').rglob('*_双语对照*.pdf'):
         assert len(doc)>=(7 if '多页' in path.stem else 1)
         assert all(any('\\u4e00'<=ch<='\\u9fff' for ch in page.get_text()) for page in doc)
         rows.append({'pages':len(doc),'every_page_chinese':True})
-assert len(rows)==8,rows
+assert len(rows)==EXPECTED,rows
+mono = list(Path("自定义译文").rglob("*_译文*.pdf"))
+assert len(mono)==2 and any(p.stem.endswith("_译文_第2版") for p in mono),mono
+for path in mono:
+    with pymupdf.open(path) as doc:
+        assert len(doc)==1 and any("\\u4e00"<=ch<="\\u9fff" for ch in doc[0].get_text())
 print(json.dumps(rows))
 """
+    audit = audit.replace("EXPECTED", str(9 + int(preview)))
     result.update(provider_calls=counts, pdfs=json.loads(subprocess.check_output(
         [python, "-c", audit], cwd=sandbox, env=env)))
     (sandbox / "verified.json").write_text(json.dumps(result, indent=2), encoding="utf8")

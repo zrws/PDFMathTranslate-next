@@ -577,6 +577,10 @@ def attach(config, *, ignore_cache=False):
     if dll is None:
         return None
     core = Core(dll)
+    if not config.ocr_workaround:
+        from .native_flow import enable
+
+        enable(core)
     config.native_math = core
     if ignore_cache or config.debug:
         return core
@@ -607,3 +611,34 @@ def attach(config, *, ignore_cache=False):
     )
     config.doc_layout_model = local
     return core
+
+
+@functools.lru_cache(maxsize=1)
+def _transfer():
+    dll = _load()
+    if dll is None or not hasattr(dll, "math_transfer_v1"):
+        return None
+    fn = dll.math_transfer_v1
+    fn.argtypes = (ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_uint64), ct.POINTER(ct.c_ubyte))
+    fn.restype = ct.c_int
+    return fn
+
+
+def transfer(source, target=None):
+    """Fresh, unbuffered files only. Never retry a partly written destination."""
+    fn = _transfer()
+    if fn is None:
+        return None
+    import msvcrt
+
+    size = ct.c_uint64()
+    digest = (ct.c_ubyte * 32)()
+    status = fn(
+        msvcrt.get_osfhandle(source.fileno()),
+        None if target is None else msvcrt.get_osfhandle(target.fileno()),
+        ct.byref(size),
+        digest,
+    )
+    if status:
+        raise ct.WinError(status)
+    return {"size_bytes": size.value, "sha256": bytes(digest).hex()}

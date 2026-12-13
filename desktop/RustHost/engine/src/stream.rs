@@ -272,6 +272,25 @@ impl Parser<'_> {
     }
 }
 
+/// Safe entry for the standalone page interpreter.
+#[allow(dead_code)]
+pub(crate) fn decode_rows(data: &[u8]) -> Option<(Vec<Row>, Vec<u8>)> {
+    if data.len() > MAX_BYTES {
+        return None;
+    }
+    let mut rows = vec![[0; 3]; data.len().min(MAX_ROWS)];
+    let mut decoded = vec![0; data.len()];
+    let n = Parser {
+        src: data,
+        pos: 0,
+        decoded: &mut decoded,
+        used: 0,
+    }
+    .parse(&mut rows)?;
+    rows.truncate(n);
+    Some((rows, decoded))
+}
+
 /// # Safety
 /// src and decoded each span n bytes. rows spans cap initialized writable
 /// aligned triples. No buffers overlap, and they live only for this call.

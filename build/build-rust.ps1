@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$RuntimePayload,
     [Parameter(Mandatory)][string]$CacheRoot,
     [string]$Iscc,
+    [string]$PreviewEngineWheel,
     [switch]$Stable,
     [switch]$ReuseWebModules
 )
@@ -11,6 +12,10 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $payload=(Resolve-Path -LiteralPath $RuntimePayload).Path
+if ($PreviewEngineWheel) {
+    if ($Stable -or $Iscc) { throw 'Preview engines are for local builds only.' }
+    $PreviewEngineWheel=(Resolve-Path -LiteralPath $PreviewEngineWheel).Path
+}
 if ($Iscc) { $Iscc=(Resolve-Path -LiteralPath $Iscc).Path }
 if (![IO.Path]::IsPathFullyQualified($CacheRoot) -or $CacheRoot -match '^C:' -or $repo -match '^C:') {
     throw '请将源码和构建缓存放在非 C 盘，缓存路径使用绝对路径。'
@@ -30,6 +35,7 @@ Set-Location -LiteralPath $repo
 $source=git rev-parse HEAD
 $prefix='rust-preview-'
 $stageOptions=@()
+if ($PreviewEngineWheel) { $stageOptions+=@('--preview-engines',$PreviewEngineWheel) }
 if ($Stable) {
     if (!$Iscc -or (git status --porcelain -uno)) { throw '正式版需要指定 ISCC 和已提交的源码。' }
     $prefix='rust-stable-'
@@ -39,6 +45,11 @@ $id=$prefix+[guid]::NewGuid().ToString('N').Substring(0,10)
 $out=Join-Path $repo "dist/$id"
 New-Item -ItemType Directory -Path $out | Out-Null
 Write-Output $out
+Push-Location desktop/EasyUi.Web
+try {
+    if (!$ReuseWebModules -or !(Test-Path node_modules)) { npm.cmd ci --no-audit --no-fund }
+    npm.cmd run build
+} finally { Pop-Location }
 Push-Location desktop/RustHost
 try {
     if (!((rustc -vV) -contains 'host: x86_64-pc-windows-gnu')) { throw '需要 Rust Windows GNU x64 工具链。' }
@@ -46,11 +57,6 @@ try {
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked
     cargo build --release --locked
-} finally { Pop-Location }
-Push-Location desktop/EasyUi.Web
-try {
-    if (!$ReuseWebModules -or !(Test-Path node_modules)) { npm.cmd ci --no-audit --no-fund }
-    npm.cmd run build
 } finally { Pop-Location }
 python -B build/stage-rust.py --payload $payload --binary "$env:CARGO_TARGET_DIR/release/PDFMathTranslate.exe" --out $out @stageOptions
 $report=Get-Content -LiteralPath "$out/build-report.json" -Raw | ConvertFrom-Json -AsHashtable

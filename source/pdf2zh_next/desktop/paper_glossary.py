@@ -89,15 +89,21 @@ class PaperGlossary:
                 entry = self._entry(pages)
                 if entry.stat().st_size > 2 * MAX_CSV:
                     continue
-                record = json.loads(entry.read_text(encoding="utf-8"))
-                if not isinstance(record, dict) or record.get("key") != entry.stem:
-                    continue
-                text = record.get("csv")
-                if not isinstance(text, str):
-                    continue
-                data = text.encode("utf-8")
-                if hashlib.sha256(data).hexdigest() != record.get("sha256") or not _valid_csv(data, self.language):
-                    continue
+                from .native_jobs import core, restore_csv
+                if core():
+                    data = restore_csv(entry.read_bytes(), entry.stem, self.language)
+                    if not data or not _valid_csv(data, self.language):
+                        continue
+                else:
+                    record = json.loads(entry.read_text(encoding="utf-8"))
+                    if not isinstance(record, dict) or record.get("key") != entry.stem:
+                        continue
+                    text = record.get("csv")
+                    if not isinstance(text, str):
+                        continue
+                    data = text.encode("utf-8")
+                    if hashlib.sha256(data).hexdigest() != record.get("sha256") or not _valid_csv(data, self.language):
+                        continue
                 # Same glossary name as BabelDOC's own automatic glossary, including
                 # when the body translator builds its prompt and translation cache key.
                 target = owned_path(self.home, self.home / "work/outputs" / ident / "auto_extracted_glossary.csv")

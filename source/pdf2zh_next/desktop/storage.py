@@ -43,7 +43,12 @@ def fingerprint(value):
 def file_identity(path):
     digest = hashlib.sha256()
     size = 0
-    with Path(path).open("rb") as stream:
+    from .native_engine import transfer
+
+    with Path(path).open("rb", buffering=0) as stream:
+        identity = transfer(stream)
+        if identity is not None:
+            return identity
         for chunk in iter(lambda: stream.read(1024*1024), b""):
             size += len(chunk)
             digest.update(chunk)
@@ -211,16 +216,19 @@ class Store:
     def start(self, ident):
         with self.lock:
             task = self.state["tasks"][ident]
-            if task["status"] != "queued" or task["cancel_requested"]: return False
+            from .native_jobs import transition
+            if not transition(1, task): return False
             self.update(ident, persist=True, status="running", phase="preparing", stage="准备翻译引擎", message="按任务配置加载翻译引擎")
             return True
 
     def cancel(self, ident):
         with self.lock:
             task = self.state["tasks"][ident]
-            if task["status"] == "queued":
+            from .native_jobs import transition
+            action = transition(2, task)
+            if action == 2:
                 return self.update(ident, persist=True, status="cancelled", stage="已取消", message="未启动翻译", finished_at=time.time(), cancel_requested=True)
-            if task["status"] == "running" and not task.get("saving"):
+            if action == 3:
                 return self.update(ident, persist=True, cancel_requested=True, message="正在取消并回收工作进程…")
             return copy.deepcopy(task)
 

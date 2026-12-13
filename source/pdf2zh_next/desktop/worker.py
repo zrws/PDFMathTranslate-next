@@ -118,6 +118,12 @@ def assets():
 
 if __name__ == "__main__":
     if "--translate" in sys.argv:
+        if "--rust-il" in sys.argv:
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "rust-preview"))
+            import babeldoc
+            from babeldoc import _rust_il
+            if babeldoc.__version__ != "0.8.2":
+                raise RuntimeError("Unexpected Rust core version")
         boot = json.loads(sys.stdin.readline())
         translate(boot["settings"], boot["file"], boot["policy"], JsonPipe(boot["event_nonce"]), CancellationInput())
     else:

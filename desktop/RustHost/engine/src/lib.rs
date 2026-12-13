@@ -2,10 +2,13 @@
 //! The host owns the buffers. No pointers, document text or pixels are retained.
 mod cache;
 mod cluster;
+mod export;
+mod flow;
 mod fraction;
 mod geometry;
 mod glyphs;
 mod inline;
+mod jobs;
 mod lines;
 mod matrix;
 mod plain;

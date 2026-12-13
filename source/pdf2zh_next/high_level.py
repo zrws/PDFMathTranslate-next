@@ -648,7 +648,9 @@ def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfi
     )
     from pdf2zh_next.desktop.native_engine import attach
 
-    attach(babeldoc_config, ignore_cache=settings.translation.ignore_cache)
+    import babeldoc
+    if getattr(babeldoc, "__version__", None) != "0.8.2":
+        attach(babeldoc_config, ignore_cache=settings.translation.ignore_cache)
     return babeldoc_config
 
 

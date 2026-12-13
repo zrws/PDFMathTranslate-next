@@ -511,7 +511,7 @@ def create_app(home, token, port, downloads, *, legacy_root=None):
         options=require_task(ident)["options"].copy();options.pop("credential_fields",None);return options
 
     @app.post("/api/tasks/{ident}/cancel")
-    def cancel(ident: str): require_task(ident); return store.public(store.cancel(ident))
+    def cancel(ident: str): require_task(ident); return store.public(engine.cancel(ident))
 
     @app.post("/api/tasks/{ident}/retry")
     def retry(ident: str, idempotency_key: str | None = Header(default=None)):

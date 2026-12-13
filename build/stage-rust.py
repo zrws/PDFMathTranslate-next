@@ -69,13 +69,54 @@ def rust_components(app, meta, binary):
     copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", app / "licenses/COPYRIGHT-library.html")
 
 
+def stage_engines(app, wheel):
+    """Local, non-distributable comparison build. Never installed by stable."""
+    import os
+    import zipfile
+
+    sha = "d45e6480f967d2ef297143c93582a11942a15f87"
+    wheel_sha = "fc88938046c92a2db33bd1b861046d5286531759f14b1e7b1b4554839bac1c55"
+    if digest(wheel).lower() != wheel_sha:
+        raise ValueError("expected BabelDOC 0.8.2 cp311-abi3-win_amd64")
+    checkout = REPO / ".local" / app.parent.name / "brayer"
+    git = ["git", "-c", "core.autocrlf=false"]
+    mirror = REPO / ".local/rust-audit-0"
+    remote = str(mirror) if mirror.is_dir() else "https://github.com/Snowyyyyyy1/brayer.git"
+    checkout.mkdir(parents=True)
+    for args in (["init"], ["fetch", "--depth=1", remote, sha], ["checkout", "--detach", sha],
+                 ["apply", REPO / "build/patches/brayer-desktop.patch"]):
+        subprocess.run([*git, *args], cwd=checkout, check=True)
+    worker = REPO / "desktop/RustHost/brayer-worker.rs"
+    copy(worker, checkout / "src/bin/pdfmath-brayer.rs")
+    env = dict(os.environ, RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-gnu",
+               RUSTFLAGS="-C linker=rust-lld.exe", CARGO_PROFILE_DEV_DEBUG="0")
+    subprocess.run(["cargo", "--config", "profile.dev.package.brayer.opt-level=2", "build", "--locked", "--bin", "pdfmath-brayer", "-j", "3"],
+                   cwd=checkout, env=env, check=True)
+    preview = app / SITE / "pdf2zh_next/desktop/rust-preview"
+    binary = "pdfmath-brayer.exe"
+    copy(Path(env["CARGO_TARGET_DIR"]) / "debug" / binary, preview / binary)
+    for name in ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE"):
+        copy(checkout / name, app / "licenses/brayer" / name)
+    with zipfile.ZipFile(wheel) as archive:
+        for item in archive.namelist():
+            if item.startswith(("babeldoc/", "babeldoc-0.8.2.dist-info/")):
+                archive.extract(item, preview)
+    if not (preview / "babeldoc/_rust_il.pyd").is_file():
+        raise ValueError("missing Rust IL")
+    (preview / "enabled").touch()
+    return {"brayer": sha, "worker_sha256": digest(preview / binary), "babeldoc_wheel": wheel_sha}
+
+
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--payload", type=Path, required=True)
     cli.add_argument("--binary", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--stable", action="store_true")
+    cli.add_argument("--preview-engines", type=Path, metavar="BABELDOC_WHEEL")
     args = cli.parse_args()
+    if args.stable and args.preview_engines:
+        cli.error("experimental engines require a local preview")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "-uno"], cwd=REPO))
     if args.stable and dirty:
@@ -100,8 +141,10 @@ def main():
          "--filter-platform", "x86_64-pc-windows-gnu"], cwd=host))
     rust_components(app, meta, args.binary)
     web = REPO / "desktop/EasyUi.Web"
-    shutil.copytree(web / "dist", app / "easyui")
-    copy(web / "EASYUI-LICENSE", app / "easyui/EASYUI-LICENSE")
+    if (web / "dist/index.html").read_bytes() not in args.binary.read_bytes():
+        raise ValueError("Missing embedded UI")
+    copy(web / "dist/THIRD-PARTY-LICENSES.txt", app / "licenses/THIRD-PARTY-LICENSES.txt")
+    copy(web / "EASYUI-LICENSE", app / "licenses/EASYUI-LICENSE")
     copy(REPO / "build/RUST_NOTICES.md", app / "THIRD_PARTY_NOTICES.md")
     version = tomllib.loads((host / "Cargo.toml").read_text(encoding="utf8"))["package"]["version"]
     channel = "stable" if args.stable else "preview"
@@ -109,6 +152,7 @@ def main():
     if not args.stable:
         for name in ("portable.marker", "rust-preview.marker"):
             (app / name).touch()
+    engines = stage_engines(app, args.preview_engines) if args.preview_engines else None
     files = sorted(f for f in app.rglob("*") if f.is_file())
     manifest = app / "owned-files.tsv"
     with manifest.open("w", encoding="utf-8-sig") as output:
@@ -118,6 +162,7 @@ def main():
         "channel": "stable" if args.stable else "rust-preview",
         "version": version,
         "source_commit": source,
+        "preview_engines": engines,
         "source_dirty": dirty,
         "runtime_manifest_sha256": baseline["owned_manifest_sha256"],
         "cargo_lock_sha256": digest(host / "Cargo.lock"),

@@ -166,6 +166,26 @@
           "patched_sha256": "3AC168FCC640BDA2968A51725095988483D073DB692761C7D205021CECBC842B"
         }
       ]
+    },
+    {
+      "file": "0013-native-flow.patch",
+      "files": [
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/paragraph_finder.py",
+          "original_sha256": "E4DF394854C87A5978CB0A80E8DF94E0DAF1B748678839CDD91A09B13BAAC0AC",
+          "patched_sha256": "201B165FFE1F0423C309BD0C583CCA97520F527264BDC5A9077CAEE6B90F99B9"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/midend/styles_and_formulas.py",
+          "original_sha256": "30EE743F46078A96164BAF03C27ADED686CAA6910094147D851E065FD352A922",
+          "patched_sha256": "42E701CE089925C6F0A0193984EC534E97FFB4797353351C33DDD3753B9E2244"
+        },
+        {
+          "path": "babeldoc/format/pdf/document_il/backend/pdf_creater.py",
+          "original_sha256": "C629E6823312C249A206D244499E3821B5869EF7587E6E2A7018D666B61E684D",
+          "patched_sha256": "9E68BD2489EE6ADAF279876D7DD954B418643BF24097CF5CB938641B89BE2323"
+        }
+      ]
     }
   ]
 }

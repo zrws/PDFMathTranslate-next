@@ -1,0 +1,293 @@
+diff --git a/src/engine/assets.rs b/src/engine/assets.rs
+index 635b117..f6d2962 100644
+--- a/src/engine/assets.rs
++++ b/src/engine/assets.rs
+@@ -37,7 +37,7 @@ pub const OCR_MODELS: [&str; 3] = [
+ 
+ /// Asset cache root: `~/.cache/brayer`.
+ pub fn cache_dir() -> PathBuf {
+-    home_dir().join(".cache").join("brayer")
++    home_dir().join(".cache").join("babeldoc")
+ }
+ 
+ /// Legacy asset cache root from pre-split releases: `~/.cache/babeldoc`.
+diff --git a/src/engine/document.rs b/src/engine/document.rs
+index 155cf90..ac70cc9 100644
+--- a/src/engine/document.rs
++++ b/src/engine/document.rs
+@@ -927,7 +927,8 @@ fn run_document_with_backend(
+         ),
+     );
+     report.insert("kept_lines".to_string(), json!(kept_list.len()));
+-    report.insert("unplaced_lines".to_string(), json!(unplaced_list.len()));
++    // Quality samples omit short fragments such as individual words.
++    report.insert("unplaced_lines".to_string(), json!(unplaced.values().map(HashSet::len).sum::<usize>()));
+     report.insert(
+         "unplaced_samples".to_string(),
+         json!(sample_pairs(&unplaced_list)),
+diff --git a/src/engine/own_engine/brief.rs b/src/engine/own_engine/brief.rs
+index 7052746..a2944e4 100644
+--- a/src/engine/own_engine/brief.rs
++++ b/src/engine/own_engine/brief.rs
+@@ -238,7 +238,7 @@ pub(super) fn find_terms(
+             .values()
+             .filter_map(|(terms, secs)| terms.as_ref().map(|_| *secs))
+             .collect();
+-        if !pending.is_empty() && !took.is_empty() && 2 * replies.len() >= total_batches {
++        if crate::engine::translator::DESKTOP_NONCE.get().is_none() && !pending.is_empty() && !took.is_empty() && 2 * replies.len() >= total_batches {
+             let patience = HEDGE_AFTER_SECONDS.max(HEDGE_FACTOR * median_f64(&took));
+             let now = Instant::now();
+             let started_map = started
+@@ -257,6 +257,9 @@ pub(super) fn find_terms(
+     let spent = diff_usage(session.translator.token_usage(), before_usage);
+     session.record_term_usage(spent);
+ 
++    if replies.len() != total_batches || replies.values().any(|(pairs, _)| pairs.is_none()) {
++        crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
++    }
+     // Deterministic voting: highest vote count wins; ties broken by first request order.
+     let mut order: Vec<String> = Vec::new();
+     let mut spelled: HashMap<String, String> = HashMap::new();
+diff --git a/src/engine/own_engine/orchestrator.rs b/src/engine/own_engine/orchestrator.rs
+index 346a676..773db88 100644
+--- a/src/engine/own_engine/orchestrator.rs
++++ b/src/engine/own_engine/orchestrator.rs
+@@ -399,6 +399,10 @@ impl<'a> Requests<'a> {
+     }
+ 
+     pub(super) fn hedge(&mut self) {
++        // A slow response must not cause a second billable desktop request.
++        if crate::engine::translator::DESKTOP_NONCE.get().is_some() {
++            return;
++        }
+         let budget = (self.paragraphs.len() / HEDGE_SHARE).max(1);
+         if self.hedged.len() >= budget {
+             return;
+diff --git a/src/engine/own_engine/scheduler.rs b/src/engine/own_engine/scheduler.rs
+index 453d12a..d0764de 100644
+--- a/src/engine/own_engine/scheduler.rs
++++ b/src/engine/own_engine/scheduler.rs
+@@ -527,7 +527,7 @@ impl Session {
+         use_learned: bool,
+     ) -> Self {
+         let qps_raw = settings.translation.qps;
+-        let auto = qps_raw == i64::from(AUTO_QPS);
++        let auto = false; // respect the desktop QPS ceiling
+         let qps = if qps_raw > 0 {
+             qps_raw as u32
+         } else {
+diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
+index 565feaa..1408ac8 100644
+--- a/src/engine/text_engine/driver.rs
++++ b/src/engine/text_engine/driver.rs
+@@ -232,7 +232,10 @@ impl TextChunkDriver {
+                 .iter()
+                 .map(|&i| &self.per_page[page_idx][i])
+                 .collect();
+-            let lines = touched_lines(&self.texts[page_idx].blocks, &left_refs);
++            let mut lines = touched_lines(&self.texts[page_idx].blocks, &left_refs);
++            if lines.is_empty() {
++                lines.extend(left_refs.iter().map(|p| pdf_ops::truncate_chars(p.text(), pdf_ops::LINE_SAMPLE_CHARS)));
++            }
+             if !lines.is_empty() {
+                 unplaced.insert(number, lines);
+             }
+diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
+index 14520bf..cd46939 100644
+--- a/src/engine/text_engine/extract.rs
++++ b/src/engine/text_engine/extract.rs
+@@ -89,7 +89,11 @@ pub(super) fn make_span(
+         .iter()
+         .map(|c| char::from_u32(c.c).unwrap_or('\u{FFFD}'))
+         .collect();
+-    let keep = keep_font(font, code)
++    // Computer Modern small caps is a prose face. The generic CM[^RB]
++    // pattern also matches it. Require a word to avoid reclassifying symbols.
++    let small_caps = font.rsplit('+').next().unwrap_or(font).starts_with("CMCSC")
++        && prose_word_re().is_match(&text);
++    let keep = !small_caps && keep_font(font, code)
+         || (!code.contains_key(font)
+             && math_font_re().is_match(font)
+             && !prose_word_re().is_match(&text));
+@@ -255,6 +259,25 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
+         let mut start = 0usize;
+         let mut end = chars.len();
+         if before {
++            // Old TeX PDFs draw the CMSY negation slash (slot 0x36, often
++            // decoded as '6') and its Roman relation at the same position.
++            // Hold both outlines in one region, including an adjacent number.
++            if let Some(prev) = out.last() {
++                let relation = chars.iter().position(|c| !c.is_whitespace());
++                if let Some(k) = relation
++                    && matches!(chars[k], '=' | '<' | '>' | '≤' | '≥')
++                    && prev.font.to_ascii_uppercase().contains("CMSY")
++                    && prev.text.trim_end().ends_with(['6', '\u{0338}', '\u{0337}'])
++                    && let Some(b) = span.chars.get(k)
++                    && (prev.rect[2] >= b[0] - prev.size * 0.25
++                        && prev.rect[0] <= b[2] + prev.size * 0.25)
++                {
++                    start = k + 1;
++                    while start < end && (chars[start].is_whitespace() || chars[start].is_ascii_digit()) {
++                        start += 1;
++                    }
++                }
++            }
+             let allow_digits = out
+                 .last()
+                 .and_then(|s| s.text.chars().next_back())
+diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
+index dc293f8..61ca2b7 100644
+--- a/src/engine/text_engine/layout.rs
++++ b/src/engine/text_engine/layout.rs
+@@ -1196,7 +1196,45 @@ impl Layout {
+             if b.align == Align::Left && !paragraph.in_cell {
+                 b.right = b.right.max(self.room.edge(idx, paragraph));
+             }
+-            if let Some(placed) = self.in_place(idx, paragraphs, Some(b)) {
++            // A tall equation can intersect the first baseline while the
++            // remaining paragraph box has ample space. Search locally only
++            // after normal wrapping fails. Retain collision and font limits.
++            let mut candidate = self.in_place(idx, paragraphs, Some(b));
++            if candidate.is_none() && !paragraph.in_cell && b.align == Align::Left {
++                for step in 1..=8 {
++                    let delta = (step as f32) * pen.size * 0.25;
++                    for (dx, dy) in [(0., delta), (delta, 0.), (delta, delta)] {
++                        let shifted = BoxArea {
++                            top: b.top + dy, first_x: b.first_x + dx, ..b
++                        };
++                        if shifted.top > shifted.bottom || shifted.first_x + pen.size >= b.right {
++                            continue;
++                        }
++                        if let Some(p) = self.in_place(idx, paragraphs, Some(shifted)) {
++                            candidate = Some(p);
++                            break;
++                        }
++                    }
++                    if candidate.is_some() { break; }
++                }
++            }
++            // A URL or the previous paragraph can occupy the first row
++            // of a hanging indent. Try the intact final row at its own
++            // baseline without crossing a column or touching neighbours.
++            if candidate.is_none() && !paragraph.in_cell && paragraph.lines.len() > 1 {
++                let last = paragraph.lines.last().unwrap();
++                let row = last.body_rect();
++                if row[0] < paragraph.lines[0].body_rect()[0] && row[2] > row[0] + pen.size {
++                    let tail = BoxArea {
++                        align: Align::Left, first_x: row[0], rest_x: row[0], right: row[2],
++                        top: last.baseline, bottom: last.baseline, ..b
++                    };
++                    candidate = self.in_place(idx, paragraphs, Some(tail)).filter(|placed| {
++                        placed.lines.len() == 1 && placed.areas.iter().all(|a| a[0] >= row[0] - 1.0 && a[2] <= row[2] + 1.0)
++                    });
++                }
++            }
++            if let Some(placed) = candidate {
+                 self.room.take(idx, &placed);
+                 self.placed.insert(idx, placed);
+                 self.spread_out += 1;
+diff --git a/src/engine/text_engine/mutate.rs b/src/engine/text_engine/mutate.rs
+index 8c1d502..c3d3bee 100644
+--- a/src/engine/text_engine/mutate.rs
++++ b/src/engine/text_engine/mutate.rs
+@@ -87,8 +87,33 @@ pub(super) fn redact_page(
+             .any(|entry| is_covering_kind(entry.kind) && rect_contains_rect(entry.bbox, glyph))
+     };
+ 
+-    let gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
++    let mut gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
++    // TeX may emit an isolated subscript in a separate text object. The
++    // formula pad already carries it via its ink centre (see isolate_page).
++    // Remove the original only when the same glyph is inside a relocated
++    // region and has an unambiguous trace entry. Never erase adjacent prose.
++    let clips: Vec<_> = paragraphs.iter().flat_map(|p| p.placeholders.iter())
++        .filter_map(|h| match h {Placeholder::Region(r) => Some(r.rect), _ => None}).collect();
++    let mut incidental = HashSet::new();
++    for line in text.blocks.iter().flat_map(|b| &b.lines) {
++        for span in &line.spans {
++            let face = span.style.font.rsplit('+').next().unwrap_or("");
++            if !["CMMI","CMSY","CMEX","MSAM","MSBM"].iter().any(|name|face.starts_with(name)) {
++                continue;
++            }
++            for ch in &span.chars {
++                let key = char_at(ch);
++                if gone.contains(&key) || key.2.is_whitespace() { continue; }
++                let ink = text.ink_of(ch);
++                let (x,y) = rect_middle(ink);
++                if clips.iter().any(|&r| rect_contains_point(r,x,y)) {
++                    incidental.insert(key);
++                }
++            }
++        }
++    }
+     let glyphs = GlyphOrder::of_trace(&text.trace);
++    gone.extend(incidental.into_iter().filter(|k| glyphs.numbers.contains_key(k)));
+     let (numbers, missing) = glyphs.find(&gone);
+     let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
+     let bands: Vec<Rect> = if exact_erased {
+diff --git a/src/engine/translator.rs b/src/engine/translator.rs
+index 2edb790..d4d8abe 100644
+--- a/src/engine/translator.rs
++++ b/src/engine/translator.rs
+@@ -990,7 +990,28 @@ impl OpenAiTranslator {
+                 return Err(EngineError::new("Cancelled", "cancel requested"));
+             }
+ 
+-            let response = self.send_once(&payload)?;
++            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
++            let timer = Instant::now();
++            let result = self.send_once(&payload);
++            if let Some(nonce) = DESKTOP_NONCE.get() {
++                use std::io::Write;
++                let (status, usage) = match &result {
++                    Ok(SendOutcome::Http {status,body_text,..}) =>
++                        (*status, serde_json::from_str::<Value>(body_text).ok()
++                         .and_then(|mut v|v.get_mut("usage").map(Value::take)).unwrap_or(Value::Null)),
++                    _ => (0,Value::Null)
++                };
++                let ok = (200..300).contains(&status);
++                let terms = user.trim_start().starts_with("You are an expert multilingual terminologist.");
++                let event = json!({"type":"model_call","model":self.config.model,
++                    "kind":if terms {"terminology"} else {"translation"},
++                    "status":if ok {"ok"} else {"error"},
++                    "code":if ok {String::new()} else if status==0 {"network".into()} else {format!("http_{status}")},
++                    "started":started,"duration":timer.elapsed().as_millis() as u64,
++                    "input_tokens":usage["prompt_tokens"].as_u64(),"output_tokens":usage["completion_tokens"].as_u64()});
++                let _=writeln!(std::io::stdout().lock(),"PDF2ZH_EVENT {nonce} {event}");
++            }
++            let response = result?;
+             match response {
+                 SendOutcome::Http {
+                     status,
+@@ -1276,6 +1297,8 @@ impl OpenAiTranslator {
+ 
+ fn build_key_prefix(config: &TranslatorConfig) -> String {
+     let mut map = Map::new();
++    let hash = Sha256::digest(config.base_url.trim_end_matches('/').as_bytes());
++    map.insert("endpoint_sha256".into(), json!(hash.iter().map(|b|format!("{b:02x}")).collect::<String>()));
+     map.insert("lang_in".to_string(), Value::String(config.lang_in.clone()));
+     map.insert(
+         "lang_out".to_string(),
+@@ -2192,3 +2215,7 @@ mod tests {
+         assert!(fast_plain.get("thinking").is_none());
+     }
+ }
++
++pub static DESKTOP_NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++
++pub static INCOMPLETE_TERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+diff --git a/src/vision/doclayout.rs b/src/vision/doclayout.rs
+index a3bfbf3..e4cc562 100644
+--- a/src/vision/doclayout.rs
++++ b/src/vision/doclayout.rs
+@@ -334,6 +334,10 @@ fn build_directml_session(env: &Environment, model_path: &Path) -> ort::Result<S
+ fn build_cpu_session(env: &Environment, model_path: &Path) -> ort::Result<Session> {
+     let mut builder = Session::builder(env)?
+         .with_optimization_level(GraphOptimizationLevel::Level3)?
++        .with_intra_threads(std::env::var("RAYON_NUM_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2).clamp(1, 8))?
++        .with_inter_threads(1)?
++        .with_intra_op_spinning(false)?
++        .with_inter_op_spinning(false)?
+         .with_execution_providers([ep::CPU::default().build()])?;
+     builder.commit_from_file(model_path)
+ }
