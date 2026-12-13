@@ -3,16 +3,16 @@ index 635b117..f6d2962 100644
 --- a/src/engine/assets.rs
 +++ b/src/engine/assets.rs
 @@ -37,7 +37,7 @@ pub const OCR_MODELS: [&str; 3] = [
- 
+
  /// Asset cache root: `~/.cache/brayer`.
  pub fn cache_dir() -> PathBuf {
 -    home_dir().join(".cache").join("brayer")
 +    home_dir().join(".cache").join("babeldoc")
  }
- 
+
  /// Legacy asset cache root from pre-split releases: `~/.cache/babeldoc`.
 diff --git a/src/engine/document.rs b/src/engine/document.rs
-index 155cf90..38a6e82 100644
+index 155cf90..0bf3b02 100644
 --- a/src/engine/document.rs
 +++ b/src/engine/document.rs
 @@ -873,6 +873,13 @@ fn run_document_with_backend(
@@ -39,6 +39,16 @@ index 155cf90..38a6e82 100644
      report.insert(
          "unplaced_samples".to_string(),
          json!(sample_pairs(&unplaced_list)),
+@@ -1078,6 +1086,9 @@ fn run_chunks_into_report(
+         entry.insert("seconds".to_string(), json!(result.seconds));
+         entry.insert("source".to_string(), json!(source_name));
+
++        if let Some(count) = result.extra.get("lost_placeholders") {
++            entry.insert("placeholder_errors".to_string(), count.clone());
++        }
+         if result.extra.contains_key("spread") {
+             if let Some(v) = result.extra.get("styled") {
+                 entry.insert("styled".to_string(), v.clone());
 diff --git a/src/engine/ocr_engine.rs b/src/engine/ocr_engine.rs
 index c6ee8e4..8aa638f 100644
 --- a/src/engine/ocr_engine.rs
@@ -69,7 +79,7 @@ index 7052746..a2944e4 100644
 @@ -257,6 +257,9 @@ pub(super) fn find_terms(
      let spent = diff_usage(session.translator.token_usage(), before_usage);
      session.record_term_usage(spent);
- 
+
 +    if replies.len() != total_batches || replies.values().any(|(pairs, _)| pairs.is_none()) {
 +        crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
 +    }
@@ -82,7 +92,7 @@ index 346a676..773db88 100644
 +++ b/src/engine/own_engine/orchestrator.rs
 @@ -399,6 +399,10 @@ impl<'a> Requests<'a> {
      }
- 
+
      pub(super) fn hedge(&mut self) {
 +        // A slow response must not cause a second billable desktop request.
 +        if crate::engine::translator::DESKTOP_NONCE.get().is_some() {
@@ -104,8 +114,63 @@ index 453d12a..d0764de 100644
          let qps = if qps_raw > 0 {
              qps_raw as u32
          } else {
+diff --git a/src/engine/pdf_ops.rs b/src/engine/pdf_ops.rs
+index 7ebbf53..82fcaf1 100644
+--- a/src/engine/pdf_ops.rs
++++ b/src/engine/pdf_ops.rs
+@@ -345,6 +345,29 @@ fn matches_custom_broad(pattern: &str, font: &str) -> bool {
+         .is_some_and(|re| re.is_match(font))
+ }
+
++/// Inline protection is independent of the decision to load a page model.
++pub fn inline_formula_font(name: &str, narrow: &str) -> bool {
++    use base64::Engine as _;
++    let bytes;
++    let decoded;
++    let name = if let Some(encoded) = name.strip_prefix("BASE64:") {
++        let Ok(data) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
++            return false;
++        };
++        bytes = data;
++        decoded = String::from_utf8_lossy(&bytes);
++        decoded.as_ref()
++    } else { name };
++    let font = name.rsplit('+').next().unwrap_or("").trim();
++    if font.is_empty() {
++        return false;
++    }
++    static LEGACY: OnceLock<Regex> = OnceLock::new();
++    LEGACY.get_or_init(|| Regex::new(
++        r"(?i-u)\A(?:(?:cm|lm)(?:mi|mib|sy|bsy|ex)|ms[ab]m|mt[ -]?extra|euclid[ -]?(?:symbol|math[ -]?(?:one|two)))[0-9]*(?:[ ,_-](?:regular|bold|italic|oblique|medium))?\z"
++    ).expect("legacy math families")).is_match(font) || is_formula_font(font, Some(narrow))
++}
++
+ /// Returns whether text set in `name` reads as a formula font by name alone.
+ ///
+ /// Strips any `ABCDEF+` subset tag, checks known Unicode math fonts, excludes known prose fonts,
+@@ -2096,6 +2119,20 @@ mod tests {
+     // Formula font classifier tests
+     // ------------------------------------------------------------------------
+
++    #[test]
++    fn desktop_legacy_font_parity() {
++        let narrow = format!("({DEFAULT_FORMULA_FONT_PATTERN})");
++        for name in ["TJHGXF+cmmi10", "Cmmi10 Regular", "cmsy9", "cmex10", "CMBSY10",
++            "msbm10", "lmmib10", "MT Extra", "EuclidSymbol", "Euclid Math One", "BASE64:/ytjbW1pMTA="] {
++            assert!(inline_formula_font(name, &narrow), "{name}");
++        }
++        for name in ["CMR10", "cmti10", "cmss10", "TimesNewRomanPS-ItalicMT",
++            "Helvetica", "Cambria", "Symbol", "cmmi10Body", "BASE64:***", ""] {
++            assert!(!inline_formula_font(name, &narrow), "{name}");
++        }
++        assert!(!is_formula_font("cmmi10", Some("^CustomOnly$")));
++    }
++
+     #[test]
+     fn formula_font_classification_handles_math_and_prose_families() {
+         let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..1aa33dc 100644
+index 565feaa..30e05ab 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
 @@ -232,7 +232,10 @@ impl TextChunkDriver {
@@ -130,10 +195,32 @@ index 565feaa..1aa33dc 100644
 
          let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
          for (index, &number) in self.group.pages.iter().enumerate() {
+@@ -966,6 +972,12 @@ mod tests {
+         assert!(para.marked("<s2>out of range</s2>").is_none());
+         assert!(para.marked("missing tag completely").is_none());
+
++        for text in ["{v0}{v1}{v1}", "{v1}{v0}{v99}"] {
++            para.translation = Some(text.to_string());
++            assert_eq!(para.restored().1, 1);
++        }
++        para.translation = Some("{v1}{v0}".to_string());
++        assert_eq!(para.restored().1, 0);
+         // Dropping placeholder {v1} reports 1 lost.
+         para.translation = Some("你好 {v0}".to_string());
+         let (_, dropped2) = para.restored();
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
-index 14520bf..cd46939 100644
+index 14520bf..e15b474 100644
 --- a/src/engine/text_engine/extract.rs
 +++ b/src/engine/text_engine/extract.rs
+@@ -15,7 +15,7 @@ pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
+     }
+     static BROAD: OnceLock<String> = OnceLock::new();
+     let pat = BROAD.get_or_init(|| format!("({})", pdf_ops::DEFAULT_FORMULA_FONT_PATTERN));
+-    pdf_ops::is_formula_font(font, Some(pat.as_str()))
++    pdf_ops::inline_formula_font(font, pat.as_str())
+ }
+
+ pub(super) fn in_cells<'a>(span: &'a rawdict::Span, cells: &[Rect]) -> Vec<(i32, Vec<&'a rawdict::Char>)> {
 @@ -89,7 +89,11 @@ pub(super) fn make_span(
          .iter()
          .map(|c| char::from_u32(c.c).unwrap_or('\u{FFFD}'))
@@ -173,6 +260,19 @@ index 14520bf..cd46939 100644
              let allow_digits = out
                  .last()
                  .and_then(|s| s.text.chars().next_back())
+@@ -1590,7 +1613,11 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
+                     continue;
+                 }
+                 let font = &span.style.font;
+-                if !code.contains_key(font) && keep_font(font, code) {
++                // Keep the original display-model routing. A newly recognized
++                // inline TeX face alone does not imply a display equation.
++                static BROAD: OnceLock<String> = OnceLock::new();
++                let pat = BROAD.get_or_init(|| format!("({})", pdf_ops::DEFAULT_FORMULA_FONT_PATTERN));
++                if !code.contains_key(font) && pdf_ops::is_formula_font(font, Some(pat.as_str())) {
+                     return true;
+                 }
+                 if written.chars().any(|c| !c.is_ascii() && is_math_symbol(c)) {
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
 index dc293f8..61ca2b7 100644
 --- a/src/engine/text_engine/layout.rs
@@ -224,6 +324,40 @@ index dc293f8..61ca2b7 100644
                  self.room.take(idx, &placed);
                  self.placed.insert(idx, placed);
                  self.spread_out += 1;
+diff --git a/src/engine/text_engine/mod.rs b/src/engine/text_engine/mod.rs
+index 37382b2..cbb2911 100644
+--- a/src/engine/text_engine/mod.rs
++++ b/src/engine/text_engine/mod.rs
+@@ -1088,6 +1088,7 @@ impl TextParagraph {
+     fn restored(&self) -> (String, usize) {
+         let src = self.translation.as_deref().unwrap_or("");
+         let mut seen: HashSet<usize> = HashSet::new();
++        let mut unexpected = 0usize;
+         let mut out = String::with_capacity(src.len());
+         let mut last = 0usize;
+         for caps in placeholder_re().captures_iter(src) {
+@@ -1096,18 +1097,18 @@ impl TextParagraph {
+             let parsed = caps.get(1).and_then(|g| g.as_str().parse::<usize>().ok());
+             match parsed {
+                 Some(index) if index < self.placeholders.len() => {
+-                    seen.insert(index);
++                    if !seen.insert(index) { unexpected += 1; }
+                     match &self.placeholders[index] {
+                         Placeholder::Region(_) => out.push(sentinel(index)),
+                         Placeholder::Text(s) => out.push_str(s),
+                     }
+                 }
+-                _ => out.push_str(m.as_str()),
++                _ => { unexpected += 1; out.push_str(m.as_str()); }
+             }
+             last = m.end();
+         }
+         out.push_str(&src[last..]);
+-        (out, self.placeholders.len() - seen.len())
++        (out, self.placeholders.len() - seen.len() + unexpected)
+     }
+
+     fn marked(&self, text: &str) -> Option<String> {
 diff --git a/src/engine/text_engine/mutate.rs b/src/engine/text_engine/mutate.rs
 index 8c1d502..c3d3bee 100644
 --- a/src/engine/text_engine/mutate.rs
@@ -231,7 +365,7 @@ index 8c1d502..c3d3bee 100644
 @@ -87,8 +87,33 @@ pub(super) fn redact_page(
              .any(|entry| is_covering_kind(entry.kind) && rect_contains_rect(entry.bbox, glyph))
      };
- 
+
 -    let gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
 +    let mut gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
 +    // TeX may emit an isolated subscript in a separate text object. The
@@ -270,7 +404,7 @@ index 2edb790..154117e 100644
 @@ -990,7 +990,28 @@ impl OpenAiTranslator {
                  return Err(EngineError::new("Cancelled", "cancel requested"));
              }
- 
+
 -            let response = self.send_once(&payload)?;
 +            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
 +            let timer = Instant::now();
@@ -298,7 +432,7 @@ index 2edb790..154117e 100644
                  SendOutcome::Http {
                      status,
 @@ -1276,6 +1297,8 @@ impl OpenAiTranslator {
- 
+
  fn build_key_prefix(config: &TranslatorConfig) -> String {
      let mut map = Map::new();
 +    let hash = Sha256::digest(config.base_url.trim_end_matches('/').as_bytes());

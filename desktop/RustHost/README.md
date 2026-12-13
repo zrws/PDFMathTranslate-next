@@ -147,3 +147,17 @@ build/build-native-worker.sh ./native-preview
 - 在 Linux 上通过 PROFILE=dev 构建，运行 `python tests/native/standalone-parity.py ./native-preview/pdfmath-brayer`。测试进程使用 PyMuPDF 和本机固定响应服务，Rust 子进程的 PATH 为空。11 页不同宽度的合成文档覆盖跨分块合并、原文残留检查和已有目录拒绝覆盖。三种模式的译文侧在 144 dpi 逐像素一致。
 - 对 math/0209272、math/0302270、math/9902004 运行独立程序的 --inspect，共 90 页均有文字及行记录，页宽高与 PyMuPDF 一致。另用 `python tests/native/parser-parity.py <核心动态库> <PDF路径...>` 比较兼容路径的内容流与原版 BabelDOC 0.6.2。90 页均一致，另有 1000 组嵌套字典和 1000 组字号样本。
 - 这些检查未证明与桌面兼容引擎的译文排版一致。真实论文整译、扫描件、链接与书签保留、Windows 桌面端到端测试仍需验收。正式版默认引擎保持不变。
+
+### 原版数学保护代码复核
+
+基准为 BabelDOC 0.6.2 官方 wheel 加本仓库 13 组锁定补丁。用 build/apply-engine-patches.py 核对补丁前后的文件散列。独立引擎为 Brayer d45e6480 加 brayer-desktop.patch。以下是源码和定向测试的结果，不代表完整译文等价。
+
+| 原版保护 | 独立 Rust 路径及差距 |
+| --- | --- |
+| 0005 的 formular_helper.is_formulas_font 识别缺少 ToUnicode 的旧 TeX 字体 | 在行内判断中解码 BASE64、去子集前缀并匹配专用字体族。保留原有的整页模型选择条件。原版字体用例中排除 None 后的 21 个名称，修改前基础分类有 10 个差异，修改后逐项一致。 |
+| 0006 的 StylesAndFormulas._is_fraction_bar 检查横线两侧墨迹并排除表格线 | Brayer 的 promote_fraction_spans 检查横线与上下文字的位置。两套阈值不同。旧分数样本的 x、y、横线保留，但两侧正文拆成两个请求项，尚未证明行内整体重排等价。 |
+| 0008 的 il_translator 在覆盖段落前核对公式对象及数量，异常时重试或保留原文 | Brayer 的 batch_flaw 检查模型响应。补充最终 restored 阶段重复、缺失和越界编号的计数，将其传入分块报告，工作进程拒绝发布异常结果。拒绝整份输出和原版逐段回退仍有差异。 |
+| 0009 在段落识别前调用 protect_matrices，通过两侧高括号及内部数学字形把误判的表格改成独立公式 | 兼容路径已有 engine/src/matrix.rs，独立程序未找到相同的调用路径。不能把兼容核心的测试算作独立程序的矩阵验收。 |
+| 0011 中的 _find_optimal_scale_and_layout 逐级调整字号并保留兼容排版 | Brayer 的 place_on_lines 按各行可用宽度、基线和最小缩放检查能否放下。两者折行和缩放策略不同。 |
+
+复测 tests/native/babeldoc-legacy-formulas.py 生成的两个无 ToUnicode 样本，使用 Matplotlib 的 cmmi10.ttf 及本机模拟翻译。上下标样本的 x、i、2 共用一个占位符，原始相对偏移 (8,4)、(14,-6) 在输出中为 (4.8,2.4)、(8.4,-3.6)。分数样本中分子和分母基线分别为 94 和 107，横线位于 97，宽 13。尚需对比整段流畅度、真实模型译文和复杂矩阵。

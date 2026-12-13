@@ -147,6 +147,11 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     .ok()?;
     let report = &result.report;
     if report["checked"] != true
+        || report["chunks"].as_array()?.is_empty()
+        || report["chunks"]
+            .as_array()?
+            .iter()
+            .any(|chunk| chunk["engine"] == "native" && chunk["placeholder_errors"] != 0)
         || report["action"] != "ok"
         || report["mangled_identifiers"] != 0
         || report["duplicated"] != 0
