@@ -59,7 +59,11 @@ python -B build/seed-rust-assets.py --app $app --assets $babeldocCache
 
 ## Rust 排版预览与全文对比
 
-构建便携目录时可额外指定 `-PreviewEngineWheel <BabelDOC 0.8.2 cp311-abi3-win_amd64 的 wheel 路径>`。脚本校验哈希并从固定提交构建 Brayer。预览依赖仅供本地验证，不能与 `-Iscc` 或 `-Stable` 合用。工作台选择英语到简体中文、全部页面、仅双语对照时，可在页码与输出中试用。自动术语提取支持与正文相同的 OpenAI 兼容渠道。自定义词表、单独术语渠道、其他输出与特殊排版参数等仍需兼容引擎。引擎在请求前选定，失败后不会自动在第二个引擎重复请求。
+构建便携目录时同时指定 `-PreviewEngineWheel <BabelDOC 0.8.2 cp311-abi3-win_amd64 的 wheel 路径>` 和 `-PreviewPyMuPDFWheel <PyMuPDF 1.26.7 cp310-abi3-win_amd64 的 wheel 路径>`。脚本校验两份 wheel 的哈希，并从固定提交构建 Brayer。BabelDOC 0.8.2 需要 PyMuPDF 1.26.7 或更高的 1.x，随包兼容引擎仍使用 1.25.2。新版 PyMuPDF 只装进 Rust 预览目录，不替换兼容运行时。预览缺少套件就不选用 Rust IL 工作进程。预览依赖仅供本地验证，不能与 `-Iscc` 或 `-Stable` 合用。工作台选择英语到简体中文、全部页面、仅双语对照时，可在页码与输出中试用。自动术语提取支持与正文相同的 OpenAI 兼容渠道。自定义词表、单独术语渠道、其他输出与特殊排版参数等仍需兼容引擎。引擎在请求前选定，失败后不会自动在第二个引擎重复请求。
+
+上游 [BabelDOC](https://github.com/funstory-ai/BabelDOC/blob/main/docs/release-notes/v0.7.0.md) 已将 PDF 解析、版面与段落处理、排版及写出迁移到 Rust，仍由 Python 提供模型和翻译服务接口。[Brayer](https://github.com/Snowyyyyyy1/brayer) 则是独立的纯 Rust 引擎。两者不是兼容引擎的等价替换，不能仅凭支持某项功能就默认切换。扫描件、复杂表格、公式重叠、跨栏阅读顺序和多种双语输出仍须逐项验证。
+
+`tests/native/babeldoc-rust-parity.py <0.6.2 的 Python> <0.8.2 的 Python> <新输出目录>` 用同一份合成双页 PDF、实际版面模型和固定词句替换分别生成单语和双语输出，不调用翻译供应商。也可用 `--source <论文.pdf>` 对真实论文运行固定术语替换。测试记录请求哈希、逐页尺寸、文本、链接、书签及 144 dpi 像素差异。只把旧版虚拟空格 U+0001 与新版普通空格的差异单独记为信息，其余差异均需审阅，不能将像素差异直接判成质量下降。两套解释器须各自安装对应版本及依赖（旧引擎使用锁定的 `bitstring==4.3.1`、`PyMuPDF==1.25.2`），并预置字体与版面模型以避免运行时下载。此测试只比较上游引擎，不替代打包后的 Windows 工作流和论文样本验收。
 
 Rust 核心负责文档排队、取消和保存状态判定、术语缓存校验。Python 控制服务继续管理持久化和兼容调用。按文章复用术语时会匹配论文摘要、语言、模型与排版参数。忽略缓存或使用外部词表时跳过复用。
 

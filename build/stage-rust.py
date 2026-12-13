@@ -69,15 +69,40 @@ def rust_components(app, meta, binary):
     copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", app / "licenses/COPYRIGHT-library.html")
 
 
-def stage_engines(app, wheel):
-    """Local, non-distributable comparison build. Never installed by stable."""
-    import os
+PREVIEW_WHEEL_SHA = "fc88938046c92a2db33bd1b861046d5286531759f14b1e7b1b4554839bac1c55"
+# PyMuPDF 1.26.7 cp310-abi3 Windows x64, pinned to the published PyPI wheel.
+PREVIEW_PYMUPDF_SHA = "425b1befe40d41b72eb0fe211711c7ae334db5eb60307e9dd09066ed060cceba"
+
+
+def stage_rust_il(preview, wheel, pymupdf_wheel):
+    """Install the preview-only dependency alongside BabelDOC, not in the base runtime."""
     import zipfile
 
+    for source, prefixes in (
+        (wheel, ("babeldoc/", "babeldoc-0.8.2.dist-info/")),
+        (pymupdf_wheel, ("pymupdf/", "fitz/", "pymupdf.libs/", "pymupdf-1.26.7.dist-info/")),
+    ):
+        with zipfile.ZipFile(source) as archive:
+            for item in archive.namelist():
+                if item.startswith(prefixes):
+                    archive.extract(item, preview)
+    for required in ("babeldoc/_rust_il.pyd", "pymupdf/__init__.py",
+                     "pymupdf/_mupdf.pyd", "pymupdf/mupdfcpp64.dll",
+                     "pymupdf-1.26.7.dist-info/METADATA"):
+        if not (preview / required).is_file():
+            raise ValueError(f"missing Rust preview dependency: {required}")
+    (preview / "rust-il-ready").touch()
+
+
+def stage_engines(app, wheel, pymupdf_wheel):
+    """Local, non-distributable comparison build. Never installed by stable."""
+    import os
+
     sha = "d45e6480f967d2ef297143c93582a11942a15f87"
-    wheel_sha = "fc88938046c92a2db33bd1b861046d5286531759f14b1e7b1b4554839bac1c55"
-    if digest(wheel).lower() != wheel_sha:
+    if digest(wheel).lower() != PREVIEW_WHEEL_SHA:
         raise ValueError("expected BabelDOC 0.8.2 cp311-abi3-win_amd64")
+    if digest(pymupdf_wheel).lower() != PREVIEW_PYMUPDF_SHA:
+        raise ValueError("expected PyMuPDF 1.26.7 cp310-abi3-win_amd64")
     checkout = REPO / ".local" / app.parent.name / "brayer"
     git = ["git", "-c", "core.autocrlf=false"]
     mirror = REPO / ".local/rust-audit-0"
@@ -97,14 +122,10 @@ def stage_engines(app, wheel):
     copy(Path(env["CARGO_TARGET_DIR"]) / "debug" / binary, preview / binary)
     for name in ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE"):
         copy(checkout / name, app / "licenses/brayer" / name)
-    with zipfile.ZipFile(wheel) as archive:
-        for item in archive.namelist():
-            if item.startswith(("babeldoc/", "babeldoc-0.8.2.dist-info/")):
-                archive.extract(item, preview)
-    if not (preview / "babeldoc/_rust_il.pyd").is_file():
-        raise ValueError("missing Rust IL")
+    stage_rust_il(preview, wheel, pymupdf_wheel)
     (preview / "enabled").touch()
-    return {"brayer": sha, "worker_sha256": digest(preview / binary), "babeldoc_wheel": wheel_sha}
+    return {"brayer": sha, "worker_sha256": digest(preview / binary),
+            "babeldoc_wheel": PREVIEW_WHEEL_SHA, "pymupdf_wheel": PREVIEW_PYMUPDF_SHA}
 
 
 def main():
@@ -114,7 +135,10 @@ def main():
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--stable", action="store_true")
     cli.add_argument("--preview-engines", type=Path, metavar="BABELDOC_WHEEL")
+    cli.add_argument("--preview-pymupdf", type=Path, metavar="PYMUPDF_WHEEL")
     args = cli.parse_args()
+    if bool(args.preview_engines) != bool(args.preview_pymupdf):
+        cli.error("--preview-engines and --preview-pymupdf must be provided together")
     if args.stable and args.preview_engines:
         cli.error("experimental engines require a local preview")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
@@ -152,7 +176,7 @@ def main():
     if not args.stable:
         for name in ("portable.marker", "rust-preview.marker"):
             (app / name).touch()
-    engines = stage_engines(app, args.preview_engines) if args.preview_engines else None
+    engines = stage_engines(app, args.preview_engines, args.preview_pymupdf) if args.preview_engines else None
     files = sorted(f for f in app.rglob("*") if f.is_file())
     manifest = app / "owned-files.tsv"
     with manifest.open("w", encoding="utf-8-sig") as output:

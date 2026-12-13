@@ -74,7 +74,10 @@ def worker_command(settings, *, restored=False):
         return legacy
     # 0.8.2 explicitly ignores the old RapidOCR table option.
     if (not pdf.get("translate_table_text", True)
-            and (preview / "babeldoc/_rust_il.pyd").is_file()):
+            and (preview / "rust-il-ready").is_file()
+            and (preview / "babeldoc/_rust_il.pyd").is_file()
+            and (preview / "pymupdf/_mupdf.pyd").is_file()
+            and (preview / "pymupdf/mupdfcpp64.dll").is_file()):
         return [*legacy, "--rust-il"]
     return legacy
 

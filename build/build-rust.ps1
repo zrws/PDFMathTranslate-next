@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$CacheRoot,
     [string]$Iscc,
     [string]$PreviewEngineWheel,
+    [string]$PreviewPyMuPDFWheel,
     [switch]$Stable,
     [switch]$ReuseWebModules
 )
@@ -12,9 +13,13 @@ $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $payload=(Resolve-Path -LiteralPath $RuntimePayload).Path
+if ([bool]$PreviewEngineWheel -ne [bool]$PreviewPyMuPDFWheel) {
+    throw 'Supply both -PreviewEngineWheel and -PreviewPyMuPDFWheel.'
+}
 if ($PreviewEngineWheel) {
     if ($Stable -or $Iscc) { throw 'Preview engines are for local builds only.' }
     $PreviewEngineWheel=(Resolve-Path -LiteralPath $PreviewEngineWheel).Path
+    $PreviewPyMuPDFWheel=(Resolve-Path -LiteralPath $PreviewPyMuPDFWheel).Path
 }
 if ($Iscc) { $Iscc=(Resolve-Path -LiteralPath $Iscc).Path }
 if (![IO.Path]::IsPathFullyQualified($CacheRoot) -or $CacheRoot -match '^C:' -or $repo -match '^C:') {
@@ -35,7 +40,7 @@ Set-Location -LiteralPath $repo
 $source=git rev-parse HEAD
 $prefix='rust-preview-'
 $stageOptions=@()
-if ($PreviewEngineWheel) { $stageOptions+=@('--preview-engines',$PreviewEngineWheel) }
+if ($PreviewEngineWheel) { $stageOptions+=@('--preview-engines',$PreviewEngineWheel,'--preview-pymupdf',$PreviewPyMuPDFWheel) }
 if ($Stable) {
     if (!$Iscc -or (git status --porcelain -uno)) { throw '正式版需要指定 ISCC 和已提交的源码。' }
     $prefix='rust-stable-'
