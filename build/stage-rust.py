@@ -86,7 +86,8 @@ def stage_rust_il(preview, wheel, pymupdf_wheel):
             for item in archive.namelist():
                 if item.startswith(prefixes):
                     archive.extract(item, preview)
-    for required in ("babeldoc/_rust_il.pyd", "pymupdf/__init__.py",
+    for required in ("babeldoc/__init__.py", "babeldoc/_rust_il.pyd",
+                     "pymupdf/__init__.py", "pymupdf/_extra.pyd",
                      "pymupdf/_mupdf.pyd", "pymupdf/mupdfcpp64.dll",
                      "pymupdf-1.26.7.dist-info/METADATA"):
         if not (preview / required).is_file():

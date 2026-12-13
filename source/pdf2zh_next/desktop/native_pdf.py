@@ -1,7 +1,6 @@
 """Task-scoped adapters for native content streams and paragraph geometry."""
 
 import ctypes as ct
-import statistics
 import struct
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -39,7 +38,7 @@ def content_operations(data):
     capacity = min(len(data), 1 << 18)
     tape = (ct.c_uint32 * (capacity * 3))()
     strings = ct.create_string_buffer(len(data))
-    count = core.dll.math_stream_v1(data, len(data), strings, tape, capacity)
+    count = core.dll.math_stream_v2(data, len(data), strings, tape, capacity)
     if not 0 <= count <= capacity:
         core.fallback_streams += 1
         return None
@@ -54,12 +53,15 @@ def content_operations(data):
             operands.append(PdfName(data[start:end].decode("latin1")))
         elif kind in (3, 4):
             operands.append(PdfString(strings[start:end], kind == 4))
-        elif kind == 5:
+        elif kind in (5, 10):
             stack.append(operands)
             operands = []
         elif kind == 6:
             array, operands = operands, stack.pop()
             operands.append(array)
+        elif kind == 11:
+            entries, operands = operands, stack.pop()
+            operands.append({entries[i].value: entries[i + 1] for i in range(0, len(entries), 2)})
         elif kind == 8:
             mask = {"IM": PdfKeyword("true"), "W": start, "H": end, "BPC": 1}
         elif kind == 9:
@@ -116,7 +118,10 @@ class Paragraph:
             for unit in units
             if unit.char and unit.char.pdf_style and unit.char.pdf_style.font_size
         )
-        self.size = statistics.mode(sorted(sizes))
+        samples = np.asarray(sizes, dtype=np.float64)
+        self.size = core.dll.math_font_mode_v1(samples.ctypes.data, len(samples))
+        if not self.size:
+            raise ValueError("unsupported font metrics")
         self.rows = np.array([_row(u) for u in units], dtype=np.float64)
         self.positions = np.zeros((len(units), 3), dtype=np.float64)
         self.text = [(i, u) for i, u in enumerate(units) if u.unicode]

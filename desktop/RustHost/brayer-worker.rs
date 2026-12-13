@@ -22,10 +22,12 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     let policy = &boot["policy"];
     let src = PathBuf::from(field(boot, "file")?);
     let out = PathBuf::from(field(tr, "output")?);
+    let mono = !pdf["no_mono"].as_bool()?;
+    let dual = !pdf["no_dual"].as_bool()?;
     if !src.is_absolute()
         || !out.is_absolute()
-        || pdf["no_mono"] != true
-        || pdf["no_dual"] != false
+        || !(mono || dual)
+        || pdf["pages"].as_str().is_some_and(|s| !s.is_empty())
         || tr["lang_in"] != "en"
         || tr["lang_out"] != "zh-CN"
         || t["translate_engine_type"] != "OpenAICompatible"
@@ -122,6 +124,7 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
         nonce,
         json!({"type":"progress_start","stage":"Parse PDF","overall_progress":0}),
     );
+    brayer::engine::translator::DESKTOP_MONO.set(mono).ok()?;
     let result = document::run_document(
         &src,
         &config,
@@ -141,7 +144,39 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     {
         return None;
     }
-    let mut outputs = json!({"dual":result.deliverable});
+    let mut outputs = json!({});
+    if dual {
+        outputs["dual"] = json!(result.deliverable);
+    }
+    if mono {
+        use brayer::engine::pdf_ops::Pages;
+        let path = PathBuf::from(report["run_dir"].as_str()?).join("merged.mono.pdf");
+        let mut single = Pages::open_with_lines(&path, false).ok()?;
+        let mut paired = Pages::open_with_lines(&result.deliverable, false).ok()?;
+        if single.is_empty() || single.len() != paired.len() {
+            return None;
+        }
+        for page in 1..=single.len() {
+            let a = single.rect(page);
+            let b = paired.rect(page);
+            if !(a[2] > a[0]
+                && a[3] > a[1]
+                && (2. * (a[2] - a[0]) - (b[2] - b[0])).abs() < 0.01
+                && (a[3] - a[1] - (b[3] - b[1])).abs() < 0.01)
+            {
+                return None;
+            }
+        }
+        let target = out.join("translated.mono.pdf");
+        std::fs::hard_link(&path, &target)
+            .or_else(|_| {
+                let mut file = std::fs::File::create_new(&target)?;
+                io::copy(&mut std::fs::File::open(&path)?, &mut file)?;
+                file.sync_all()
+            })
+            .ok()?;
+        outputs["mono"] = json!(target);
+    }
     if extract {
         let term_file = PathBuf::from(report["run_dir"].as_str()?).join("terms.csv");
         if term_file.is_file() {
@@ -155,7 +190,118 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     }
     Some(outputs)
 }
+// The CLI shares the desktop translation path but needs no Python controller.
+// Input: one JSON object on stdin. Keep provider credentials off argv.
+fn standalone() -> Option<Value> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).ok()?;
+    let options: Value = serde_json::from_str(&line).ok()?;
+    if options.as_object()?.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "input" | "output" | "mode" | "base_url" | "model" | "api_key"
+        )
+    }) {
+        return None;
+    }
+    let src = PathBuf::from(field(&options, "input")?)
+        .canonicalize()
+        .ok()?;
+    let dest = PathBuf::from(field(&options, "output")?);
+    let mode = field(&options, "mode")?;
+    if !src.is_file() || !dest.is_absolute() || !matches!(mode.as_str(), "dual" | "mono" | "both") {
+        return None;
+    }
+    let endpoint = field(&options, "base_url")?;
+    let model = field(&options, "model")?;
+    let key = field(&options, "api_key")?;
+    // Reserve a fresh working directory. On failure no result is published.
+    std::fs::create_dir(&dest).ok()?;
+    let work = dest.join("work");
+    std::fs::create_dir(&work).ok()?;
+    let nonce = "native";
+    let boot = json!({
+        "file": src,
+        "policy": {"api_qps_cap": 4, "api_inflight_limit": 4},
+        "settings": {
+            "translate_engine_settings": {
+                "translate_engine_type": "OpenAICompatible",
+                "openai_compatible_api_key": key,
+                "openai_compatible_base_url": endpoint,
+                "openai_compatible_model": model
+            },
+            "translation": {
+                "output": work, "lang_in":"en", "lang_out":"zh-CN",
+                "qps":4, "min_text_length":5, "no_auto_extract_glossary":true,
+                "ignore_cache":true
+            },
+            "pdf": {"no_mono":mode=="dual", "no_dual":mode=="mono", "translate_table_text":true}
+        }
+    });
+    brayer::engine::translator::DESKTOP_NONCE
+        .set(nonce.into())
+        .ok()?;
+    let mut outputs = translate(&boot, nonce, &AtomicBool::new(false))?;
+    let stage = dest.join("staging");
+    let published = dest.join("result");
+    std::fs::create_dir(&stage).ok()?;
+    for kind in ["mono", "dual"] {
+        if let Some(path) = outputs[kind].as_str() {
+            let name = format!("{kind}.pdf");
+            std::fs::rename(path, stage.join(&name)).ok()?;
+            outputs[kind] = json!(published.join(name));
+        }
+    }
+    std::fs::rename(stage, published).ok()?;
+    Some(outputs)
+}
+
+// Model-free native page inventory. Do not write document text to stdout.
+fn inspect() -> Option<()> {
+    let file = PathBuf::from(std::env::args_os().nth(2)?);
+    let mut doc = brayer::engine::pdf_ops::Pages::open(&file).ok()?;
+    if doc.is_empty() {
+        return None;
+    }
+    for number in 1..=doc.len() {
+        let rect = doc.rect(number);
+        if !rect.iter().all(|v| v.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return None;
+        }
+        let chars = doc
+            .text(number)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count();
+        let lines = doc.lines(number).len();
+        println!(
+            "{}",
+            json!({"page":number,"rect":rect,"characters":chars,"lines":lines})
+        );
+    }
+    Some(())
+}
+
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
+        if inspect().is_none() {
+            eprintln!("Could not inspect PDF");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native")) {
+        match standalone() {
+            Some(outputs) => send("native", json!({"type":"finish","outputs":outputs})),
+            None => {
+                eprintln!(
+                    "Native translation failed. Check input, assets, provider and output directory."
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut lines = io::stdin().lock().lines();
     let Some(boot) = lines
         .next()

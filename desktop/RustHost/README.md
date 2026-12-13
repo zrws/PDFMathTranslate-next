@@ -76,3 +76,35 @@ $env:PDF2ZH_ORT_DYLIB="$app/uv-tools/pdf2zh-next/Lib/site-packages/onnxruntime/c
 ```
 
 逐篇清空译文缓存，计时含工作进程启动，不含模型预加载。峰值数组依次为工作进程、工作进程与本地模型服务的合计工作集字节数，每 100 毫秒采样。全文测量关闭自动提词，词表另用工作流测试验证。审查脚本检查译文侧的数学字体字形、公式截图、已知漏译标题和占位符。连续六个相同拉丁单词只提示复核，可能来自参考文献。上述检查不能判定译文语义是否准确。
+
+### 独立 Rust 预览程序
+
+在 Linux 上安装 Git、Rust、C 编译器、pkg-config 和 OpenSSL 开发包。在仓库根目录运行以下命令。构建脚本获取与 Windows 打包脚本相同的 Brayer 提交，应用项目补丁并按 Cargo.lock 编译。目标目录须尚未创建。开发测试可设置 PROFILE=dev。
+
+```sh
+build/build-native-worker.sh ./native-preview
+./native-preview/pdfmath-brayer --inspect paper.pdf
+```
+
+`--inspect` 逐页输出 JSON，包含页号、页面边界、非空白字符数和行数，无需翻译服务或版面模型。它不验证公式语义或最终渲染。
+
+`--native` 从标准输入读取一行 JSON。仅支持整篇英译简中和 OpenAI 兼容服务。通过管道传入下列字段，避免将服务密钥写入命令行或仓库。服务会收到待翻译内容。
+
+| 字段 | 值 |
+| --- | --- |
+| input | 原始 PDF 路径 |
+| output | 尚不存在的绝对目录路径，父目录须存在 |
+| mode | mono、dual 或 both |
+| base_url | 服务根地址，使用 HTTPS 或本机回环 HTTP，省略 chat/completions |
+| model | 服务模型名称 |
+| api_key | 对应服务的密钥 |
+
+程序仅在质量检查通过后发布 result 目录。失败时返回非零退出码，不自动切换引擎。工作目录 work 会保留含原文、译文的中间文件，包括单语任务用于质量检查的对照文件。单语 PDF 在组装阶段仅写入译文侧图层，保留公式和图形。不要将 work 作为交付物。预览阶段建议用 PDF2ZH_NO_BRIEF=1 禁用额外的摘要请求。
+
+字体从 ~/.cache/babeldoc/fonts 读取，需准备 SourceHanSansCN 和 SourceHanSerifCN 的 Regular、Bold 四款 TTF。复杂页面还需 ~/.cache/babeldoc/models 下的版面模型，扫描件需要 OCR 模型。通过 PDF2ZH_ORT_DYLIB 指向相容的 ONNX Runtime 动态库。命令行本身不调用 Python。Windows 桌面仍使用 Python 控制服务。只有在新构建的 rust-preview 目录中额外创建 native-mono-enabled 空文件时，符合既有 Brayer 限制的单语或同时输出任务才会走这条路径。旧版程序不支持此标记。
+
+### 验证范围
+
+- 在 Linux 上通过 PROFILE=dev 构建，运行 `python tests/native/standalone-parity.py ./native-preview/pdfmath-brayer`。测试进程使用 PyMuPDF 和本机固定响应服务，Rust 子进程的 PATH 为空。11 页不同宽度的合成文档覆盖跨分块合并、原文残留检查和已有目录拒绝覆盖。三种模式的译文侧在 144 dpi 逐像素一致。
+- 对 math/0209272、math/0302270、math/9902004 运行独立程序的 --inspect，共 90 页均有文字及行记录，页宽高与 PyMuPDF 一致。另用 `python tests/native/parser-parity.py <核心动态库> <PDF路径...>` 比较兼容路径的内容流与原版 BabelDOC 0.6.2。90 页均一致，另有 1000 组嵌套字典和 1000 组字号样本。
+- 这些检查未证明与桌面兼容引擎的译文排版一致。真实论文整译、扫描件、链接与书签保留、Windows 桌面端到端测试仍需验收。正式版默认引擎保持不变。

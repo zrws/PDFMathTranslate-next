@@ -52,7 +52,9 @@ def worker_command(settings, *, restored=False):
             and service.get("openai_compatible_base_url")
             and tr.get("lang_in") == "en" and tr.get("lang_out") == "zh-CN"
             and not tr.get("primary_font_family") and not tr.get("custom_system_prompt")
-            and pdf.get("no_mono") and pdf.get("no_dual") is False
+            and ((pdf.get("no_mono") is True and pdf.get("no_dual") is False)
+                 or (pdf.get("no_mono") is False and type(pdf.get("no_dual")) is bool
+                     and (preview / "native-mono-enabled").is_file()))
             and not any(pdf.get(k) for k in (
                 "pages", "use_alternating_pages_dual", "dual_translate_first", "enhance_compatibility",
                 "max_pages_per_part", "only_include_translated_page", "ocr_workaround",
@@ -74,10 +76,10 @@ def worker_command(settings, *, restored=False):
         return legacy
     # 0.8.2 explicitly ignores the old RapidOCR table option.
     if (not pdf.get("translate_table_text", True)
-            and (preview / "rust-il-ready").is_file()
-            and (preview / "babeldoc/_rust_il.pyd").is_file()
-            and (preview / "pymupdf/_mupdf.pyd").is_file()
-            and (preview / "pymupdf/mupdfcpp64.dll").is_file()):
+            and all((preview / name).is_file() for name in (
+                "rust-il-ready", "babeldoc/__init__.py", "babeldoc/_rust_il.pyd",
+                "pymupdf/__init__.py", "pymupdf/_extra.pyd", "pymupdf/_mupdf.pyd",
+                "pymupdf/mupdfcpp64.dll", "pymupdf-1.26.7.dist-info/METADATA"))):
         return [*legacy, "--rust-il"]
     return legacy
 

@@ -12,10 +12,24 @@ index 635b117..f6d2962 100644
  
  /// Legacy asset cache root from pre-split releases: `~/.cache/babeldoc`.
 diff --git a/src/engine/document.rs b/src/engine/document.rs
-index 155cf90..ac70cc9 100644
+index 155cf90..38a6e82 100644
 --- a/src/engine/document.rs
 +++ b/src/engine/document.rs
-@@ -927,7 +927,8 @@ fn run_document_with_backend(
+@@ -873,6 +873,13 @@ fn run_document_with_backend(
+             format!("deliverable vanished: {}", deliverable.display()),
+         )));
+     }
++    if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++        let mono_picks = piece_of_page.iter()
++            .map(|(&page, path)| (page, path.with_extension("mono.pdf")))
++            .collect::<HashMap<_, _>>();
++        // Missing chunks must fail the job, never fill them with original pages.
++        pdf_ops::merge_pages(&mono_picks, total, &run_dir.join("merged.mono.pdf"))?;
++    }
+     atomic_copy(&deliverable, &target)?;
+     deliverable = target;
+
+@@ -927,7 +934,8 @@ fn run_document_with_backend(
          ),
      );
      report.insert("kept_lines".to_string(), json!(kept_list.len()));
@@ -25,6 +39,20 @@ index 155cf90..ac70cc9 100644
      report.insert(
          "unplaced_samples".to_string(),
          json!(sample_pairs(&unplaced_list)),
+diff --git a/src/engine/ocr_engine.rs b/src/engine/ocr_engine.rs
+index c6ee8e4..8aa638f 100644
+--- a/src/engine/ocr_engine.rs
++++ b/src/engine/ocr_engine.rs
+@@ -2356,6 +2356,9 @@ impl ChunkDriver for OcrChunkDriver {
+             }
+             let dual = edit::build_dual(&[&originals, &rights, &overlays], &specs)?;
+             dual.save_compact(&self.group.target)?;
++            if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++                edit::build_mono(&[&originals, &rights, &overlays], &specs)?.save_compact(&self.group.target.with_extension("mono.pdf"))?;
++            }
+             Some(Arc::new(dual))
+         } else {
+             None
 diff --git a/src/engine/own_engine/brief.rs b/src/engine/own_engine/brief.rs
 index 7052746..a2944e4 100644
 --- a/src/engine/own_engine/brief.rs
@@ -77,7 +105,7 @@ index 453d12a..d0764de 100644
              qps_raw as u32
          } else {
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..1408ac8 100644
+index 565feaa..1aa33dc 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
 @@ -232,7 +232,10 @@ impl TextChunkDriver {
@@ -92,6 +120,16 @@ index 565feaa..1408ac8 100644
              if !lines.is_empty() {
                  unplaced.insert(number, lines);
              }
+@@ -403,6 +406,9 @@ impl TextChunkDriver {
+         let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
+         let dual_doc = edit::build_dual(&sources, &specs)?;
+         dual_doc.save_compact(&self.group.target)?;
++        if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++            edit::build_mono(&sources, &specs)?.save_compact(&self.group.target.with_extension("mono.pdf"))?;
++        }
+
+         let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
+         for (index, &number) in self.group.pages.iter().enumerate() {
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
 index 14520bf..cd46939 100644
 --- a/src/engine/text_engine/extract.rs
@@ -226,7 +264,7 @@ index 8c1d502..c3d3bee 100644
      let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
      let bands: Vec<Rect> = if exact_erased {
 diff --git a/src/engine/translator.rs b/src/engine/translator.rs
-index 2edb790..d4d8abe 100644
+index 2edb790..154117e 100644
 --- a/src/engine/translator.rs
 +++ b/src/engine/translator.rs
 @@ -990,7 +990,28 @@ impl OpenAiTranslator {
@@ -268,14 +306,53 @@ index 2edb790..d4d8abe 100644
      map.insert("lang_in".to_string(), Value::String(config.lang_in.clone()));
      map.insert(
          "lang_out".to_string(),
-@@ -2192,3 +2215,7 @@ mod tests {
+@@ -2192,3 +2215,9 @@ mod tests {
          assert!(fast_plain.get("thinking").is_none());
      }
  }
 +
++// One document per desktop worker process, set before scheduling any chunks.
++pub static DESKTOP_MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 +pub static DESKTOP_NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 +
 +pub static INCOMPLETE_TERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+diff --git a/src/pdf/edit.rs b/src/pdf/edit.rs
+index 0c17c9c..9d747fa 100644
+--- a/src/pdf/edit.rs
++++ b/src/pdf/edit.rs
+@@ -879,6 +879,16 @@ pub fn merge_pages_with_cache(
+ /// Unowned page numbers become blank A4 pages; each owned page gets a double-wide `[2 * w, h]`
+ /// page with `left` layers stamped into `[0, 0, w, h]` and `right` layers into `[w, 0, 2 * w, h]`.
+ pub fn build_dual(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Document, PdfError> {
++    build_layers(sources, specs, false)
++}
++
++/// Compose only translated layers. Never crop a dual page: that would
++/// leave searchable source text in the hidden half of the document.
++pub fn build_mono(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Document, PdfError> {
++    build_layers(sources, specs, true)
++}
++
++fn build_layers(sources: &[&Document], specs: &[DualPageSpec], mono: bool) -> Result<Document, PdfError> {
+     if specs.is_empty() {
+         return Err(PdfError::InvalidPage("save_dual requires at least one page spec".into()));
+     }
+@@ -918,11 +928,12 @@ pub fn build_dual(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Docum
+                 spec.width, spec.height, page_num
+             )));
+         }
+-        let dual_w = spec.width * 2.0;
++        let offset = if mono { 0.0 } else { spec.width };
++        let dual_w = spec.width + offset;
+         let dual_id = new_page(&mut dst, dual_w, spec.height)?;
+         let halves = [
+-            ([0.0, 0.0, spec.width, spec.height], spec.left.as_slice()),
+-            ([spec.width, 0.0, dual_w, spec.height], spec.right.as_slice()),
++            ([0.0, 0.0, spec.width, spec.height], if mono { &[][..] } else { spec.left.as_slice() }),
++            ([offset, 0.0, dual_w, spec.height], spec.right.as_slice()),
+         ];
+         for (dest_box, layers) in halves {
+             for &(src_idx, src_page_id) in layers {
 diff --git a/src/vision/doclayout.rs b/src/vision/doclayout.rs
 index a3bfbf3..e4cc562 100644
 --- a/src/vision/doclayout.rs

@@ -1,5 +1,5 @@
 //! Parse a decoded page/Form stream into a flat operation tape. Only publish
-//! the tape on complete success: exotic operators, dictionaries, filtered images
+//! the tape on complete success: exotic operators, filtered images
 //! and invalid streams must be interpreted by the compatibility parser in full.
 use std::slice;
 
@@ -172,7 +172,13 @@ impl Parser<'_> {
 
     fn parse(&mut self, rows: &mut [Row]) -> Option<usize> {
         let mut count = 0;
-        let mut depth = 0usize;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Frame {
+            Array,
+            Key,
+            Value,
+        }
+        let mut stack = Vec::new();
         let mut committed = 0;
         while let Some(b) = self.take() {
             let mut start = self.pos - 1;
@@ -193,6 +199,10 @@ impl Parser<'_> {
                     self.word();
                     2
                 }
+                b'<' if self.src.get(self.pos) == Some(&b'<') => {
+                    self.pos += 1;
+                    10
+                }
                 b'(' | b'<' => {
                     start = self.used;
                     if b == b'(' {
@@ -203,17 +213,9 @@ impl Parser<'_> {
                         4
                     }
                 }
-                b'[' => {
-                    depth += 1;
-                    if depth > 32 {
-                        return None;
-                    }
-                    5
-                }
-                b']' => {
-                    depth = depth.checked_sub(1)?;
-                    6
-                }
+                b'[' => 5,
+                b']' => 6,
+                b'>' if self.take()? == b'>' => 11,
                 b'0'..=b'9' | b'.' | b'+' | b'-' => {
                     self.pos = start + usize::from(matches!(b, b'+' | b'-'));
                     let mut digits = 0;
@@ -233,7 +235,7 @@ impl Parser<'_> {
                     }
                     u32::from(dot)
                 }
-                _ if DELIM.contains(&b) || depth != 0 => return None,
+                _ if DELIM.contains(&b) || !stack.is_empty() => return None,
                 _ => {
                     self.word();
                     let op = &self.src[start..self.pos];
@@ -260,6 +262,28 @@ impl Parser<'_> {
                     7
                 }
             };
+            // A composite consumes one value in its parent at open time.
+            // Reject missing values and mismatched closers before publication.
+            if matches!(tag, 6 | 11) {
+                if stack.pop()? != (if tag == 6 { Frame::Array } else { Frame::Key }) {
+                    return None;
+                }
+            } else {
+                if let Some(frame) = stack.last_mut() {
+                    *frame = match *frame {
+                        Frame::Key if tag == 2 => Frame::Value,
+                        Frame::Key => return None,
+                        Frame::Value => Frame::Key,
+                        Frame::Array => Frame::Array,
+                    };
+                }
+                if matches!(tag, 5 | 10) {
+                    if stack.len() >= 32 {
+                        return None;
+                    }
+                    stack.push(if tag == 5 { Frame::Array } else { Frame::Key });
+                }
+            }
             let end = if matches!(tag, 3 | 4) {
                 self.used
             } else {
@@ -268,7 +292,7 @@ impl Parser<'_> {
             *rows.get_mut(count)? = [tag, start as u32, end as u32];
             count += 1;
         }
-        (depth == 0 && committed == count).then_some(count)
+        (stack.is_empty() && committed == count).then_some(count)
     }
 }
 
@@ -296,6 +320,29 @@ pub(crate) fn decode_rows(data: &[u8]) -> Option<(Vec<Row>, Vec<u8>)> {
 /// aligned triples. No buffers overlap, and they live only for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn math_stream_v1(
+    src: *const u8,
+    n: usize,
+    decoded: *mut u8,
+    rows: *mut Row,
+    cap: usize,
+) -> i32 {
+    // Older adapters have no dictionary tags.
+    let result = unsafe { math_stream_v2(src, n, decoded, rows, cap) };
+    if result > 0
+        && unsafe { slice::from_raw_parts(rows, result as usize) }
+            .iter()
+            .any(|row| row[0] == 10)
+    {
+        return -1;
+    }
+    result
+}
+
+/// # Safety
+/// src and decoded each span n bytes. rows spans cap initialized writable
+/// aligned triples. No buffers overlap, and they live only for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn math_stream_v2(
     src: *const u8,
     n: usize,
     decoded: *mut u8,
@@ -363,6 +410,25 @@ mod tests {
             &src[rows[1][1] as usize..rows[1][2] as usize],
             b"\0\xff\x01\0\n"
         );
+    }
+    #[test]
+    fn marked_content() {
+        let src = b"/Span <</MCID 2 /Attrs [<</Lang (en)>>]>> BDC EMC";
+        let (rows, _) = decode_rows(src).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r[0]).collect::<Vec<_>>(),
+            [2, 10, 2, 0, 2, 5, 10, 2, 3, 11, 6, 11, 7, 7]
+        );
+        for bad in [
+            b"<< /A >> BDC".as_slice(),
+            b"<< 1 2 >> DP",
+            b"[>> TJ",
+            b"<<] DP",
+            b"<< /K [1 >> DP",
+            b"<< /A true >> DP",
+        ] {
+            assert!(decode_rows(bad).is_none());
+        }
     }
     #[test]
     fn no_partial_publication() {
