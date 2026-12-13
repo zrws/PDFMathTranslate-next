@@ -12,7 +12,7 @@ use std::{
 
 enum Event {
     Progress(usize, f32),
-    Done(usize, String),
+    Done(usize, String, bool),
     Stopped,
 }
 #[derive(Default)]
@@ -20,6 +20,7 @@ struct Entry {
     file: PathBuf,
     status: String,
     progress: f32,
+    completed: bool,
 }
 #[derive(Default)]
 struct App {
@@ -50,7 +51,7 @@ fn destination(
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
     let mut name = format!("{stem}-译文");
     let mut n = 1;
-    while !reserved.insert(name.to_lowercase()) {
+    while folder.join(&name).symlink_metadata().is_ok() || !reserved.insert(name.to_lowercase()) {
         n += 1;
         name = format!("{stem}-译文-{n}");
     }
@@ -64,11 +65,6 @@ impl App {
                 .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
             && !self.files.iter().any(|e| e.file == file)
         {
-            if self.folder.is_empty()
-                && let Some(p) = file.parent()
-            {
-                self.folder = p.to_string_lossy().into_owned();
-            }
             self.files.push(Entry {
                 file,
                 ..Default::default()
@@ -77,7 +73,9 @@ impl App {
     }
     fn start(&mut self) {
         let folder = PathBuf::from(&self.folder);
-        if self.files.is_empty() || !folder.is_absolute() || !folder.is_dir() {
+        if self.files.is_empty()
+            || (!self.folder.is_empty() && (!folder.is_absolute() || !folder.is_dir()))
+        {
             self.notice = "请选择 PDF 和现有的输出文件夹".into();
             return;
         }
@@ -94,15 +92,24 @@ impl App {
         self.cancel = Cancel::default();
         let stop = self.cancel.clone();
         let mut jobs = vec![];
-        let mut reserved = std::collections::HashSet::new();
+        let mut reserved = std::collections::HashMap::new();
         for row in &mut self.files {
-            let out = destination(&folder, &row.file, &mut reserved);
-            row.progress = 0.;
-            if out.exists() {
-                row.status = "已跳过，输出目录已存在".into();
+            // Adding a file or retrying a failure must not resubmit successful jobs.
+            if row.completed {
                 jobs.push(None);
                 continue;
             }
+            let parent = if self.folder.is_empty() {
+                row.file.parent().unwrap_or(&folder)
+            } else {
+                &folder
+            };
+            let out = destination(
+                parent,
+                &row.file,
+                reserved.entry(parent.to_owned()).or_default(),
+            );
+            row.progress = 0.;
             row.status = "等候翻译".into();
             jobs.push(Some(json!({"input":row.file,"output":out,"base_url":self.url.trim(),
                 "model":self.model.trim(),"api_key":self.key.trim(),"mode":(["both","mono","dual"][self.mode])})));
@@ -118,12 +125,13 @@ impl App {
                 let result = controller::run(&req, &stop, |p| {
                     let _ = tx.send(Event::Progress(i, p));
                 });
+                let success = result.is_ok();
                 let status = match result {
                     Ok(_) => format!("完成  {}/result", req["output"].as_str().unwrap()),
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => "已取消".into(),
                     Err(e) => format!("未完成  {e}"),
                 };
-                let _ = tx.send(Event::Done(i, status));
+                let _ = tx.send(Event::Done(i, status, success));
             }
             let _ = tx.send(Event::Stopped);
         }));
@@ -136,7 +144,10 @@ impl App {
                     self.files[i].progress = p;
                     self.files[i].status = format!("翻译中  {:.0}%", p * 100.);
                 }
-                Ok(Event::Done(i, s)) => self.files[i].status = s,
+                Ok(Event::Done(i, s, success)) => {
+                    self.files[i].status = s;
+                    self.files[i].completed = success;
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 _ => {
                     self.rx = None;
@@ -148,7 +159,7 @@ impl App {
                             e.status = "已停止".into();
                         }
                     }
-                    self.notice = "任务结束。失败任务可能保留工作目录，重试时请使用新位置。".into();
+                    self.notice = "任务结束。重试只处理未完成的文件，已有目录将保留。".into();
                     break;
                 }
             }
@@ -195,6 +206,11 @@ impl App {
                         ui.label(name);
                         ui.add(
                             egui::TextEdit::singleline(value)
+                                .hint_text(if name == "输出位置" {
+                                    "留空时保存到各自源文件旁"
+                                } else {
+                                    ""
+                                })
                                 .password(secret)
                                 .desired_width(466.),
                         );
@@ -341,6 +357,19 @@ mod tests {
     }
 
     #[test]
+    fn preserves_existing_output_on_retry() {
+        let root = std::env::temp_dir().join(format!("pdfmath-test-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let existing = root.join("A-译文");
+        std::fs::create_dir(&existing).unwrap();
+        assert_eq!(
+            destination(&root, "A.pdf".as_ref(), &mut Default::default()),
+            root.join("A-译文-2")
+        );
+        std::fs::remove_dir(existing).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
     fn headless_frame_and_cancelled_queue() {
         let mut app = App::default();
         let (tx, rx) = mpsc::channel();
@@ -350,6 +379,7 @@ mod tests {
                 file: name.into(),
                 status: "等候翻译".into(),
                 progress: 0.,
+                completed: false,
             });
         }
         tx.send(Event::Progress(0, 0.45)).unwrap();
@@ -357,7 +387,7 @@ mod tests {
         let out = ctx.run(Default::default(), |ctx| app.draw(ctx));
         assert!(!out.shapes.is_empty());
         assert_eq!(app.files[0].progress, 0.45);
-        tx.send(Event::Done(0, "已取消".into())).unwrap();
+        tx.send(Event::Done(0, "已取消".into(), false)).unwrap();
         tx.send(Event::Stopped).unwrap();
         app.poll();
         assert!(app.rx.is_none());

@@ -24,6 +24,8 @@ try {
     git -C $checkout -c core.autocrlf=false checkout --quiet --detach $revision
     git -C $checkout apply "$root/build/patches/brayer-desktop.patch"
     Copy-Item -LiteralPath "$root/desktop/RustHost/brayer-worker.rs" -Destination "$checkout/src/bin/pdfmath-brayer.rs"
+    New-Item -ItemType Directory -Path "$checkout/src/bin/navigation" | Out-Null
+    Copy-Item -LiteralPath "$root/desktop/RustHost/navigation.rs" -Destination "$checkout/src/bin/navigation/mod.rs"
     $flags = @('--locked', '--profile', $profile, '--target', $target, '--target-dir', "$work/target")
     cargo +stable build @flags --manifest-path "$checkout/Cargo.toml" --bin pdfmath-brayer
     cargo +stable build @flags --manifest-path "$root/desktop/RustHost/native/Cargo.toml" --bin pdfmath-native

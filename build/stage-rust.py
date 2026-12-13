@@ -114,6 +114,7 @@ def stage_engines(app, wheel, pymupdf_wheel):
         subprocess.run([*git, *args], cwd=checkout, check=True)
     worker = REPO / "desktop/RustHost/brayer-worker.rs"
     copy(worker, checkout / "src/bin/pdfmath-brayer.rs")
+    copy(worker.with_name("navigation.rs"), checkout / "src/bin/navigation/mod.rs")
     env = dict(os.environ, RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-gnu",
                RUSTFLAGS="-C linker=rust-lld.exe", CARGO_PROFILE_DEV_DEBUG="0")
     subprocess.run(["cargo", "--config", "profile.dev.package.brayer.opt-level=2", "build", "--locked", "--bin", "pdfmath-brayer", "-j", "3"],

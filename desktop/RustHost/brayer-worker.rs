@@ -1,5 +1,6 @@
 //! Built as a separate bin of the pinned Brayer checkout. No config files or
 //! credentials on the command line. The controller owns publishing and retries.
+mod navigation;
 use brayer::engine::{config, document, engines, protocol::Emit};
 use serde_json::{Value, json};
 use std::{
@@ -125,6 +126,16 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
         json!({"type":"progress_start","stage":"Parse PDF","overall_progress":0}),
     );
     brayer::engine::translator::DESKTOP_MONO.set(mono).ok()?;
+    let source = brayer::pdf::Document::load(&src).ok()?;
+    if navigation::preflight(&source).is_none() {
+        if nonce == "native" {
+            send(
+                nonce,
+                json!({"type":"error","error":"当前原生引擎无法保留文档中的批注、链接或书签。请改用兼容引擎。"}),
+            );
+        }
+        return None;
+    }
     let result = document::run_document(
         &src,
         &config,
@@ -136,6 +147,10 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     .ok()?;
     let report = &result.report;
     if report["checked"] != true
+        || report["action"] != "ok"
+        || report["mangled_identifiers"] != 0
+        || report["duplicated"] != 0
+        || report["picture_lines"] != 0
         || report["bad_pages"].as_array()?.len() != 0
         || report["notdef_glyphs"] != 0
         || report["unplaced_lines"] != 0
@@ -146,7 +161,9 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
     }
     let mut outputs = json!({});
     if dual {
-        outputs["dual"] = json!(result.deliverable);
+        let target = out.join("translated.dual.pdf");
+        navigation::finish(&source, &result.deliverable, &target, true)?;
+        outputs["dual"] = json!(target);
     }
     if mono {
         use brayer::engine::pdf_ops::Pages;
@@ -168,13 +185,7 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
             }
         }
         let target = out.join("translated.mono.pdf");
-        std::fs::hard_link(&path, &target)
-            .or_else(|_| {
-                let mut file = std::fs::File::create_new(&target)?;
-                io::copy(&mut std::fs::File::open(&path)?, &mut file)?;
-                file.sync_all()
-            })
-            .ok()?;
+        navigation::finish(&source, &path, &target, false)?;
         outputs["mono"] = json!(target);
     }
     if extract {

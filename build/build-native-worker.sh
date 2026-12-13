@@ -11,6 +11,8 @@ git -C "$work" fetch --depth=1 "${BRAYER_REPOSITORY:-https://github.com/Snowyyyy
 git -C "$work" checkout -q --detach "$revision"
 git -C "$work" apply "$root/build/patches/brayer-desktop.patch"
 cp "$root/desktop/RustHost/brayer-worker.rs" "$work/src/bin/pdfmath-brayer.rs"
+mkdir -p "$work/src/bin/navigation"
+cp "$root/desktop/RustHost/navigation.rs" "$work/src/bin/navigation/mod.rs"
 target=${CARGO_TARGET_DIR:-"$work/target"}
 mkdir -p "$target"
 target=$(cd "$target" && pwd)

@@ -9,7 +9,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub type Cancel = Arc<AtomicBool>;
@@ -37,10 +37,26 @@ fn verify(request: &Value, outputs: &Value) -> io::Result<()> {
     if !matches!(mode, "both" | "dual" | "mono") {
         return Err(invalid());
     }
+    if result.is_symlink()
+        || outputs.as_object().map(|o| o.len()) != Some(if mode == "both" { 2 } else { 1 })
+    {
+        return Err(invalid());
+    }
     for kind in ["mono", "dual"] {
         if mode == "both" || mode == kind {
             let path = result.join(format!("{kind}.pdf"));
             if outputs[kind].as_str() != path.to_str() || !path.is_file() || path.is_symlink() {
+                return Err(invalid());
+            }
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = std::fs::File::open(path)?;
+            let mut magic = [0; 5];
+            file.read_exact(&mut magic)?;
+            let size = file.metadata()?.len();
+            file.seek(SeekFrom::Start(size.saturating_sub(1024)))?;
+            let mut tail = Vec::new();
+            file.read_to_end(&mut tail)?;
+            if &magic != b"%PDF-" || !tail.windows(5).any(|w| w == b"%%EOF") {
                 return Err(invalid());
             }
         }
@@ -91,12 +107,26 @@ pub fn run(
     });
     let mut finished = None;
     let mut fraction = 0.0_f32;
+    let mut deadline = Instant::now() + Duration::from_secs(120);
     loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "工作进程响应超时"));
+        }
         if cancel.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(event) => {
+                if event["type"] == "error" {
+                    return Err(io::Error::other(
+                        event["error"].as_str().unwrap_or("翻译失败").to_owned(),
+                    ));
+                }
+                if finished.is_some() {
+                    return Err(invalid());
+                }
+                deadline = Instant::now()
+                    + Duration::from_secs(if event["type"] == "finish" { 30 } else { 300 });
                 if let Some(p) = event["overall_progress"].as_f64() {
                     fraction = fraction.max((p as f32 / 100.).clamp(0., 0.99));
                     progress(fraction);
@@ -110,8 +140,21 @@ pub fn run(
         }
     }
     reader.join().map_err(|_| invalid())?;
-    if !child.0.wait()?.success() {
-        return Err(invalid());
+    let end = deadline.min(Instant::now() + Duration::from_secs(30));
+    loop {
+        if let Some(status) = child.0.try_wait()? {
+            if !status.success() {
+                return Err(invalid());
+            }
+            break;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if Instant::now() >= end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(50));
     }
     let outputs = finished.ok_or_else(invalid)?;
     verify(request, &outputs)?;
@@ -129,6 +172,24 @@ mod tests {
         let req = json!({"output":"not-created","mode":"both"});
         assert!(verify(&req, &json!({"mono":"other.pdf"})).is_err());
         assert!(verify(&req, &json!({})).is_err());
+    }
+    #[test]
+    fn rejects_truncated_files_and_extra_results() {
+        let root = std::env::temp_dir().join(format!("native-verify-{}", std::process::id()));
+        let folder = root.join("result");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("mono.pdf");
+        let req = json!({"output":root,"mode":"mono"});
+        let files = json!({"mono":path});
+        std::fs::write(&path, b"%PDF-1.7\ntruncated").unwrap();
+        assert!(verify(&req, &files).is_err());
+        std::fs::write(&path, b"%PDF-1.7\n%%EOF").unwrap();
+        assert!(verify(&req, &files).is_ok());
+        assert!(verify(&req, &json!({"mono":path,"dual":path})).is_err());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn cancelled_before_spawn() {
