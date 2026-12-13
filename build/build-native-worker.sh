@@ -19,3 +19,8 @@ profile=${PROFILE:-release}
 if [[ "$profile" == dev ]]; then profile=debug; fi
 mkdir "$dest"
 cp "$target/$profile/pdfmath-brayer" "$work"/{LICENSE-APACHE,LICENSE-MIT,NOTICE} "$dest/"
+if [[ "${BUILD_DESKTOP:-0}" == 1 ]]; then
+    cargo build --manifest-path "$root/desktop/RustHost/native/Cargo.toml" \
+        --locked --profile "${PROFILE:-release}" --target-dir "$target" --bin pdfmath-native
+    cp "$target/$profile/pdfmath-native" "$dest/"
+fi

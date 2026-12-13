@@ -1,5 +1,28 @@
 # Rust 桌面版
 
+## 无 Python 的桌面预览版
+
+`native/` 提供独立的 Rust 图形界面和任务控制器。它通过标准输入调用同目录的 Rust 工作进程 `pdfmath-brayer`，不启动 Python、WebView2 或本地 HTTP 服务。两个程序必须配套使用。原 EasyUI 版的构建、默认引擎、已有配置和升级渠道均保持原样。
+
+在仓库根目录构建，使用全新的目标目录。Windows x64 需要 Visual Studio C++ 生成工具、Git、Rust stable MSVC 和 PowerShell 7.4。Linux 需要 Git、Rust、C 编译器、pkg-config 和 OpenSSL 开发包。
+
+```powershell
+./build/build-native-desktop.ps1 -OutputDirectory ./native-preview
+./native-preview/pdfmath-native.exe
+```
+
+```sh
+BUILD_DESKTOP=1 ./build/build-native-worker.sh ./native-preview
+./native-preview/pdfmath-native paper.pdf
+```
+
+- 开始前按下文「独立 Rust 预览程序」准备四款字体。版面模型、OCR 模型和 ONNX Runtime 需另行准备。构建不会自动下载这些资源。Linux 需要可用的图形会话和 OpenGL。
+- 拖入多份 PDF 或通过命令行指定路径。Windows 还可使用文件选择器。填写服务根地址、模型、密钥和现有输出目录。正文将发往指定的 OpenAI 兼容服务，桌面程序不会保存密钥。工作进程的请求可能产生费用，取消任务不会撤销已发送的请求。
+- 支持整篇英译简中。选择单语、双语或同时输出。每份文档按顺序处理，结果保存在「文件名-译文/result」。同批次重名时追加序号，已有目录会跳过。失败或取消可能留下含原文和译文的 work 目录，请妥善保管。
+- 该预览版没有接管原版的渠道管理、自动术语提取、自定义词表、页码范围、更新和历史记录。它不读取旧版账户与任务数据。扫描件、复杂公式、链接和书签的保真度仍需实测。
+
+测试控制器可在 `native/` 运行 `cargo test --locked`。在仓库根目录运行 `python tests/native/standalone-parity.py ./native-preview/pdfmath-native` 可通过相同的 Rust 进程控制器验证三种输出模式。Python 在此仅用于生成和检查测试数据、模拟翻译服务。此测试不覆盖真实翻译质量和 Windows 图形交互。
+
 ## Windows x64 2.10.1 的保存与渠道
 
 新任务按提交时选择的目录和输出类型自动保存。选「源 PDF 旁边」时直接写入原目录，选其他目录时按文章建文件夹。已存在的文件保留，新版本带编号。保存失败时可以从「文档输出」选中相应版本补存。改默认目录只影响之后的任务和另存操作，已有文件不会移动。
