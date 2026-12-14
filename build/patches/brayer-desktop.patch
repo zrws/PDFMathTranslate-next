@@ -101,6 +101,82 @@ index 346a676..773db88 100644
          let budget = (self.paragraphs.len() / HEDGE_SHARE).max(1);
          if self.hedged.len() >= budget {
              return;
+diff --git a/src/engine/own_engine/prompt.rs b/src/engine/own_engine/prompt.rs
+index d541cef..13e79d9 100644
+--- a/src/engine/own_engine/prompt.rs
++++ b/src/engine/own_engine/prompt.rs
+@@ -18,6 +18,42 @@ pub(super) fn clean_reply(reply: &str) -> Option<String> {
+     }
+ }
+
++fn same_placeholders(text: &str, out: &str) -> bool {
++    let mut input: Vec<_> = placeholder_re().find_iter(text).map(|m| m.as_str()).collect();
++    let mut output: Vec<_> = placeholder_re().find_iter(out).map(|m| m.as_str()).collect();
++    input.sort_unstable();
++    output.sort_unstable();
++    input == output
++}
++
++// One uncached repair at most. On failure the original mismatch must remain
++// visible to the final PDF quality check, including invented placeholders.
++fn repair_placeholders(translator: &dyn TranslatorBackend, text: &str, reply: String) -> String {
++    if same_placeholders(text, &reply) || !translator.supports_prompt() {
++        return reply;
++    }
++    let expected = placeholder_re()
++        .find_iter(text)
++        .map(|m| m.as_str())
++        .collect::<Vec<_>>();
++    let prompt = format!(
++        "Preserve exactly these formula tokens, including their counts: {expected:?}. Do not add any other formula tokens.\n{}",
++        RETRY_PROMPT
++            .replace("{lang}", translator_lang(translator))
++            .replace("{text}", text)
++    );
++    if let Ok(raw) = translator.llm_translate(&prompt, true, false)
++        && let Some(fixed) = clean_reply(&raw)
++        && !too_long(text, &fixed)
++        && !handed_back(text, &fixed)
++        && (!fixed.contains(char::REPLACEMENT_CHARACTER) || text.contains(char::REPLACEMENT_CHARACTER))
++        && same_placeholders(text, &fixed)
++    {
++        return fixed;
++    }
++    reply
++}
++
+ pub(super) fn translate_single(
+     translator: &dyn TranslatorBackend,
+     text: &str,
+@@ -46,6 +82,7 @@ pub(super) fn translate_single(
+                 if let Some(asked) = clean_reply(&raw)
+                     && !too_long(text, &asked)
+                 {
++                    let asked = repair_placeholders(translator, text, asked);
+                     return (Some(keep_number(text, &asked)), true);
+                 }
+             }
+@@ -103,6 +140,7 @@ pub(super) fn translate_single(
+         return (None, true);
+     }
+
++    let translated = translated.map(|t| repair_placeholders(translator, text, t));
+     (translated.map(|t| keep_number(text, &t)), true)
+ }
+
+@@ -388,11 +426,7 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
+     if out.contains('\u{fffd}') && !text.contains('\u{fffd}') {
+         return Some("a character cut in two".to_string());
+     }
+-    let mut in_ph: Vec<&str> = placeholder_re().find_iter(text).map(|m| m.as_str()).collect();
+-    let mut out_ph: Vec<&str> = placeholder_re().find_iter(out).map(|m| m.as_str()).collect();
+-    in_ph.sort_unstable();
+-    out_ph.sort_unstable();
+-    if in_ph != out_ph {
++    if !same_placeholders(text, out) {
+         return Some("placeholders lost or added".to_string());
+     }
+     if handed_back(text, out) {
 diff --git a/src/engine/own_engine/scheduler.rs b/src/engine/own_engine/scheduler.rs
 index 453d12a..d0764de 100644
 --- a/src/engine/own_engine/scheduler.rs
@@ -170,7 +246,7 @@ index 7ebbf53..82fcaf1 100644
      fn formula_font_classification_handles_math_and_prose_families() {
          let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..30e05ab 100644
+index 565feaa..b0d47d7 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
 @@ -232,7 +232,10 @@ impl TextChunkDriver {
@@ -195,7 +271,35 @@ index 565feaa..30e05ab 100644
 
          let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
          for (index, &number) in self.group.pages.iter().enumerate() {
-@@ -966,6 +972,12 @@ mod tests {
+@@ -603,6 +609,27 @@ impl ChunkDriver for TextChunkDriver {
+             )?;
+         }
+
++        // Layout precedes isolate_page. Reserve space for the actual bar length
++        // without changing the glyph rectangle used to match drawings later.
++        let masks = image_mask_rules(&text);
++        for held in paras.iter_mut().flat_map(|p| &mut p.placeholders) {
++            if let Placeholder::Region(reg) = held {
++                let original = reg.rect;
++                for drawing in &text.drawings {
++                    if rule_near_region(drawing.rect, reg) {
++                        reg.rect = rect_union(reg.rect, drawing.rect);
++                    }
++                }
++                for &(line, _) in &masks {
++                    if is_formula_image_rule(line, reg) {
++                        reg.rect = rect_union(reg.rect, line);
++                    }
++                }
++                reg.reserved_width = reg.rect[2] - reg.rect[0];
++                reg.rect = original;
++            }
++        }
++
+         // Emit untranslated items (text paragraphs first, then image labels), clearing `continues`
+         // whenever the immediately preceding item was already translated/kept.
+         let mut items = Vec::new();
+@@ -966,11 +993,17 @@ mod tests {
          assert!(para.marked("<s2>out of range</s2>").is_none());
          assert!(para.marked("missing tag completely").is_none());
 
@@ -208,8 +312,123 @@ index 565feaa..30e05ab 100644
          // Dropping placeholder {v1} reports 1 lost.
          para.translation = Some("你好 {v0}".to_string());
          let (_, dropped2) = para.restored();
+         assert_eq!(dropped2, 1);
+-        assert_eq!(lost_placeholders(para.translation.as_deref(), para.placeholders.len()), 1);
++        assert_eq!(placeholder_errors(para.translation.as_deref(), para.placeholders.len()), 1);
+     }
+
+     #[test]
+@@ -978,9 +1011,12 @@ mod tests {
+         assert!(same_terms("WESAD (72.3%) 和 CLAS", "WESAD 72.3% CLAS"));
+         assert!(!same_terms("WESAD (72.3%) 和 CLAS", "WESAD/72.3%CLAS准确率"));
+         assert!(same_terms("v2.0.", "v2.0"));
+-        assert_eq!(lost_placeholders(Some("only {v0} here {v99}"), 2), 1);
+-        assert_eq!(lost_placeholders(Some("{v0} and {v1}"), 2), 0);
+-        assert_eq!(lost_placeholders(None, 3), 3);
++        assert_eq!(placeholder_errors(Some("only {v0} here {v99}"), 2), 2);
++        assert_eq!(placeholder_errors(Some("{v0} {v0}"), 1), 1);
++        assert_ne!(placeholder_errors(Some("{v00}"), 1), 0);
++        assert_eq!(placeholder_errors(Some("{v1} {v0}"), 2), 0);
++        assert_eq!(placeholder_errors(Some("{v0} and {v1}"), 2), 0);
++        assert_eq!(placeholder_errors(None, 3), 3);
+     }
+
+     #[test]
+@@ -1588,6 +1624,76 @@ mod tests {
+         assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
+     }
+
++    #[test]
++    fn desktop_formula_detached_accent_and_deep_subscript() {
++        let base = make_test_line(
++            vec![make_test_span(
++                "X", 10., 12., 18., 22., 10., 20., false, 0, true, true,
++            )],
++            20.,
++        );
++        let hat = make_test_line(
++            vec![make_test_span(
++                "ˆ", 11., 6., 17., 16., 10., 14., false, 0, false, false,
++            )],
++            14.,
++        );
++        let sub = make_test_line(
++            vec![make_test_span(
++                "2", 19., 21., 23., 28., 7., 26., false, 0, false, false,
++            )],
++            26.,
++        );
++        for mut part in [hat, sub] {
++            let result = join_rows(vec![base.clone(), part.clone()]);
++            assert_eq!(result.len(), 1);
++            assert!(result[0].body.iter().all(|s| s.formula));
++            assert_eq!(result[0].baseline, 20.);
++            part.body[0].cell = 4;
++            assert_eq!(join_rows(vec![base.clone(), part]).len(), 2);
++        }
++    }
++
++    #[test]
++    fn desktop_formula_fraction_requires_bar_and_shared_prose_row() {
++        let line = |t: &str, x, y, end, math| {
++            make_test_line(
++                vec![make_test_span(
++                    t,
++                    x,
++                    y - 9.,
++                    end,
++                    y + 2.,
++                    12.,
++                    y,
++                    false,
++                    0,
++                    math,
++                    math,
++                )],
++                y,
++            )
++        };
++        let original = vec![
++            line("Measured", 40., 100., 100., false),
++            line("x", 108., 94., 114., true),
++            line("y", 108., 107., 114., true),
++            line(" equals", 124., 100., 172., false),
++        ];
++        let bars = [[105., 96.7, 118., 97.3]];
++        for case in 0..5 {
++            let mut lines = original.clone();
++            match case {
++                1 => lines[3].baseline += 6.,
++                2 => lines[1].body[0].cell = 1,
++                3 => lines[2].rect[2] += 15.,
++                _ => (),
++            }
++            join_inline_fractions(&mut lines, if case == 4 { &[] } else { &bars });
++            assert_eq!(lines.len(), if case == 0 { 1 } else { 4 });
++        }
++    }
++
+     #[test]
+     fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
+         // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
+@@ -1835,6 +1941,15 @@ mod tests {
+                 rules: Vec::new(),
+                 metatext: Vec::new(),
+                 events: vec![
++                    DeviceEvent::FillImage {
++                        seqno: 0,
++                        ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
++                        scissor: crate::geom::INFINITE,
++                        alpha: 0.0,
++                        width: 1,
++                        height: 1,
++                        is_mask: true,
++                    },
+                     DeviceEvent::FillImage {
+                         seqno: 1,
+                         ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
-index 14520bf..e15b474 100644
+index 14520bf..6a8bd2a 100644
 --- a/src/engine/text_engine/extract.rs
 +++ b/src/engine/text_engine/extract.rs
 @@ -15,7 +15,7 @@ pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
@@ -260,7 +479,123 @@ index 14520bf..e15b474 100644
              let allow_digits = out
                  .last()
                  .and_then(|s| s.text.chars().next_back())
-@@ -1590,7 +1613,11 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
+@@ -452,6 +475,23 @@ pub(super) fn join_rows_with_witnesses(
+
+     let mut joined: Vec<TextLine> = Vec::with_capacity(lines.len());
+     for mut line in lines {
++        // Detached TeX accents can follow the base in their own text run.
++        if let Some(prev) = joined.last_mut()
++            && line.marker.is_none() && line.body.len() == 1
++            && line.body[0].text.trim().chars().count() == 1
++            && line.body[0].text.trim().chars().all(is_math_accent)
++            && let Some(base) = prev.body.last()
++            && base.formula && base.cell == line.body[0].cell
++            && (0.15..=1.0).contains(&((base.baseline - line.baseline) / base.size))
++            && line.rect[2] - line.rect[0] <= base.size
++            && (base.rect[0]..=base.rect[2]).contains(&((line.rect[0] + line.rect[2]) * 0.5))
++        {
++            line.body[0].formula = true;
++            line.body[0].keep = true;
++            prev.body.extend(line.body);
++            prev.rect = non_empty_rect_union(prev.rect, line.rect);
++            continue;
++        }
+         let should_join = if let Some(previous) = joined.last() {
+             let x1 = previous.rect[2];
+             let gap = line.rect[0] - x1;
+@@ -491,7 +531,14 @@ pub(super) fn join_rows_with_witnesses(
+                 && line.baseline - previous.baseline > 0.0
+                 && line.baseline - previous.baseline < 0.9 * prev_size;
+
+-            let script = 0.4 * prev_size <= line_size
++            let deep_script = previous.body.last().is_some_and(|s| s.formula)
++                && line.body.len() == 1
++                && (0.4..CORNER).contains(&(line_size / prev_size))
++                && (0.5..0.95).contains(&((line.baseline - previous.baseline) / prev_size))
++                && (-0.15..0.35).contains(&(gap / prev_size))
++                && (1..=3).contains(&line.text().chars().count())
++                && line.text().chars().all(|c| c.is_ascii_digit() || c == ',' || is_math_symbol(c));
++            let script = deep_script || 0.4 * prev_size <= line_size
+                 && line_size < CORNER * prev_size
+                 && 0.2 * prev_size <= (line.baseline - previous.baseline).abs()
+                 && -0.9 * prev_size < line.baseline - previous.baseline
+@@ -957,6 +1004,65 @@ pub(super) fn attach_markers(mut blocks: Vec<(Rect, Vec<TextLine>)>) -> Vec<(Rec
+         .collect()
+ }
+
++// Some PDFs emit four lines in one block for prose, numerator, denominator,
++// prose. Require a real rule and matching prose baselines before joining.
++pub(super) fn join_inline_fractions(lines: &mut Vec<TextLine>, bars: &[Rect]) {
++    if bars.is_empty() || lines.len() < 4 {
++        return;
++    }
++    let mut out: Vec<TextLine> = Vec::with_capacity(lines.len());
++    for line in lines.drain(..) {
++        out.push(line);
++        let [.., left, top, bottom, right] = out.as_slice() else {
++            continue;
++        };
++        let em = left.size();
++        if em <= 0.0
++            || (left.baseline - right.baseline).abs() > 0.1 * em
++            || (em - right.size()).abs() > 0.2 * em
++            || top.body.len() != 1
++            || bottom.body.len() != 1
++            || !top.body[0].formula
++            || !bottom.body[0].formula
++            || top.baseline >= left.baseline
++            || bottom.baseline <= left.baseline
++            || ![left, right].iter().all(|l| {
++                l.body
++                    .iter()
++                    .any(|s| !s.formula && prose_word_re().is_match(&s.text))
++            })
++            || [left, top, bottom, right]
++                .iter()
++                .any(|l| l.marker.is_some() || l.body.iter().any(|s| s.cell != -1))
++        {
++            continue;
++        }
++        if !bars.iter().any(|&[x0, y0, x1, y1]| {
++            (2.0..=4.0 * em).contains(&(x1 - x0))
++                && (0.0..=2.0).contains(&(y1 - y0))
++                && (0.0..=1.3 * em).contains(&(x0 - left.rect[2]))
++                && (0.0..=1.3 * em).contains(&(right.rect[0] - x1))
++                && (0.0..=0.55 * em).contains(&(left.baseline - y0))
++                && (-2.0..=0.5 * em).contains(&(y0 - top.rect[3]))
++                && (-2.0..=0.5 * em).contains(&(bottom.rect[1] - y1))
++                && [top, bottom]
++                    .iter()
++                    .all(|l| l.rect[0] >= x0 - 2.0 && l.rect[2] <= x1 + 2.0)
++        }) {
++            continue;
++        }
++        let start = out.len() - 4;
++        let mut parts = out.drain(start..);
++        let mut merged = parts.next().unwrap();
++        for part in parts {
++            merged.rect = non_empty_rect_union(merged.rect, part.rect);
++            merged.body.extend(part.body);
++        }
++        out.push(merged);
++    }
++    *lines = out;
++}
++
+ /// Promotes non-prose numerator and denominator spans sandwiching a thin horizontal fraction bar
+ /// (vector rule or 1x1 `/ImageMask` vinculum) to `formula = true` so Roman-font inline TeX
+ /// fractions like `(\frac{10+20+120}{3} = 50)` stay atomic instead of stranding the denominator.
+@@ -1152,6 +1258,9 @@ pub(super) fn read_lines(
+         .chain(image_mask_rules(page_text).into_iter().map(|(r, _)| r))
+         .collect();
+     promote_fraction_spans(&mut blocks, &fraction_bars);
++    for (_, lines) in &mut blocks {
++        join_inline_fractions(lines, &fraction_bars);
++    }
+     let page_apart = collect_column_witnesses(&blocks);
+     let blocks: Vec<(Rect, Vec<TextLine>)> = blocks
+         .into_iter()
+@@ -1590,7 +1699,11 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
                      continue;
                  }
                  let font = &span.style.font;
@@ -273,11 +608,141 @@ index 14520bf..e15b474 100644
                      return true;
                  }
                  if written.chars().any(|c| !c.is_ascii() && is_math_symbol(c)) {
+@@ -1602,6 +1715,94 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
+     false
+ }
+
++#[cfg(test)]
++#[test]
++fn desktop_formula_matrix_recognizes_subset_fonts_and_rejects_prose() {
++    let span = |font: &str, c: char, x: f32, y: f32| rawdict::Span {
++        style: rawdict::Style {
++            size: 10.,
++            flags: 0,
++            char_flags: 0,
++            font: font.to_owned(),
++            color: 0,
++        },
++        char_flags: 0,
++        ascender: 1.,
++        descender: 0.,
++        origin: (x, y),
++        bbox: [x, y, x + 1., y + 1.],
++        chars: vec![rawdict::Char {
++            c: c as u32,
++            origin: (x, y),
++            bbox: [x, y, x + 1., y + 1.],
++        }],
++    };
++    let bbox = [0., 0., 100., 100.];
++    let mut spans = Vec::new();
++    for x in [4., 94.] {
++        for y in [5., 50., 93.] {
++            spans.push(span("ABCDEF+CMEX10", '(', x, y));
++        }
++    }
++    for x in [30., 70.] {
++        for y in [30., 70.] {
++            spans.push(span("lmmi12", 'a', x, y));
++        }
++    }
++    let mut blocks = [rawdict::Block {
++        bbox,
++        lines: vec![rawdict::Line {
++            dir: (1., 0.),
++            bbox,
++            spans,
++        }],
++    }];
++    assert!(matrix_table(&blocks, bbox));
++    blocks[0].lines[0].spans.push(span("Roman", '表', 40., 50.));
++    assert!(!matrix_table(&blocks, bbox));
++    assert_eq!(matrix_font("CMEX10Regular"), 0);
++    assert_eq!(matrix_font("lmex"), 0);
++}
++
++fn matrix_font(font: &str) -> u8 {
++    let name = font.rsplit('+').next().unwrap_or_default();
++    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
++    if stem.len() == name.len() {
++        return 0;
++    }
++    match stem.to_ascii_lowercase().as_str() {
++        "cmex" | "lmex" => 2,
++        "cmmi" | "lmmi" | "cmsy" | "lmsy" | "cmbsy" | "lmbsy" | "cmmib" | "lmmib" => 1,
++        _ => 0,
++    }
++}
++
++fn matrix_table(blocks: &[rawdict::Block], [x0, y0, x1, y1]: Rect) -> bool {
++    let (w, h) = (x1 - x0, y1 - y0);
++    if w < 24.0 || h < 24.0 {
++        return false;
++    }
++    let mut points = Vec::new();
++    for span in blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans) {
++        let kind = matrix_font(&span.style.font);
++        for ch in &span.chars {
++            let [a, b, c, d] = ch.bbox;
++            let x = ((a + c) * 0.5 - x0) / w;
++            let y = ((b + d) * 0.5 - y0) / h;
++            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
++                continue;
++            }
++            if kind != 0 {
++                points.push([x, y, kind as f32]);
++            } else if char::from_u32(ch.c).is_none_or(|c| c.is_alphabetic() || c == char::REPLACEMENT_CHARACTER)
++            {
++                return false;
++            }
++        }
++    }
++    matrix_core::matrix(&points)
++}
++
+ pub(super) fn display_formulas(
+     doc: &Document,
+     page_index: usize,
+@@ -1620,9 +1821,14 @@ pub(super) fn display_formulas(
+     let target_dpi = (1024.0 * 72.0 / max_side).clamp(72.0, shared::RENDER_DPI);
+     let (img, scale) = shared::render_for_vision_at_dpi(doc, page_index, page_width, target_dpi)?;
+     let boxes = shared::layout_boxes(&img, scale)?;
++    let tables = boxes.iter().filter(|(label, _, _)| label == "table").count();
++    let inspect = (1..=64).contains(&tables)
++        && text.blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans)
++            .map(|s| s.chars.len()).sum::<usize>() <= 100_000;
+     Ok(boxes
+         .into_iter()
+-        .filter(|(label, _, _)| label == "isolate_formula")
++        .filter(|(label, _, rect)| label == "isolate_formula"
++            || (inspect && label == "table" && matrix_table(&text.blocks, *rect)))
+         .map(|(_, _, rect)| rect)
+         .collect())
+ }
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
-index dc293f8..61ca2b7 100644
+index dc293f8..4207955 100644
 --- a/src/engine/text_engine/layout.rs
 +++ b/src/engine/text_engine/layout.rs
-@@ -1196,7 +1196,45 @@ impl Layout {
+@@ -476,7 +476,7 @@ impl Pen {
+         let mut boxes = HashMap::new();
+         for (i, held) in paragraph.placeholders.iter().enumerate() {
+             if let Placeholder::Region(reg) = held {
+-                let w = reg.rect[2] - reg.rect[0];
++                let w = (reg.rect[2] - reg.rect[0]).max(reg.reserved_width);
+                 boxes.insert(sentinel(i), w / size + 2.0 * PAD);
+             }
+         }
+@@ -1168,8 +1168,7 @@ impl Layout {
+             let ph_count = paragraphs[idx].placeholders.len();
+             if let Some(ref new_str) = new
+                 && !new_str.is_empty()
+-                && lost_placeholders(Some(new_str.as_str()), ph_count)
+-                    <= lost_placeholders(first.as_deref(), ph_count)
++                && placeholder_errors(Some(new_str.as_str()), ph_count) == 0
+                 && same
+             {
+                 paragraphs[idx].translation = Some(new_str.clone());
+@@ -1196,7 +1195,45 @@ impl Layout {
              if b.align == Align::Left && !paragraph.in_cell {
                  b.right = b.right.max(self.room.edge(idx, paragraph));
              }
@@ -324,11 +789,75 @@ index dc293f8..61ca2b7 100644
                  self.room.take(idx, &placed);
                  self.placed.insert(idx, placed);
                  self.spread_out += 1;
+@@ -1271,17 +1308,18 @@ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
+     terms(first) == terms(shorter)
+ }
+
+-pub(super) fn lost_placeholders(translation: Option<&str>, placeholder_count: usize) -> usize {
+-    let mut seen: HashSet<usize> = HashSet::new();
+-    if let Some(t) = translation {
+-        for caps in placeholder_re().captures_iter(t) {
+-            if let Ok(idx) = caps[1].parse::<usize>()
+-                && idx < placeholder_count
+-            {
+-                seen.insert(idx);
+-            }
++pub(super) fn placeholder_errors(translation: Option<&str>, placeholder_count: usize) -> usize {
++    let mut seen = HashSet::new();
++    let mut unexpected = 0;
++    for caps in placeholder_re().captures_iter(translation.unwrap_or_default()) {
++        if let Ok(idx) = caps[1].parse::<usize>()
++            && idx < placeholder_count
++            && caps[1] == idx.to_string()
++            && seen.insert(idx)
++        {
++            continue;
+         }
++        unexpected += 1;
+     }
+-    placeholder_count - seen.len()
++    placeholder_count - seen.len() + unexpected
+ }
+-
 diff --git a/src/engine/text_engine/mod.rs b/src/engine/text_engine/mod.rs
-index 37382b2..cbb2911 100644
+index 37382b2..c551245 100644
 --- a/src/engine/text_engine/mod.rs
 +++ b/src/engine/text_engine/mod.rs
-@@ -1088,6 +1088,7 @@ impl TextParagraph {
+@@ -4,6 +4,7 @@
+ //! [PROTOCOL]: Update this header on change, then check ../../../README.md
+
+ mod extract;
++mod matrix_core;
+ #[allow(unused_imports)]
+ use extract::*;
+ mod layout;
+@@ -254,6 +255,9 @@ fn image_mask_rules(text: &PageText) -> Vec<(Rect, f32)> {
+             ..
+         } = *event
+         {
++            if !alpha.is_finite() || alpha <= 0.0 {
++                continue;
++            }
+             let raw = crate::geom::transform([0.0, 0.0, 1.0, 1.0], &ctm);
+             let clipped = rect_intersect(rect_intersect(raw, scissor), text.rect);
+             let w = clipped[2] - clipped[0];
+@@ -645,6 +649,7 @@ impl Span {
+
+ #[derive(Debug, Clone)]
+ struct Region {
++    reserved_width: f32,
+     rect: Rect,
+     baseline: f32,
+     size: f32,
+@@ -713,6 +718,7 @@ impl Region {
+         rect[3] = rect[3].min(max_bottom);
+         Region {
+             rect,
++            reserved_width: 0.0,
+             baseline: base,
+             size: main.size,
+             chars: boxes,
+@@ -1088,6 +1094,7 @@ impl TextParagraph {
      fn restored(&self) -> (String, usize) {
          let src = self.translation.as_deref().unwrap_or("");
          let mut seen: HashSet<usize> = HashSet::new();
@@ -336,7 +865,7 @@ index 37382b2..cbb2911 100644
          let mut out = String::with_capacity(src.len());
          let mut last = 0usize;
          for caps in placeholder_re().captures_iter(src) {
-@@ -1096,18 +1097,18 @@ impl TextParagraph {
+@@ -1096,18 +1103,18 @@ impl TextParagraph {
              let parsed = caps.get(1).and_then(|g| g.as_str().parse::<usize>().ok());
              match parsed {
                  Some(index) if index < self.placeholders.len() => {
@@ -359,7 +888,7 @@ index 37382b2..cbb2911 100644
 
      fn marked(&self, text: &str) -> Option<String> {
 diff --git a/src/engine/text_engine/mutate.rs b/src/engine/text_engine/mutate.rs
-index 8c1d502..c3d3bee 100644
+index 8c1d502..823cc58 100644
 --- a/src/engine/text_engine/mutate.rs
 +++ b/src/engine/text_engine/mutate.rs
 @@ -87,8 +87,33 @@ pub(super) fn redact_page(
@@ -397,6 +926,14 @@ index 8c1d502..c3d3bee 100644
      let (numbers, missing) = glyphs.find(&gone);
      let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
      let bands: Vec<Rect> = if exact_erased {
+@@ -142,6 +167,7 @@ pub(super) fn redact_page(
+         let glyph = text.ink_of_parts(info.bbox, info.origin, key);
+         if !covered(key, glyph) {
+             taken.push(Region {
++                reserved_width: 0.0,
+                 rect: clip_ink(glyph),
+                 baseline: (key.1 as f32) / 10.0,
+                 size: info.size,
 diff --git a/src/engine/translator.rs b/src/engine/translator.rs
 index 2edb790..154117e 100644
 --- a/src/engine/translator.rs

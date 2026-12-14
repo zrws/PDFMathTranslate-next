@@ -113,6 +113,7 @@ def stage_engines(app, wheel, pymupdf_wheel):
                  ["apply", REPO / "build/patches/brayer-desktop.patch"]):
         subprocess.run([*git, *args], cwd=checkout, check=True)
     worker = REPO / "desktop/RustHost/brayer-worker.rs"
+    copy(worker.parent / "engine/src/matrix_core.rs", checkout / "src/engine/text_engine/matrix_core.rs")
     copy(worker, checkout / "src/bin/pdfmath-brayer.rs")
     copy(worker.with_name("navigation.rs"), checkout / "src/bin/navigation/mod.rs")
     env = dict(os.environ, RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-gnu",

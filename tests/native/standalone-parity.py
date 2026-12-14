@@ -20,6 +20,18 @@ class Mock(BaseHTTPRequestHandler):
         text = payload["messages"][-1]["content"]
         marker = "## Here is the input:\n\n"
         reply = "实验结果表明，科学观察与预期一致，所有数学符号都应该保留。"
+        if hasattr(self.server, "scenario"):
+            self.server.prompts.append(text)
+            mode = self.server.scenario
+            if mode == "repair" and "Preserve exactly these formula tokens" in text:
+                mode = "valid"
+            reply = {
+                "valid": "测量值 {v0} 为正。",
+                "repair": "测量值为正。",
+                "missing": "测量值为正。",
+                "duplicate": "测量值 {v0} {v0} 为正。",
+                "invented": "测量值 {v99} 为正。",
+            }[mode]
         if marker in text:
             reply = json.dumps(
                 [
@@ -172,6 +184,47 @@ try:
         assert not run("both", False, "unsupported").exists()
         assert server.calls == 0
         print("11 pages, three modes, 144 dpi parity, navigation and preflight passed")
+        if len(sys.argv) > 2:
+            source = root / "fraction.pdf"
+            with pdf.open() as doc:
+                page = doc.new_page()
+                ref = page.insert_font(fontname="F1", fontfile=sys.argv[2], set_simple=True)
+                page.insert_text((40, 100), "The measured quantity", fontsize=13)
+                page.insert_text((190, 94), "x", fontsize=12, fontname="F1")
+                page.draw_line((187, 97), (200, 97), color=(0, 0, 0), width=0.7)
+                page.insert_text((190, 107), "y", fontsize=12, fontname="F1")
+                page.insert_text((208, 100), " is positive.", fontsize=13)
+                doc.xref_set_key(ref, "ToUnicode", "null")
+                doc.save(source)
+
+            for scenario in ("valid", "repair", "missing", "duplicate", "invented"):
+                server.scenario = scenario
+                server.prompts = []
+                ok = scenario in ("valid", "repair")
+                result = run("mono", ok, scenario)
+                requests = server.prompts
+                batch = next(q for q in requests if "## Here is the input:" in q)
+                items = json.loads(batch.rsplit("## Here is the input:", 1)[1])
+                assert [i["input"] for i in items] == [
+                    "The measured quantity {v0} is positive."
+                ]
+                repairs = [q for q in requests if "Preserve exactly these formula tokens" in q]
+                assert len(repairs) == int(scenario != "valid"), (scenario, requests)
+                if not ok:
+                    assert not result.exists()
+                    continue
+                with pdf.open(result / "mono.pdf") as doc:
+                    page = doc[0]
+                    words = page.get_text("words")
+                    assert sorted(w[4] for w in words) == sorted(["测量值", "为正。", "x", "y"])
+                    boxes = {w[4]: pdf.Rect(w[:4]) for w in words}
+                    (bar,) = [d["rect"] for d in page.get_drawings()]
+                    assert boxes["测量值"].x1 < bar.x0 < bar.x1 < boxes["为正。"].x0
+                    assert boxes["x"].y1 < bar.y0 <= bar.y1 < boxes["y"].y0
+                    for name in ("x", "y"):
+                        assert abs(boxes[name].x0 - bar.x0 - 3) < 0.05
+                    assert abs(bar.width - 13) < 0.05
+            print("Inline fraction relocation, bounded repair and rejection passed")
 finally:
     server.shutdown()
     server.server_close()

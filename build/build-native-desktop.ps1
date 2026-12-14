@@ -23,6 +23,7 @@ try {
     git -C $checkout fetch --depth=1 $BrayerRepository $revision
     git -C $checkout -c core.autocrlf=false checkout --quiet --detach $revision
     git -C $checkout apply "$root/build/patches/brayer-desktop.patch"
+    Copy-Item -LiteralPath "$root/desktop/RustHost/engine/src/matrix_core.rs" -Destination "$checkout/src/engine/text_engine/matrix_core.rs"
     Copy-Item -LiteralPath "$root/desktop/RustHost/brayer-worker.rs" -Destination "$checkout/src/bin/pdfmath-brayer.rs"
     New-Item -ItemType Directory -Path "$checkout/src/bin/navigation" | Out-Null
     Copy-Item -LiteralPath "$root/desktop/RustHost/navigation.rs" -Destination "$checkout/src/bin/navigation/mod.rs"
