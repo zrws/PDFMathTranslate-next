@@ -1,6 +1,6 @@
 # PDFMathTranslate-next 完整 Rust 迁移方案
 
-[PR #1](https://github.com/zrws/PDFMathTranslate-next/pull/1) · [审查基线 3e4bd11](https://github.com/zrws/PDFMathTranslate-next/commit/3e4bd1131ad7772bf47f78742ee35b183add51c1) · [现有 Rust 桌面程序](../../desktop/RustHost/README.md)
+[总跟踪 #2](https://github.com/zrws/PDFMathTranslate-next/issues/2) · [PR #1](https://github.com/zrws/PDFMathTranslate-next/pull/1) · [审查基线 3e4bd11](https://github.com/zrws/PDFMathTranslate-next/commit/3e4bd1131ad7772bf47f78742ee35b183add51c1) · [现有 Rust 桌面程序](../../desktop/RustHost/README.md)
 
 目标是保留原版功能、译文完整性、数学公式及排版质量，逐步移除 Python。本文描述计划与验收要求，任务状态以 GitHub Issues 和验收证据为准。Windows x64 首先验收，Linux 和 macOS 分别记录支持情况。
 
@@ -60,21 +60,21 @@ P0 涉及内容正确性和发布条件，P1 补齐应用功能，P2 处理性�
 
 | 编号 | 任务 | 优先级 | 验收依赖 | 人周 |
 |---|---|---|---|---|
-| [M0](#m0) | 冻结原版基准，建立双引擎差异测试 | P0 | 无 | 2–3 |
-| [M1](#m1) | 修复空译文仍成功导出及参数失效 | P0 | M0 | 1–2 |
-| [M2](#m2) | 建立与 BabelDOC 兼容的文档中间表示 | P0 | M0 | 2–4 |
-| [M3](#m3) | 对齐 PDF 字符、图形和页面结构解析 | P0 | M2 | 3–6 |
-| [M4](#m4) | 对齐版面推理、OCR 和表格检测 | P0 | M3 M1 | 3–6 |
-| [M5](#m5) | 迁移阅读顺序和段落边界算法 | P0 | M4 | 2–4 |
-| [M6](#m6) | 迁移数学公式识别、图形归属与偏移计算 | P0 | M5 M7 | 4–7 |
-| [M7](#m7) | 完善字体度量、复杂文字塑形及富文本 | P0 | M3 | 2–4 |
-| [M8](#m8) | 迁移翻译渠道、缓存、术语与内容验证 | P1 | M1 M2 | 3–5 |
-| [M9](#m9) | 实现全文两阶段排版与公式同步重定位 | P0 | M6 M7 M8 | 5–8 |
-| [M10](#m10) | 完善 PDF 重建、导航保留和所有导出模式 | P0 | M9 | 2–4 |
-| [M11](#m11) | 补齐桌面工作流、配置迁移、CLI 和 HTTP API | P1 | M2 M8 M10 | 4–7 |
-| [M12](#m12) | 完成长文档、性能和异常恢复验证 | P2 | M10 M11 | 2–4 |
-| [M13](#m13) | 完成独立验收和无 Python 发布 | P0 | M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 | 2–4 |
-| [L3](#l3) | 审计并逐项替换底层非 Rust 依赖 | P2 | M13 | 另估 |
+| [M0](#m0) [#3](https://github.com/zrws/PDFMathTranslate-next/issues/3) | 冻结原版基准，建立双引擎差异测试 | P0 | 无 | 2–3 |
+| [M1](#m1) [#4](https://github.com/zrws/PDFMathTranslate-next/issues/4) | 修复空译文仍成功导出及参数失效 | P0 | M0 | 1–2 |
+| [M2](#m2) [#5](https://github.com/zrws/PDFMathTranslate-next/issues/5) | 建立与 BabelDOC 兼容的文档中间表示 | P0 | M0 | 2–4 |
+| [M3](#m3) [#6](https://github.com/zrws/PDFMathTranslate-next/issues/6) | 对齐 PDF 字符、图形和页面结构解析 | P0 | M2 | 3–6 |
+| [M4](#m4) [#7](https://github.com/zrws/PDFMathTranslate-next/issues/7) | 对齐版面推理、OCR 和表格检测 | P0 | M3 M1 | 3–6 |
+| [M5](#m5) [#8](https://github.com/zrws/PDFMathTranslate-next/issues/8) | 迁移阅读顺序和段落边界算法 | P0 | M4 | 2–4 |
+| [M6](#m6) [#10](https://github.com/zrws/PDFMathTranslate-next/issues/10) | 迁移数学公式识别、图形归属与偏移计算 | P0 | M5 M7 | 4–7 |
+| [M7](#m7) [#9](https://github.com/zrws/PDFMathTranslate-next/issues/9) | 完善字体度量、复杂文字塑形及富文本 | P0 | M3 | 2–4 |
+| [M8](#m8) [#11](https://github.com/zrws/PDFMathTranslate-next/issues/11) | 迁移翻译渠道、缓存、术语与内容验证 | P1 | M1 M2 | 3–5 |
+| [M9](#m9) [#12](https://github.com/zrws/PDFMathTranslate-next/issues/12) | 实现全文两阶段排版与公式同步重定位 | P0 | M6 M7 M8 | 5–8 |
+| [M10](#m10) [#13](https://github.com/zrws/PDFMathTranslate-next/issues/13) | 完善 PDF 重建、导航保留和所有导出模式 | P0 | M9 | 2–4 |
+| [M11](#m11) [#14](https://github.com/zrws/PDFMathTranslate-next/issues/14) | 补齐桌面工作流、配置迁移、CLI 和 HTTP API | P1 | M2 M8 M10 | 4–7 |
+| [M12](#m12) [#15](https://github.com/zrws/PDFMathTranslate-next/issues/15) | 完成长文档、性能和异常恢复验证 | P2 | M10 M11 | 2–4 |
+| [M13](#m13) [#16](https://github.com/zrws/PDFMathTranslate-next/issues/16) | 完成独立验收和无 Python 发布 | P0 | M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 | 2–4 |
+| [L3](#l3) [#17](https://github.com/zrws/PDFMathTranslate-next/issues/17) | 审计并逐项替换底层非 Rust 依赖 | P2 | M13 | 另估 |
 
 L1–L2 初估 37–68 人周，L3 另估。人周是工作量，实际排期在 M0 审计后根据复用率和测试差异调整。
 
