@@ -30,6 +30,7 @@ struct App {
     model: String,
     key: String,
     mode: usize,
+    min_text_length: Option<u32>,
     rx: Option<mpsc::Receiver<Event>>,
     cancel: Cancel,
     task: Option<thread::JoinHandle<()>>,
@@ -112,6 +113,7 @@ impl App {
             row.progress = 0.;
             row.status = "等候翻译".into();
             jobs.push(Some(json!({"input":row.file,"output":out,"base_url":self.url.trim(),
+                "min_text_length": self.min_text_length.unwrap_or(5),
                 "model":self.model.trim(),"api_key":self.key.trim(),"mode":(["both","mono","dual"][self.mode])})));
         }
         self.notice.clear();
@@ -216,6 +218,12 @@ impl App {
                         );
                         ui.end_row();
                     }
+                    ui.label("最短翻译长度");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(self.min_text_length.get_or_insert(5)));
+                        ui.label("字符，短于此值的正文保留原文");
+                    });
+                    ui.end_row();
                 });
                 ui.horizontal(|ui| {
                     #[cfg(windows)]

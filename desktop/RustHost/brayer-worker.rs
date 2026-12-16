@@ -71,6 +71,7 @@ fn translate(
             return None;
         }
     }
+    let min_text_length = tr["min_text_length"].as_i64().filter(|&n| n >= 0)?;
     let ignore = tr["ignore_cache"].as_bool()?;
     let qps = tr["qps"]
         .as_i64()?
@@ -93,7 +94,7 @@ fn translate(
                     .clamp(1, workers),
             ),
             ignore_cache: ignore,
-            min_text_length: tr["min_text_length"].as_i64()?,
+            min_text_length,
             glossaries: glossary,
             no_auto_extract_glossary: !extract,
         },
@@ -229,7 +230,7 @@ fn standalone(failure: &mut Option<String>) -> Option<Value> {
     if options.as_object()?.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "input" | "output" | "mode" | "base_url" | "model" | "api_key"
+            "input" | "output" | "mode" | "base_url" | "model" | "api_key" | "min_text_length"
         )
     }) {
         return None;
@@ -242,6 +243,10 @@ fn standalone(failure: &mut Option<String>) -> Option<Value> {
     if !src.is_file() || !dest.is_absolute() || !matches!(mode.as_str(), "dual" | "mono" | "both") {
         return None;
     }
+    let min_text_length = match options.get("min_text_length") {
+        None => 5,
+        Some(value) => value.as_i64().filter(|&n| n >= 0)?,
+    };
     let endpoint = field(&options, "base_url")?;
     let model = field(&options, "model")?;
     let key = field(&options, "api_key")?;
@@ -262,7 +267,7 @@ fn standalone(failure: &mut Option<String>) -> Option<Value> {
             },
             "translation": {
                 "output": work, "lang_in":"en", "lang_out":"zh-CN",
-                "qps":4, "min_text_length":5, "no_auto_extract_glossary":true,
+                "qps":4, "min_text_length":min_text_length, "no_auto_extract_glossary":true,
                 "ignore_cache":true
             },
             "pdf": {"no_mono":mode=="dual", "no_dual":mode=="mono", "translate_table_text":true}

@@ -321,10 +321,35 @@ index 7ebbf53..82fcaf1 100644
      fn formula_font_classification_handles_math_and_prose_families() {
          let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..a9e3f8b 100644
+index 565feaa..d322161 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
-@@ -104,6 +104,24 @@ pub struct TextChunkDriver {
+@@ -35,6 +35,7 @@ fn analyse_upright_text_page(
+     source: &Document,
+     source_page_id: ObjectId,
+     number: usize,
++    min_text_length: usize,
+     code: &HashMap<String, bool>,
+ ) -> Result<PrefetchedTextPage, BridgeError> {
+     let page_index = number - 1;
+@@ -69,7 +70,7 @@ fn analyse_upright_text_page(
+         let pic = ocr_engine::read_pictures(source, page_index, source_page_id, number)?;
+         (Vec::new(), elements, pic)
+     };
+-    let paras = pick_translatable(read_page(&text, code, &formulas, &elements));
++    let paras = pick_with_minimum(read_page(&text, code, &formulas, &elements), min_text_length);
+     let kept = kept_lines(&text.blocks, &paras);
+     Ok(PrefetchedTextPage {
+         text,
+@@ -90,6 +91,7 @@ pub struct TextChunkDriver {
+     pub(super) fonts: FontFaces,
+     pub(super) group: Group,
+     pub(super) next_page_idx: usize,
++    min_text_length: usize,
+     pub(super) can_prefetch: bool,
+     pub(super) prefetch: Option<BoundedPrefetcher<PrefetchedTextPage>>,
+     pub(super) texts: Vec<PageText>,
+@@ -104,6 +106,24 @@ pub struct TextChunkDriver {
  }
 
  impl TextChunkDriver {
@@ -349,7 +374,16 @@ index 565feaa..a9e3f8b 100644
      /// Opens `pdf`, detects monospace code fonts, validates CJK font assets, and prepares `group`.
      pub fn new(settings: &Settings, pdf: &Path, group: Group) -> Result<Self, BridgeError> {
          let source = pdf_ops::load_shared_doc(pdf)?;
-@@ -232,7 +250,10 @@ impl TextChunkDriver {
+@@ -157,6 +177,8 @@ impl TextChunkDriver {
+             fonts,
+             group,
+             next_page_idx: 0,
++            min_text_length: usize::try_from(settings.translation.min_text_length)
++                .map_err(|_| BridgeError::Value("invalid minimum text length".into()))?,
+             can_prefetch,
+             prefetch: None,
+             texts: Vec::with_capacity(page_cap),
+@@ -232,7 +254,10 @@ impl TextChunkDriver {
                  .iter()
                  .map(|&i| &self.per_page[page_idx][i])
                  .collect();
@@ -361,7 +395,7 @@ index 565feaa..a9e3f8b 100644
              if !lines.is_empty() {
                  unplaced.insert(number, lines);
              }
-@@ -403,6 +424,9 @@ impl TextChunkDriver {
+@@ -403,6 +428,9 @@ impl TextChunkDriver {
          let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
          let dual_doc = edit::build_dual(&sources, &specs)?;
          dual_doc.save_compact(&self.group.target)?;
@@ -371,7 +405,35 @@ index 565feaa..a9e3f8b 100644
 
          let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
          for (index, &number) in self.group.pages.iter().enumerate() {
-@@ -603,6 +627,27 @@ impl ChunkDriver for TextChunkDriver {
+@@ -536,13 +564,14 @@ impl ChunkDriver for TextChunkDriver {
+                 let page_ids = Arc::clone(&self.source_page_ids);
+                 let code = Arc::clone(&self.code);
+                 let pages = self.group.pages.clone();
++                let min_text_length = self.min_text_length;
+                 self.prefetch = Some(BoundedPrefetcher::spawn(
+                     pages.len(),
+                     text_prefetch_workers(),
+                     TEXT_PREFETCH_WINDOW,
+                     move |idx| {
+                         let num = pages[idx];
+-                        analyse_upright_text_page(&source, page_ids[num - 1], num, &code)
++                        analyse_upright_text_page(&source, page_ids[num - 1], num, min_text_length, &code)
+                     },
+                 ));
+             }
+@@ -586,7 +615,10 @@ impl ChunkDriver for TextChunkDriver {
+                 (formulas, elems, pic)
+             });
+             let formulas = formulas_res?;
+-            let paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements));
++            let paras = pick_with_minimum(
++                read_page(&text, &self.code, &formulas, &elements),
++                self.min_text_length,
++            );
+             let kept_for_page = kept_lines(&text.blocks, &paras);
+             let pic = pic_res?;
+             (text, paras, kept_for_page, pic)
+@@ -603,6 +635,27 @@ impl ChunkDriver for TextChunkDriver {
              )?;
          }
 
@@ -399,7 +461,7 @@ index 565feaa..a9e3f8b 100644
          // Emit untranslated items (text paragraphs first, then image labels), clearing `continues`
          // whenever the immediately preceding item was already translated/kept.
          let mut items = Vec::new();
-@@ -665,6 +710,7 @@ impl ChunkDriver for TextChunkDriver {
+@@ -665,6 +718,7 @@ impl ChunkDriver for TextChunkDriver {
                  }
              }
          }
@@ -407,7 +469,7 @@ index 565feaa..a9e3f8b 100644
          let translated_indices: Vec<usize> = self.per_page[page_idx]
              .iter()
              .enumerate()
-@@ -737,6 +783,7 @@ impl ChunkDriver for TextChunkDriver {
+@@ -737,6 +791,7 @@ impl ChunkDriver for TextChunkDriver {
              let mut shorter_items = Vec::new();
              let mut deferred_wave1 = Vec::new();
              for page_idx in 0..total_pages {
@@ -415,7 +477,7 @@ index 565feaa..a9e3f8b 100644
                  if let Some(prebuilt) = self.page_layouts[page_idx].take() {
                      layouts.push(prebuilt);
                  } else {
-@@ -966,11 +1013,17 @@ mod tests {
+@@ -966,11 +1021,17 @@ mod tests {
          assert!(para.marked("<s2>out of range</s2>").is_none());
          assert!(para.marked("missing tag completely").is_none());
 
@@ -434,7 +496,7 @@ index 565feaa..a9e3f8b 100644
      }
 
      #[test]
-@@ -978,9 +1031,12 @@ mod tests {
+@@ -978,9 +1039,12 @@ mod tests {
          assert!(same_terms("WESAD (72.3%) 和 CLAS", "WESAD 72.3% CLAS"));
          assert!(!same_terms("WESAD (72.3%) 和 CLAS", "WESAD/72.3%CLAS准确率"));
          assert!(same_terms("v2.0.", "v2.0"));
@@ -450,7 +512,7 @@ index 565feaa..a9e3f8b 100644
      }
 
      #[test]
-@@ -1327,6 +1383,21 @@ mod tests {
+@@ -1327,6 +1391,21 @@ mod tests {
          assert_eq!(items.len(), 2);
          assert_eq!(items[0].text, "Introduction");
 
@@ -472,7 +534,7 @@ index 565feaa..a9e3f8b 100644
          driver.apply_translations(
              0,
              &[
-@@ -1335,8 +1406,6 @@ mod tests {
+@@ -1335,8 +1414,6 @@ mod tests {
              ],
          );
 
@@ -481,10 +543,30 @@ index 565feaa..a9e3f8b 100644
          let step = driver.finish_pass(0, &cancel, &progress).unwrap();
          let FinishStep::Done(stats) = step else {
              panic!("expected FinishStep::Done without needing shorter wave");
-@@ -1588,6 +1657,76 @@ mod tests {
+@@ -1588,6 +1665,96 @@ mod tests {
          assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
      }
 
++    #[test]
++    fn minimum_text_length_uses_source_characters_and_resets_continuation() {
++        let para = |word: &str, continued| {
++            let span = make_test_span(word, 0., 0., 50., 10., 10., 8., false, 0, false, false);
++            let mut p = TextParagraph::new(
++                vec![make_test_line(vec![span], 8.)], [0., 0., 50., 10.], continued,
++            );
++            p.ensure_read();
++            p
++        };
++        let source = vec![para("Apple", false), para("Café", true), para("Title", true)];
++        let filtered = pick_with_minimum(source.clone(), 5);
++        assert_eq!(filtered.len(), 2);
++        assert_eq!(filtered[1].text(), "Title");
++        assert!(!filtered[1].continues);
++        let full = pick_with_minimum(source, 4);
++        assert_eq!(full.len(), 3);
++        assert!(full[2].continues);
++    }
++
 +    #[test]
 +    fn desktop_formula_detached_accent_and_deep_subscript() {
 +        let base = make_test_line(
@@ -558,7 +640,7 @@ index 565feaa..a9e3f8b 100644
      #[test]
      fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
          // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
-@@ -1835,6 +1974,15 @@ mod tests {
+@@ -1835,6 +2002,15 @@ mod tests {
                  rules: Vec::new(),
                  metatext: Vec::new(),
                  events: vec![
@@ -575,7 +657,7 @@ index 565feaa..a9e3f8b 100644
                          seqno: 1,
                          ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
-index 14520bf..6a8bd2a 100644
+index 14520bf..df8cd81 100644
 --- a/src/engine/text_engine/extract.rs
 +++ b/src/engine/text_engine/extract.rs
 @@ -15,7 +15,7 @@ pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
@@ -866,6 +948,27 @@ index 14520bf..6a8bd2a 100644
          .map(|(_, _, rect)| rect)
          .collect())
  }
+@@ -1862,10 +2068,19 @@ pub(super) fn detect_underlines(paragraphs: &mut [TextParagraph], rules: &[Rule]
+ }
+
+ pub(super) fn pick_translatable(paragraphs: Vec<TextParagraph>) -> Vec<TextParagraph> {
++    // The page inventory has no translation policy. Keep all eligible entries.
++    pick_with_minimum(paragraphs, 0)
++}
++
++pub(super) fn pick_with_minimum(paragraphs: Vec<TextParagraph>, minimum: usize) -> Vec<TextParagraph> {
+     let mut picked: Vec<TextParagraph> = Vec::new();
+     let mut prev_picked = false;
+     for mut paragraph in paragraphs {
+-        if paragraph.translatable() {
++        // Count source Unicode scalars before {vN} and style tags are inserted.
++        // Use the same single-space line separator as the page inventory.
++        let length = paragraph.lines.iter().map(|line| line.text().chars().count()).sum::<usize>()
++            + paragraph.lines.len().saturating_sub(1);
++        if length >= minimum && paragraph.translatable() {
+             paragraph.continues = paragraph.continues && prev_picked;
+             picked.push(paragraph);
+             prev_picked = true;
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
 index dc293f8..4207955 100644
 --- a/src/engine/text_engine/layout.rs

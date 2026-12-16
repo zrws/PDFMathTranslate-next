@@ -73,7 +73,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def replay(controller, source, output, target, mode, respond, *, segments=None, transform=None):
+def replay(controller, source, output, target, mode, respond, *, segments=None, transform=None, options=None):
     expected = set(segments) if segments is not None else {FIRST, target}
     calls = []
     unexpected = []
@@ -94,6 +94,8 @@ def replay(controller, source, output, target, mode, respond, *, segments=None, 
             request = dict(input=str(source), output=str(output), mode=mode,
                            api_key="offline", model="fixture",
                            base_url=f"http://127.0.0.1:{server.server_port}/v1")
+            if options:
+                request.update(options)
             proc = subprocess.run(
                 [str(controller), "--native"], input=json.dumps(request) + "\n",
                 text=True, encoding="utf8", capture_output=True, timeout=90,
