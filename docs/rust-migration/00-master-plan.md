@@ -86,7 +86,7 @@ L1–L2 初估 37–68 人周，L3 另估。人周是工作量，实际排期在
 |---|---|---|
 | BUG-001、002 | 已复现空译文被筛掉并仍发布成功，普通短段及含公式段均需测试 | M1 |
 | BUG-003 | 已复现 min_text_length 为 5 仍发送两至四个字符的英文段落 | M1 |
-| BUG-004 | 未发现 translate_table_text 驱动等价的表格模型切换，需追踪实际调用 | M1、M4 |
+| BUG-004 | [核对 #21](https://github.com/zrws/PDFMathTranslate-next/issues/21) 后确认 0.6.2 忽略旧表格模型，两种配置均需验证 | M1、M4 |
 | BUG-005、006 | 校验占位符异常、缩短译文造成信息损失的风险 | M1、M8 |
 | BUG-007、008 | 区分主动保留与失败，去除语言、渠道、缓存、术语、并发等硬编码 | M1、M8、M11 |
 | BUG-009 | 批注等复杂文档结构的保留能力有限 | M10 |
@@ -110,7 +110,7 @@ L1–L2 初估 37–68 人周，L3 另估。人周是工作量，实际排期在
 对照入口包括 desktop/RustHost/brayer-worker.rs、build/patches/brayer-desktop.patch、tests/native/standalone-parity.py。
 
 1. 复现一页两段，模拟服务正常翻译第一段，对第二段 Conclusion 或 Measured {v0} is positive. 在批量、单段和重试时均返回空串。当前可得到成功文件。按段落 ID 记录处理结果，在筛选排版对象之前核对所有待译段落。
-2. 区分策略保留、无需翻译、失败和未排入。覆盖 BUG-001–008，修复最短长度、表格开关、空白回复、重复或未知占位符和缩译丢信息。将硬编码设置接入统一配置，后续模型与界面功能分别由 M4 和 M11 补齐。
+2. 区分策略保留、无需翻译、失败和未排入。覆盖 BUG-001–008，核对旧表格选项的实际语义，修复最短长度、空白回复、重复或未知占位符和缩译丢信息。将硬编码设置接入统一配置，后续模型与界面功能分别由 M4 和 M11 补齐。
 
 **验收**　空译文耗尽重试后明确报告页码及段落，禁止发布成功结果。阈值为 5 时 AB、Cat、Dog、Book 不发送，测试边界 5 和改动阈值。分别测试表格开关的实际调用行为。保护已有输出并验证三种模式。
 
@@ -143,9 +143,19 @@ L1–L2 初估 37–68 人周，L3 另估。人周是工作量，实际排期在
 对照入口包括 BabelDOC LayoutParser、TableParser、Brayer vision/doclayout.rs、ocr_engine.rs、table.rs。
 
 1. 复用同一组模型权重。逐步比较 DPI、RGB、插值、Letterbox、归一化、张量、输出解码、置信度、NMS 和坐标反变换。
-2. 迁移扫描检测、混合页面去重、方向识别和 OCR 兼容模式。对齐表格开关驱动的模型路径，结合几何检测覆盖无框表格、合并单元格、表注、矩阵和表内公式。
+2. 迁移扫描检测、混合页面去重、方向识别和 OCR 兼容模式。保留 0.6.2 的旧选项兼容语义，结合几何检测覆盖无框表格、合并单元格、表注、矩阵和表内公式。
 
-**验收**　固定模型对照检测框、类别、漏检和 OCR 字符错误率，按文档类型报告。测试开启和关闭两种状态及缺资源提示，禁止静默退回其他引擎。
+**验收**　固定模型对照检测框、类别、漏检和 OCR 字符错误率，按文档类型报告。测试旧表格选项的两种状态。对实际启用的模型验证缺资源提示，禁止静默退回其他引擎。
+
+### 旧表格选项的实际行为
+
+项目锁定的 BabelDOC 0.6.2 wheel SHA-256 为 `fa7252aa2b4b57c833334a0ab3f3466a1de8300953aaff86b53cd5df4b30db1e`。应用项目补丁后，应用层在开启 translate_table_text 时会构造 RapidOCRModel，但该类是兼容占位实现。TranslationConfig 在 translation_config.py 第 331 行无条件清空 table_model，high_level.py 第 904 行的 TableParser 分支因此不会运行。关闭这个选项也不能推导出所有单元格都跳过翻译。
+
+[兼容性测试](../../tests/native/table_policy.py) 检查上述源码条件，并用同一 Rust 工作进程程序分别运行两种配置，比较有框和无框样例的正文请求、译文坐标与表格线。使用开发用的已打补丁环境运行，字体准备见 [最小基准](../verification/native-desktop/m0-replay/)。此测试没有运行原版完整翻译或真实 OCR。若引入新的表格模型，单独定义配置及验收，不能将其视为 0.6.2 的现有能力。
+
+```sh
+HOME=/tmp/fixturehome python tests/native/table_policy.py .local/quality-ref ./native-replay/pdfmath-brayer
+```
 
 ## M5
 
