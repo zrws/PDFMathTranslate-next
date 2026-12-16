@@ -246,10 +246,35 @@ index 7ebbf53..82fcaf1 100644
      fn formula_font_classification_handles_math_and_prose_families() {
          let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..b0d47d7 100644
+index 565feaa..a9e3f8b 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
-@@ -232,7 +232,10 @@ impl TextChunkDriver {
+@@ -104,6 +104,24 @@ pub struct TextChunkDriver {
+ }
+
+ impl TextChunkDriver {
++    // Only mandatory first-pass text requests belong here. Preserved text,
++    // image labels and optional shortening requests have different policies.
++    fn require_text_replies(&self, page_idx: usize) -> Result<(), BridgeError> {
++        for &target in &self.page_wave0_targets[page_idx] {
++            let Wave0Target::Text { para_idx, .. } = target else { continue };
++            let reply = self.per_page[page_idx][para_idx].translation.as_deref();
++            if reply.is_none_or(|s| s.trim().is_empty()) {
++                let page = self.group.pages[page_idx];
++                let paragraph = para_idx + 1;
++                return Err(BridgeError::Engine(EngineError::new(
++                    "MissingTextReply",
++                    format!("第 {page} 页第 {paragraph} 段（P{page}-T{paragraph}）未获得有效译文，未发布文件。"),
++                )));
++            }
++        }
++        Ok(())
++    }
++
+     /// Opens `pdf`, detects monospace code fonts, validates CJK font assets, and prepares `group`.
+     pub fn new(settings: &Settings, pdf: &Path, group: Group) -> Result<Self, BridgeError> {
+         let source = pdf_ops::load_shared_doc(pdf)?;
+@@ -232,7 +250,10 @@ impl TextChunkDriver {
                  .iter()
                  .map(|&i| &self.per_page[page_idx][i])
                  .collect();
@@ -261,7 +286,7 @@ index 565feaa..b0d47d7 100644
              if !lines.is_empty() {
                  unplaced.insert(number, lines);
              }
-@@ -403,6 +406,9 @@ impl TextChunkDriver {
+@@ -403,6 +424,9 @@ impl TextChunkDriver {
          let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
          let dual_doc = edit::build_dual(&sources, &specs)?;
          dual_doc.save_compact(&self.group.target)?;
@@ -271,7 +296,7 @@ index 565feaa..b0d47d7 100644
 
          let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
          for (index, &number) in self.group.pages.iter().enumerate() {
-@@ -603,6 +609,27 @@ impl ChunkDriver for TextChunkDriver {
+@@ -603,6 +627,27 @@ impl ChunkDriver for TextChunkDriver {
              )?;
          }
 
@@ -299,7 +324,23 @@ index 565feaa..b0d47d7 100644
          // Emit untranslated items (text paragraphs first, then image labels), clearing `continues`
          // whenever the immediately preceding item was already translated/kept.
          let mut items = Vec::new();
-@@ -966,11 +993,17 @@ mod tests {
+@@ -665,6 +710,7 @@ impl ChunkDriver for TextChunkDriver {
+                 }
+             }
+         }
++        self.require_text_replies(page_idx)?;
+         let translated_indices: Vec<usize> = self.per_page[page_idx]
+             .iter()
+             .enumerate()
+@@ -737,6 +783,7 @@ impl ChunkDriver for TextChunkDriver {
+             let mut shorter_items = Vec::new();
+             let mut deferred_wave1 = Vec::new();
+             for page_idx in 0..total_pages {
++                self.require_text_replies(page_idx)?;
+                 if let Some(prebuilt) = self.page_layouts[page_idx].take() {
+                     layouts.push(prebuilt);
+                 } else {
+@@ -966,11 +1013,17 @@ mod tests {
          assert!(para.marked("<s2>out of range</s2>").is_none());
          assert!(para.marked("missing tag completely").is_none());
 
@@ -318,7 +359,7 @@ index 565feaa..b0d47d7 100644
      }
 
      #[test]
-@@ -978,9 +1011,12 @@ mod tests {
+@@ -978,9 +1031,12 @@ mod tests {
          assert!(same_terms("WESAD (72.3%) 和 CLAS", "WESAD 72.3% CLAS"));
          assert!(!same_terms("WESAD (72.3%) 和 CLAS", "WESAD/72.3%CLAS准确率"));
          assert!(same_terms("v2.0.", "v2.0"));
@@ -334,7 +375,38 @@ index 565feaa..b0d47d7 100644
      }
 
      #[test]
-@@ -1588,6 +1624,76 @@ mod tests {
+@@ -1327,6 +1383,21 @@ mod tests {
+         assert_eq!(items.len(), 2);
+         assert_eq!(items[0].text, "Introduction");
+
++        // Both page-ready and deferred layout must reject a settled empty reply.
++        let cancel = AtomicBool::new(false);
++        let progress = Progress::new(Arc::new(|_| {}), STAGES);
++        let blank = [Some("引言".to_string()), Some(" \t ".to_string())];
++        assert!(matches!(
++            driver.on_page_ready(0, &blank),
++            Err(BridgeError::Engine(err)) if err.message.contains("P1-T2")
++        ));
++        driver.apply_translations(0, &[Some("引言".to_string()), None]);
++        assert!(matches!(
++            driver.finish_pass(0, &cancel, &progress),
++            Err(BridgeError::Engine(err)) if err.message.contains("P1-T2")
++        ));
++        assert!(!out_pdf.exists());
++
+         driver.apply_translations(
+             0,
+             &[
+@@ -1335,8 +1406,6 @@ mod tests {
+             ],
+         );
+
+-        let cancel = AtomicBool::new(false);
+-        let progress = Progress::new(Arc::new(|_| {}), STAGES);
+         let step = driver.finish_pass(0, &cancel, &progress).unwrap();
+         let FinishStep::Done(stats) = step else {
+             panic!("expected FinishStep::Done without needing shorter wave");
+@@ -1588,6 +1657,76 @@ mod tests {
          assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
      }
 
@@ -411,7 +483,7 @@ index 565feaa..b0d47d7 100644
      #[test]
      fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
          // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
-@@ -1835,6 +1941,15 @@ mod tests {
+@@ -1835,6 +1974,15 @@ mod tests {
                  rules: Vec::new(),
                  metatext: Vec::new(),
                  events: vec![

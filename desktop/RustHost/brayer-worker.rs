@@ -15,7 +15,12 @@ fn send(nonce: &str, event: Value) {
 fn field(v: &Value, key: &str) -> Option<String> {
     v[key].as_str().filter(|s| !s.is_empty()).map(String::from)
 }
-fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
+fn translate(
+    boot: &Value,
+    nonce: &str,
+    cancel: &AtomicBool,
+    failure: &mut Option<String>,
+) -> Option<Value> {
     let settings = &boot["settings"];
     let tr = &settings["translation"];
     let pdf = &settings["pdf"];
@@ -136,15 +141,24 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
         }
         return None;
     }
-    let result = document::run_document(
+    let result = match document::run_document(
         &src,
         &config,
         &out.join("brayer-work"),
         &options,
         &emit,
         cancel,
-    )
-    .ok()?;
+    ) {
+        Ok(result) => result,
+        // Only forward our own location diagnostic. Other errors may contain provider data.
+        Err(brayer::engine::errors::BridgeError::Engine(err))
+            if err.error_type == "MissingTextReply" =>
+        {
+            *failure = Some(err.message);
+            return None;
+        }
+        Err(_) => return None,
+    };
     let report = &result.report;
     if report["checked"] != true
         || report["chunks"].as_array()?.is_empty()
@@ -208,7 +222,7 @@ fn translate(boot: &Value, nonce: &str, cancel: &AtomicBool) -> Option<Value> {
 }
 // The CLI shares the desktop translation path but needs no Python controller.
 // Input: one JSON object on stdin. Keep provider credentials off argv.
-fn standalone() -> Option<Value> {
+fn standalone(failure: &mut Option<String>) -> Option<Value> {
     let mut line = String::new();
     io::stdin().read_line(&mut line).ok()?;
     let options: Value = serde_json::from_str(&line).ok()?;
@@ -257,7 +271,7 @@ fn standalone() -> Option<Value> {
     brayer::engine::translator::DESKTOP_NONCE
         .set(nonce.into())
         .ok()?;
-    let mut outputs = translate(&boot, nonce, &AtomicBool::new(false))?;
+    let mut outputs = translate(&boot, nonce, &AtomicBool::new(false), failure)?;
     let stage = dest.join("staging");
     let published = dest.join("result");
     std::fs::create_dir(&stage).ok()?;
@@ -299,6 +313,7 @@ fn inspect() -> Option<()> {
 }
 
 fn main() {
+    let mut failure = None;
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect")) {
         if inspect().is_none() {
             eprintln!("Could not inspect PDF");
@@ -307,9 +322,12 @@ fn main() {
         return;
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native")) {
-        match standalone() {
+        match standalone(&mut failure) {
             Some(outputs) => send("native", json!({"type":"finish","outputs":outputs})),
             None => {
+                if let Some(message) = failure {
+                    send("native", json!({"type":"error","error":message}));
+                }
                 eprintln!(
                     "Native translation failed. Check input, assets, provider and output directory."
                 );
@@ -343,11 +361,11 @@ fn main() {
         signal.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     send(&nonce, json!({"type":"startup","stage":"Rust 解析与排版"}));
-    let event = match translate(&boot, &nonce, &cancel) {
+    let event = match translate(&boot, &nonce, &cancel, &mut failure) {
         Some(outputs) => json!({"type":"finish","outputs":outputs,
             "extraction_complete":!brayer::engine::translator::INCOMPLETE_TERMS.load(std::sync::atomic::Ordering::Relaxed)}),
         None => {
-            json!({"type":"error","error":"Rust 排版未通过检查，未自动保存。请使用兼容引擎重试。"})
+            json!({"type":"error","error":failure.as_deref().unwrap_or("Rust 排版未通过检查，未自动保存。请使用兼容引擎重试。")})
         }
     };
     send(&nonce, event);
