@@ -64,7 +64,7 @@ index c6ee8e4..8aa638f 100644
          } else {
              None
 diff --git a/src/engine/own_engine/brief.rs b/src/engine/own_engine/brief.rs
-index 7052746..a2944e4 100644
+index 7052746..083dabe 100644
 --- a/src/engine/own_engine/brief.rs
 +++ b/src/engine/own_engine/brief.rs
 @@ -238,7 +238,7 @@ pub(super) fn find_terms(
@@ -86,6 +86,33 @@ index 7052746..a2944e4 100644
      // Deterministic voting: highest vote count wins; ties broken by first request order.
      let mut order: Vec<String> = Vec::new();
      let mut spelled: HashMap<String, String> = HashMap::new();
+@@ -995,6 +998,26 @@ mod tests {
+         );
+     }
+
++    #[test]
++    fn partial_batch_joins_by_id_and_rejects_ambiguous_ids() {
++        let texts = ["First", "Second", "Third"].map(String::from);
++        let run = |reply: &'static str| {
++            let tr = MockTranslator::new().with_handler(move |_| Ok(reply.to_string()));
++            translate_batch_with_status(&tr, &texts, "", &[], "", false, "", &[], &[])
++        };
++        let (out, ok) = run(r#"[{"id":2,"output":"丙"},{"id":0,"output":"甲"}]"#);
++        assert!(ok);
++        assert_eq!(out, vec![Some("甲".into()), None, Some("丙".into())]);
++        for reply in [
++            r#"[{"id":0,"output":"甲"},{"id":3,"output":"丙"}]"#,
++            r#"[{"id":0,"output":"甲"},{"id":"0","output":"乙"}]"#,
++            r#"{"0":"甲","00":"乙"}"#,
++            "[]",
++        ] {
++            assert_eq!(run(reply), (vec![None; 3], false));
++        }
++    }
++
+     #[test]
+     fn batch_reply_unfence_and_flaw_checks() {
+         let fenced = "```json\n{\"items\": [{\"id\": 0, \"output\": \"你好 {v0}\"}]}\n```";
 diff --git a/src/engine/own_engine/orchestrator.rs b/src/engine/own_engine/orchestrator.rs
 index 346a676..773db88 100644
 --- a/src/engine/own_engine/orchestrator.rs
@@ -102,7 +129,7 @@ index 346a676..773db88 100644
          if self.hedged.len() >= budget {
              return;
 diff --git a/src/engine/own_engine/prompt.rs b/src/engine/own_engine/prompt.rs
-index d541cef..13e79d9 100644
+index d541cef..1ff35ad 100644
 --- a/src/engine/own_engine/prompt.rs
 +++ b/src/engine/own_engine/prompt.rs
 @@ -18,6 +18,42 @@ pub(super) fn clean_reply(reply: &str) -> Option<String> {
@@ -164,7 +191,55 @@ index d541cef..13e79d9 100644
      (translated.map(|t| keep_number(text, &t)), true)
  }
 
-@@ -388,11 +426,7 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
+@@ -168,9 +206,9 @@ pub(super) fn translate_batch_with_status(
+     ) {
+         Ok(reply) => match batch_reply(&reply) {
+             Ok(map) => {
+-                let expected_ok = map.len() == texts.len()
+-                    && (0..texts.len()).all(|i| map.contains_key(&i));
+-                if !expected_ok {
++                // Out-of-range IDs may indicate a different numbering scheme.
++                // A nonempty subset of known IDs can be safely joined by ID.
++                if map.is_empty() || map.keys().any(|&id| id >= texts.len()) {
+                     let mut ids: Vec<usize> = map.keys().copied().collect();
+                     ids.sort_unstable();
+                     eprintln!(
+@@ -204,7 +242,11 @@ pub(super) fn translate_batch_with_status(
+
+     let mut translated = Vec::with_capacity(texts.len());
+     for (index, text) in texts.iter().enumerate() {
+-        let output = &found[&index];
++        let Some(output) = found.get(&index) else {
++            eprintln!("INFO missing batch ID {index}; retrying this paragraph alone");
++            translated.push(None);
++            continue;
++        };
+         if let Some(flaw) = batch_flaw(text, output) {
+             let part = continues.get(index).copied().unwrap_or(false)
+                 || continues.get(index + 1).copied().unwrap_or(false);
+@@ -341,7 +383,9 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String>
+                         }
+                         other => other,
+                     };
+-                    keyed.insert(id, out);
++                    if keyed.insert(id, out).is_some() {
++                        return Err(format!("duplicate batch ID {id}"));
++                    }
+                 }
+             }
+             return Ok(keyed);
+@@ -355,7 +399,9 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String>
+                 && let Some(id) = obj.get("id").and_then(value_to_id)
+             {
+                 let out = obj.remove("output").unwrap_or(Value::Null);
+-                found.insert(id, out);
++                if found.insert(id, out).is_some() {
++                    return Err(format!("duplicate batch ID {id}"));
++                }
+             }
+         }
+     }
+@@ -388,11 +434,7 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
      if out.contains('\u{fffd}') && !text.contains('\u{fffd}') {
          return Some("a character cut in two".to_string());
      }

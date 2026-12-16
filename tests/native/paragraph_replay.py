@@ -55,6 +55,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": i["id"], "output": self.server.answer(i["input"], True)}
                 for i in items
             ], ensure_ascii=False)
+            if self.server.transform:
+                reply = json.dumps(self.server.transform(json.loads(reply)), ensure_ascii=False)
         elif prompt.rstrip().endswith("Hello"):
             reply = "你好"
         else:
@@ -71,12 +73,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def replay(controller, source, output, target, mode, respond):
+def replay(controller, source, output, target, mode, respond, *, segments=None, transform=None):
+    expected = set(segments) if segments is not None else {FIRST, target}
     calls = []
     unexpected = []
 
     def answer(text, batch):
-        if text not in (FIRST, target):
+        if text not in expected:
             unexpected.append(text)
             return ""
         calls.append((text, batch))
@@ -84,6 +87,7 @@ def replay(controller, source, output, target, mode, respond):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.answer = answer
+        server.transform = transform
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
@@ -98,7 +102,7 @@ def replay(controller, source, output, target, mode, respond):
         finally:
             server.shutdown()
             thread.join()
-    if unexpected or {t for t, _ in calls} != {FIRST, target}:
+    if unexpected or {t for t, _ in calls} != expected:
         raise AssertionError(("segment mismatch", unexpected, calls, proc.stderr[-500:]))
     return proc, calls
 
