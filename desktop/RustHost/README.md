@@ -1,5 +1,7 @@
 # Rust 桌面版
 
+[完整 Rust 迁移方案与验收标准](../../docs/rust-migration/00-master-plan.md)
+
 ## 无 Python 的桌面预览版
 
 `native/` 提供独立的 Rust 图形界面和任务控制器。它通过标准输入调用同目录的 Rust 工作进程 `pdfmath-brayer`，不启动 Python、WebView2 或本地 HTTP 服务。两个程序必须配套使用。原 EasyUI 版的构建、默认引擎、已有配置和升级渠道均保持原样。
