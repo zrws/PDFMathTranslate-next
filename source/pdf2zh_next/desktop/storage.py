@@ -89,6 +89,10 @@ class Store:
     @staticmethod
     def public(task):
         result = copy.deepcopy(task)
+        # The workbench can create a fresh task from the same upload without
+        # exposing its local path or reusing the old channel snapshot.
+        if task.get("status") in {"failed", "cancelled"} and task.get("file_path"):
+            result["file_id"] = Path(task["file_path"]).name
         for key in ("file_path", "cancel_requested", "hidden"):
             result.pop(key, None)
         for key in ("settings_snapshot", "credential_fields"):

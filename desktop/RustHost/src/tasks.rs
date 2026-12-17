@@ -89,7 +89,7 @@ fn display(task: &Value) -> Value {
         })
         .collect();
     json!({"id":task["id"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
-        "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
+        "fileId":task["file_id"], "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
         "requestedDirectory":text(&opts["export_dir"]),
         "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
         "stage":text(&task["stage"]),"error":text(&task["error"]),"progress":task["progress"],"terminal":terminal(task),

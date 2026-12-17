@@ -99,6 +99,30 @@ def test_batch_explicit_channel_survives_active_channel_switch(api):
     assert client.get('/api/settings').json()['active_channel_id']==b['id']
 
 
+def test_failed_upload_can_be_submitted_with_another_channel(api):
+    client, app, root, captured = api
+    a = profile(client)
+    _, upload_row = upload(client, root)
+    old = client.post('/api/tasks', json={'file_id': upload_row['file_id'], 'channel_id': a['id']},
+                      headers={'Idempotency-Key': 'original-a'}).json()
+    app.state.store.fail(old['id'], 'channel unavailable')
+    failed = app.state.store.snapshot()['tasks'][0]
+    assert failed['status'] == 'failed'
+    assert failed['file_id'] == upload_row['file_id']
+    assert 'file_path' not in failed and 'settings_snapshot' not in failed['options']
+    b = profile(client, '渠道B', 'owned-key-B')
+    payload = {'file_id': failed['file_id'], 'channel_id': b['id'], 'channel_revision': b['revision']}
+    response = client.post('/api/tasks', json=payload, headers={'Idempotency-Key': 'resubmit-b'})
+    assert response.status_code == 200, response.text
+    new = response.json()
+    assert new['id'] != old['id'] and new['file_sha256'] == old['file_sha256']
+    assert new['options']['channel_id'] == b['id']
+    assert app.state.store.get(old['id'])['options']['channel_id'] == a['id']
+    assert [settings['translate_engine_settings']['openai_api_key'] for _, settings, _ in captured] == [
+        'owned-channel-key-A', 'owned-key-B'
+    ]
+
+
 def test_changed_channel_revision_blocks_remaining_batch_item(api):
     client,_,root,captured=api
     a=profile(client);_,file=upload(client,root)

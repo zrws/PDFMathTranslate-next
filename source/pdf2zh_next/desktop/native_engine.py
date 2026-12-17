@@ -90,14 +90,16 @@ def _load():
         dll.math_term_zh_v1.restype = ct.c_size_t
         dll.math_fraction_v1.argtypes = (ct.c_void_p, ct.c_size_t)
         dll.math_fraction_v1.restype = ct.c_int
-        dll.math_stream_v1.argtypes = (
+        dll.math_stream_v2.argtypes = (
             ct.c_char_p,
             ct.c_size_t,
             ct.c_void_p,
             ct.c_void_p,
             ct.c_size_t,
         )
-        dll.math_stream_v1.restype = ct.c_int
+        dll.math_stream_v2.restype = ct.c_int
+        dll.math_font_mode_v1.argtypes = (ct.c_void_p, ct.c_size_t)
+        dll.math_font_mode_v1.restype = ct.c_double
         dll.math_reflow_v1.argtypes = (
             ct.c_void_p,
             ct.c_size_t,

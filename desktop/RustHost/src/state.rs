@@ -59,16 +59,63 @@ pub fn initial(home: &Path, stable: Option<&str>) -> Value {
     derived(&mut s);
     s
 }
+// Only the selected failed preview is eligible. An explicit import always wins.
+fn resubmit_file(s: &Value) -> Option<&Value> {
+    if !rows(&s["files"]).is_empty()
+        || s["selectedFile"].is_string()
+        || !s["selectedTask"].is_string()
+        || text(&s["activeChannelId"]).is_empty()
+    {
+        return None;
+    }
+    let task = by_id(rows(&s["tasks"]), &s["selectedTask"])?;
+    (matches!(text(&task["status"]), "failed" | "cancelled") && !text(&task["fileId"]).is_empty())
+        .then_some(&task["fileId"])
+}
+
+pub fn submission(s: &Value, revision: u64) -> Result<(Value, Vec<Value>)> {
+    ensure!(s["canSubmit"] == true, "请确认文件、语言、资源和输出选项。");
+    let ids: Vec<Value> = match resubmit_file(s) {
+        Some(id) => vec![id.clone()],
+        None => rows(&s["files"]).iter().map(|f| f["id"].clone()).collect(),
+    };
+    ensure!(!ids.is_empty(), "请先导入 PDF。");
+    let pages = if s["allPages"] == true {
+        ""
+    } else {
+        let range = text(&s["pages"]).trim();
+        ensure!(!range.is_empty(), "请输入页码范围，或选择全部页面。");
+        range
+    };
+    let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
+            "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
+            "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":revision});
+    if s["hasRustLayout"] == true
+        && s["rustLayout"] == true
+        && s["dual"] == true
+        && s["mono"] == false
+        && s["allPages"] == true
+        && s["source"] == "en"
+        && s["target"] == "zh-CN"
+    {
+        payload["watermark_output_mode"] = json!("no_watermark");
+    }
+    Ok((payload, ids))
+}
+
 pub fn derived(s: &mut Value) {
     s["dark"] = json!(s["theme"] == "dark" || s["theme"] == "system" && window::system_dark());
     let n = rows(&s["files"]).len();
-    s["submitLabel"] = if n > 1 {
+    let resubmit = resubmit_file(s).is_some();
+    s["submitLabel"] = if resubmit {
+        json!("用当前渠道重新翻译")
+    } else if n > 1 {
         json!(format!("翻译全部 {n} 份"))
     } else {
         json!("开始翻译")
     };
     s["canSubmit"] = json!(
-        n > 0
+        (n > 0 || resubmit)
             && s["ready"] == true
             && s["assetsReady"] == true
             && s["importBusy"] != true
@@ -304,6 +351,73 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_preview_can_submit_after_channel_switch() -> Result<()> {
+        let mut s = initial(&std::env::temp_dir(), None);
+        s["ready"] = json!(true);
+        s["assetsReady"] = json!(true);
+        s["selectedTask"] = json!("old");
+        let mut tasks = crate::tasks::Tasks::default();
+        tasks.entries.push(json!({
+            "id":"old","status":"failed","filename":"paper.pdf","file_id":"12345678__paper.pdf",
+            "options":{"channel_id":"A","channel_revision":1}
+        }));
+        tasks.refresh(&mut s);
+        let revision = channels(
+            &mut s,
+            &mut String::new(),
+            &json!({
+                "active_id":"B","profiles":[{"id":"B","revision":7,"name":"备用","service":"OpenAI"}]
+            }),
+        )?;
+        derived(&mut s);
+        assert_eq!(s["canSubmit"], true);
+        assert_eq!(s["submitLabel"], "用当前渠道重新翻译");
+        let (payload, ids) = submission(&s, revision)?;
+        assert_eq!(ids, vec![json!("12345678__paper.pdf")]);
+        assert_eq!(payload["channel_id"], "B");
+        assert_eq!(payload["channel_revision"], 7);
+        assert_eq!(tasks.entries[0]["options"]["channel_id"], "A");
+        assert_eq!(s["canRetry"], true);
+
+        for (name, value) in [
+            ("ready", json!(false)),
+            ("assetsReady", json!(false)),
+            ("submitting", json!(true)),
+            ("importBusy", json!(true)),
+            ("selectedTask", json!("removed")),
+            ("activeChannelId", json!("")),
+        ] {
+            let mut blocked = s.clone();
+            blocked[name] = value;
+            derived(&mut blocked);
+            assert!(submission(&blocked, revision).is_err(), "{name}");
+        }
+        for status in ["running", "queued", "done", "cancelled"] {
+            tasks.entries[0]["status"] = json!(status);
+            tasks.refresh(&mut s);
+            derived(&mut s);
+            assert_eq!(s["canSubmit"], status == "cancelled");
+        }
+        s["files"] = json!([{"id":"new1"},{"id":"new2"}]);
+        derived(&mut s);
+        assert_eq!(
+            submission(&s, revision)?.1,
+            vec![json!("new1"), json!("new2")]
+        );
+        s["files"] = json!([]);
+        s["dual"] = json!(false);
+        s["mono"] = json!(false);
+        derived(&mut s);
+        assert!(submission(&s, revision).is_err());
+        s["mono"] = json!(true);
+        tasks.entries[0]["file_id"] = Value::Null;
+        tasks.refresh(&mut s);
+        derived(&mut s);
+        assert!(!s["canSubmit"].as_bool().unwrap());
+        Ok(())
+    }
+
     #[test]
     fn credentials_never_return_to_the_view() -> Result<()> {
         let home = std::env::temp_dir().join("pdfmathtranslate-test-state");

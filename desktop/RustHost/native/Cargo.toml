@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "pdfmath-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+rfd = {version="0.15",default-features=false}
+
+[profile.dev]
+debug=0

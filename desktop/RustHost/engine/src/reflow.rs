@@ -324,3 +324,30 @@ mod tests {
         }
     }
 }
+
+/// Most frequent positive font size, choosing the smaller size on ties
+/// as in statistics.mode(sorted(sizes)). Zero requests compatibility layout.
+///
+/// # Safety
+/// sizes points to n initialized, aligned doubles for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn math_font_mode_v1(sizes: *const f64, n: usize) -> f64 {
+    if sizes.is_null() || !sizes.is_aligned() || n > 131072 {
+        return 0.;
+    }
+    let mut counts = HashMap::new();
+    let mut best = 0;
+    let mut mode = 0.;
+    for &size in unsafe { slice::from_raw_parts(sizes, n) } {
+        if !size.is_finite() || size <= 0. {
+            return 0.;
+        }
+        let count = counts.entry(size.to_bits()).or_insert(0usize);
+        *count += 1;
+        if *count > best || (*count == best && size < mode) {
+            mode = size;
+            best = *count;
+        }
+    }
+    mode
+}

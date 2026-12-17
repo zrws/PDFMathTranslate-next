@@ -3,19 +3,33 @@ index 635b117..f6d2962 100644
 --- a/src/engine/assets.rs
 +++ b/src/engine/assets.rs
 @@ -37,7 +37,7 @@ pub const OCR_MODELS: [&str; 3] = [
- 
+
  /// Asset cache root: `~/.cache/brayer`.
  pub fn cache_dir() -> PathBuf {
 -    home_dir().join(".cache").join("brayer")
 +    home_dir().join(".cache").join("babeldoc")
  }
- 
+
  /// Legacy asset cache root from pre-split releases: `~/.cache/babeldoc`.
 diff --git a/src/engine/document.rs b/src/engine/document.rs
-index 155cf90..ac70cc9 100644
+index 155cf90..0bf3b02 100644
 --- a/src/engine/document.rs
 +++ b/src/engine/document.rs
-@@ -927,7 +927,8 @@ fn run_document_with_backend(
+@@ -873,6 +873,13 @@ fn run_document_with_backend(
+             format!("deliverable vanished: {}", deliverable.display()),
+         )));
+     }
++    if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++        let mono_picks = piece_of_page.iter()
++            .map(|(&page, path)| (page, path.with_extension("mono.pdf")))
++            .collect::<HashMap<_, _>>();
++        // Missing chunks must fail the job, never fill them with original pages.
++        pdf_ops::merge_pages(&mono_picks, total, &run_dir.join("merged.mono.pdf"))?;
++    }
+     atomic_copy(&deliverable, &target)?;
+     deliverable = target;
+
+@@ -927,7 +934,8 @@ fn run_document_with_backend(
          ),
      );
      report.insert("kept_lines".to_string(), json!(kept_list.len()));
@@ -25,8 +39,32 @@ index 155cf90..ac70cc9 100644
      report.insert(
          "unplaced_samples".to_string(),
          json!(sample_pairs(&unplaced_list)),
+@@ -1078,6 +1086,9 @@ fn run_chunks_into_report(
+         entry.insert("seconds".to_string(), json!(result.seconds));
+         entry.insert("source".to_string(), json!(source_name));
+
++        if let Some(count) = result.extra.get("lost_placeholders") {
++            entry.insert("placeholder_errors".to_string(), count.clone());
++        }
+         if result.extra.contains_key("spread") {
+             if let Some(v) = result.extra.get("styled") {
+                 entry.insert("styled".to_string(), v.clone());
+diff --git a/src/engine/ocr_engine.rs b/src/engine/ocr_engine.rs
+index c6ee8e4..8aa638f 100644
+--- a/src/engine/ocr_engine.rs
++++ b/src/engine/ocr_engine.rs
+@@ -2356,6 +2356,9 @@ impl ChunkDriver for OcrChunkDriver {
+             }
+             let dual = edit::build_dual(&[&originals, &rights, &overlays], &specs)?;
+             dual.save_compact(&self.group.target)?;
++            if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++                edit::build_mono(&[&originals, &rights, &overlays], &specs)?.save_compact(&self.group.target.with_extension("mono.pdf"))?;
++            }
+             Some(Arc::new(dual))
+         } else {
+             None
 diff --git a/src/engine/own_engine/brief.rs b/src/engine/own_engine/brief.rs
-index 7052746..a2944e4 100644
+index 7052746..083dabe 100644
 --- a/src/engine/own_engine/brief.rs
 +++ b/src/engine/own_engine/brief.rs
 @@ -238,7 +238,7 @@ pub(super) fn find_terms(
@@ -41,20 +79,47 @@ index 7052746..a2944e4 100644
 @@ -257,6 +257,9 @@ pub(super) fn find_terms(
      let spent = diff_usage(session.translator.token_usage(), before_usage);
      session.record_term_usage(spent);
- 
+
 +    if replies.len() != total_batches || replies.values().any(|(pairs, _)| pairs.is_none()) {
 +        crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
 +    }
      // Deterministic voting: highest vote count wins; ties broken by first request order.
      let mut order: Vec<String> = Vec::new();
      let mut spelled: HashMap<String, String> = HashMap::new();
+@@ -995,6 +998,26 @@ mod tests {
+         );
+     }
+
++    #[test]
++    fn partial_batch_joins_by_id_and_rejects_ambiguous_ids() {
++        let texts = ["First", "Second", "Third"].map(String::from);
++        let run = |reply: &'static str| {
++            let tr = MockTranslator::new().with_handler(move |_| Ok(reply.to_string()));
++            translate_batch_with_status(&tr, &texts, "", &[], "", false, "", &[], &[])
++        };
++        let (out, ok) = run(r#"[{"id":2,"output":"丙"},{"id":0,"output":"甲"}]"#);
++        assert!(ok);
++        assert_eq!(out, vec![Some("甲".into()), None, Some("丙".into())]);
++        for reply in [
++            r#"[{"id":0,"output":"甲"},{"id":3,"output":"丙"}]"#,
++            r#"[{"id":0,"output":"甲"},{"id":"0","output":"乙"}]"#,
++            r#"{"0":"甲","00":"乙"}"#,
++            "[]",
++        ] {
++            assert_eq!(run(reply), (vec![None; 3], false));
++        }
++    }
++
+     #[test]
+     fn batch_reply_unfence_and_flaw_checks() {
+         let fenced = "```json\n{\"items\": [{\"id\": 0, \"output\": \"你好 {v0}\"}]}\n```";
 diff --git a/src/engine/own_engine/orchestrator.rs b/src/engine/own_engine/orchestrator.rs
 index 346a676..773db88 100644
 --- a/src/engine/own_engine/orchestrator.rs
 +++ b/src/engine/own_engine/orchestrator.rs
 @@ -399,6 +399,10 @@ impl<'a> Requests<'a> {
      }
- 
+
      pub(super) fn hedge(&mut self) {
 +        // A slow response must not cause a second billable desktop request.
 +        if crate::engine::translator::DESKTOP_NONCE.get().is_some() {
@@ -63,6 +128,130 @@ index 346a676..773db88 100644
          let budget = (self.paragraphs.len() / HEDGE_SHARE).max(1);
          if self.hedged.len() >= budget {
              return;
+diff --git a/src/engine/own_engine/prompt.rs b/src/engine/own_engine/prompt.rs
+index d541cef..1ff35ad 100644
+--- a/src/engine/own_engine/prompt.rs
++++ b/src/engine/own_engine/prompt.rs
+@@ -18,6 +18,42 @@ pub(super) fn clean_reply(reply: &str) -> Option<String> {
+     }
+ }
+
++fn same_placeholders(text: &str, out: &str) -> bool {
++    let mut input: Vec<_> = placeholder_re().find_iter(text).map(|m| m.as_str()).collect();
++    let mut output: Vec<_> = placeholder_re().find_iter(out).map(|m| m.as_str()).collect();
++    input.sort_unstable();
++    output.sort_unstable();
++    input == output
++}
++
++// One uncached repair at most. On failure the original mismatch must remain
++// visible to the final PDF quality check, including invented placeholders.
++fn repair_placeholders(translator: &dyn TranslatorBackend, text: &str, reply: String) -> String {
++    if same_placeholders(text, &reply) || !translator.supports_prompt() {
++        return reply;
++    }
++    let expected = placeholder_re()
++        .find_iter(text)
++        .map(|m| m.as_str())
++        .collect::<Vec<_>>();
++    let prompt = format!(
++        "Preserve exactly these formula tokens, including their counts: {expected:?}. Do not add any other formula tokens.\n{}",
++        RETRY_PROMPT
++            .replace("{lang}", translator_lang(translator))
++            .replace("{text}", text)
++    );
++    if let Ok(raw) = translator.llm_translate(&prompt, true, false)
++        && let Some(fixed) = clean_reply(&raw)
++        && !too_long(text, &fixed)
++        && !handed_back(text, &fixed)
++        && (!fixed.contains(char::REPLACEMENT_CHARACTER) || text.contains(char::REPLACEMENT_CHARACTER))
++        && same_placeholders(text, &fixed)
++    {
++        return fixed;
++    }
++    reply
++}
++
+ pub(super) fn translate_single(
+     translator: &dyn TranslatorBackend,
+     text: &str,
+@@ -46,6 +82,7 @@ pub(super) fn translate_single(
+                 if let Some(asked) = clean_reply(&raw)
+                     && !too_long(text, &asked)
+                 {
++                    let asked = repair_placeholders(translator, text, asked);
+                     return (Some(keep_number(text, &asked)), true);
+                 }
+             }
+@@ -103,6 +140,7 @@ pub(super) fn translate_single(
+         return (None, true);
+     }
+
++    let translated = translated.map(|t| repair_placeholders(translator, text, t));
+     (translated.map(|t| keep_number(text, &t)), true)
+ }
+
+@@ -168,9 +206,9 @@ pub(super) fn translate_batch_with_status(
+     ) {
+         Ok(reply) => match batch_reply(&reply) {
+             Ok(map) => {
+-                let expected_ok = map.len() == texts.len()
+-                    && (0..texts.len()).all(|i| map.contains_key(&i));
+-                if !expected_ok {
++                // Out-of-range IDs may indicate a different numbering scheme.
++                // A nonempty subset of known IDs can be safely joined by ID.
++                if map.is_empty() || map.keys().any(|&id| id >= texts.len()) {
+                     let mut ids: Vec<usize> = map.keys().copied().collect();
+                     ids.sort_unstable();
+                     eprintln!(
+@@ -204,7 +242,11 @@ pub(super) fn translate_batch_with_status(
+
+     let mut translated = Vec::with_capacity(texts.len());
+     for (index, text) in texts.iter().enumerate() {
+-        let output = &found[&index];
++        let Some(output) = found.get(&index) else {
++            eprintln!("INFO missing batch ID {index}; retrying this paragraph alone");
++            translated.push(None);
++            continue;
++        };
+         if let Some(flaw) = batch_flaw(text, output) {
+             let part = continues.get(index).copied().unwrap_or(false)
+                 || continues.get(index + 1).copied().unwrap_or(false);
+@@ -341,7 +383,9 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String>
+                         }
+                         other => other,
+                     };
+-                    keyed.insert(id, out);
++                    if keyed.insert(id, out).is_some() {
++                        return Err(format!("duplicate batch ID {id}"));
++                    }
+                 }
+             }
+             return Ok(keyed);
+@@ -355,7 +399,9 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String>
+                 && let Some(id) = obj.get("id").and_then(value_to_id)
+             {
+                 let out = obj.remove("output").unwrap_or(Value::Null);
+-                found.insert(id, out);
++                if found.insert(id, out).is_some() {
++                    return Err(format!("duplicate batch ID {id}"));
++                }
+             }
+         }
+     }
+@@ -388,11 +434,7 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
+     if out.contains('\u{fffd}') && !text.contains('\u{fffd}') {
+         return Some("a character cut in two".to_string());
+     }
+-    let mut in_ph: Vec<&str> = placeholder_re().find_iter(text).map(|m| m.as_str()).collect();
+-    let mut out_ph: Vec<&str> = placeholder_re().find_iter(out).map(|m| m.as_str()).collect();
+-    in_ph.sort_unstable();
+-    out_ph.sort_unstable();
+-    if in_ph != out_ph {
++    if !same_placeholders(text, out) {
+         return Some("placeholders lost or added".to_string());
+     }
+     if handed_back(text, out) {
 diff --git a/src/engine/own_engine/scheduler.rs b/src/engine/own_engine/scheduler.rs
 index 453d12a..d0764de 100644
 --- a/src/engine/own_engine/scheduler.rs
@@ -76,11 +265,230 @@ index 453d12a..d0764de 100644
          let qps = if qps_raw > 0 {
              qps_raw as u32
          } else {
+diff --git a/src/engine/pdf_ops.rs b/src/engine/pdf_ops.rs
+index 7ebbf53..82fcaf1 100644
+--- a/src/engine/pdf_ops.rs
++++ b/src/engine/pdf_ops.rs
+@@ -345,6 +345,29 @@ fn matches_custom_broad(pattern: &str, font: &str) -> bool {
+         .is_some_and(|re| re.is_match(font))
+ }
+
++/// Inline protection is independent of the decision to load a page model.
++pub fn inline_formula_font(name: &str, narrow: &str) -> bool {
++    use base64::Engine as _;
++    let bytes;
++    let decoded;
++    let name = if let Some(encoded) = name.strip_prefix("BASE64:") {
++        let Ok(data) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
++            return false;
++        };
++        bytes = data;
++        decoded = String::from_utf8_lossy(&bytes);
++        decoded.as_ref()
++    } else { name };
++    let font = name.rsplit('+').next().unwrap_or("").trim();
++    if font.is_empty() {
++        return false;
++    }
++    static LEGACY: OnceLock<Regex> = OnceLock::new();
++    LEGACY.get_or_init(|| Regex::new(
++        r"(?i-u)\A(?:(?:cm|lm)(?:mi|mib|sy|bsy|ex)|ms[ab]m|mt[ -]?extra|euclid[ -]?(?:symbol|math[ -]?(?:one|two)))[0-9]*(?:[ ,_-](?:regular|bold|italic|oblique|medium))?\z"
++    ).expect("legacy math families")).is_match(font) || is_formula_font(font, Some(narrow))
++}
++
+ /// Returns whether text set in `name` reads as a formula font by name alone.
+ ///
+ /// Strips any `ABCDEF+` subset tag, checks known Unicode math fonts, excludes known prose fonts,
+@@ -2096,6 +2119,20 @@ mod tests {
+     // Formula font classifier tests
+     // ------------------------------------------------------------------------
+
++    #[test]
++    fn desktop_legacy_font_parity() {
++        let narrow = format!("({DEFAULT_FORMULA_FONT_PATTERN})");
++        for name in ["TJHGXF+cmmi10", "Cmmi10 Regular", "cmsy9", "cmex10", "CMBSY10",
++            "msbm10", "lmmib10", "MT Extra", "EuclidSymbol", "Euclid Math One", "BASE64:/ytjbW1pMTA="] {
++            assert!(inline_formula_font(name, &narrow), "{name}");
++        }
++        for name in ["CMR10", "cmti10", "cmss10", "TimesNewRomanPS-ItalicMT",
++            "Helvetica", "Cambria", "Symbol", "cmmi10Body", "BASE64:***", ""] {
++            assert!(!inline_formula_font(name, &narrow), "{name}");
++        }
++        assert!(!is_formula_font("cmmi10", Some("^CustomOnly$")));
++    }
++
+     #[test]
+     fn formula_font_classification_handles_math_and_prose_families() {
+         let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..1408ac8 100644
+index 565feaa..606d4c0 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
-@@ -232,7 +232,10 @@ impl TextChunkDriver {
+@@ -26,6 +26,7 @@ fn text_prefetch_workers() -> usize {
+
+ pub(super) struct PrefetchedTextPage {
+     pub(super) text: PageText,
++    sources: Vec<SourceRole>,
+     pub(super) paras: Vec<TextParagraph>,
+     pub(super) kept: Vec<String>,
+     pub(super) pic: OcrPage,
+@@ -35,6 +36,7 @@ fn analyse_upright_text_page(
+     source: &Document,
+     source_page_id: ObjectId,
+     number: usize,
++    min_text_length: usize,
+     code: &HashMap<String, bool>,
+ ) -> Result<PrefetchedTextPage, BridgeError> {
+     let page_index = number - 1;
+@@ -69,9 +71,10 @@ fn analyse_upright_text_page(
+         let pic = ocr_engine::read_pictures(source, page_index, source_page_id, number)?;
+         (Vec::new(), elements, pic)
+     };
+-    let paras = pick_translatable(read_page(&text, code, &formulas, &elements));
++    let (paras, sources) = classify_sources(read_page(&text, code, &formulas, &elements), min_text_length);
+     let kept = kept_lines(&text.blocks, &paras);
+     Ok(PrefetchedTextPage {
++        sources,
+         text,
+         paras,
+         kept,
+@@ -90,9 +93,11 @@ pub struct TextChunkDriver {
+     pub(super) fonts: FontFaces,
+     pub(super) group: Group,
+     pub(super) next_page_idx: usize,
++    min_text_length: usize,
+     pub(super) can_prefetch: bool,
+     pub(super) prefetch: Option<BoundedPrefetcher<PrefetchedTextPage>>,
+     pub(super) texts: Vec<PageText>,
++    sources: Vec<Vec<SourceRole>>,
+     pub(super) per_page: Vec<Vec<TextParagraph>>,
+     pub(super) pictures: Vec<OcrPage>,
+     pub(super) kept: HashMap<usize, Vec<String>>,
+@@ -103,7 +108,110 @@ pub struct TextChunkDriver {
+     pub(super) wave1_targets: Vec<(usize, usize)>,
+ }
+
++// IDs refer to the paragraph stream before the translation policy is applied.
++// No source or translated text is included in the audit event.
++fn reconcile(page: usize, expected: usize, rows: &[(usize, Value)]) -> Result<(), BridgeError> {
++    let mut seen = HashSet::new();
++    let error = |id| BridgeError::Engine(EngineError::new(
++        "ParagraphLedger", format!("源段落 P{page}-S{id} 状态缺失或重复，未发布文件。"),
++    ));
++    for &(id, _) in rows {
++        if id == 0 || id > expected || !seen.insert(id) {
++            return Err(error(id));
++        }
++    }
++    for id in 1..=expected {
++        if !seen.contains(&id) {
++            return Err(error(id));
++        }
++    }
++    Ok(())
++}
++
++#[test]
++fn ledger_detects_deleted_and_duplicate_results() {
++    let mut rows = vec![(1, json!("kept")), (2, json!("translated")), (3, json!("failed"))];
++    reconcile(7, 3, &rows).unwrap();
++    rows.remove(1);
++    assert!(reconcile(7, 3, &rows).unwrap_err().to_string().contains("P7-S2"));
++    rows.push((3, json!("failed")));
++    assert!(reconcile(7, 3, &rows).unwrap_err().to_string().contains("P7-S3"));
++}
++
+ impl TextChunkDriver {
++    fn paragraph_report(&self, index: usize, drawn: Option<&[usize]>) -> Result<Value, BridgeError> {
++        use std::io::Write;
++        let page = self.group.pages[index];
++        let sources = &self.sources[index];
++        let mut rows = Vec::with_capacity(sources.len());
++        let mut outcomes = HashMap::new();
++        if let Some(indices) = drawn {
++            for &i in indices {
++                *outcomes.entry(i).or_insert(0usize) += 1;
++            }
++            for &i in &self.layouts[index].left {
++                *outcomes.entry(i).or_insert(0) += 1;
++            }
++        }
++        for (offset, source) in sources.iter().enumerate() {
++            let id = offset + 1;
++            let (status, reason, target) = match *source {
++                SourceRole::Kept(reason) => ("kept", reason, None),
++                SourceRole::Text(i) => {
++                    let Some(p) = self.per_page[index].get(i) else { continue };
++                    let target = Some(format!("P{page}-T{}", i + 1));
++                    if p.translation.as_deref().is_none_or(|s| s.trim().is_empty()) {
++                        ("failed", "missing_reply", target)
++                    } else if drawn.is_none() {
++                        ("translated", "reply_received", target)
++                    } else if outcomes.get(&i) != Some(&1) {
++                        // Neither drawn nor explicitly unplaced, or counted twice.
++                        continue;
++                    } else if self.layouts[index].left.contains(&i) {
++                        ("failed", "unplaced", target)
++                    } else {
++                        ("translated", "placed", target)
++                    }
++                }
++            };
++            rows.push((id, json!({"status":status,"reason":reason,"target":target})));
++        }
++        reconcile(page, sources.len(), &rows)?;
++        let mut report = Map::new();
++        for (id, row) in rows {
++            report.insert(format!("P{page}-S{id}"), row);
++        }
++        if let Some(nonce) = crate::engine::translator::DESKTOP_NONCE.get() {
++            let event = json!({"type":"paragraph_status","page":page,"paragraphs":report});
++            let _ = writeln!(std::io::stdout().lock(), "PDF2ZH_EVENT {nonce} {event}");
++        }
++        Ok(Value::Object(report))
++    }
++
++
++    // Only mandatory first-pass text requests belong here. Preserved text,
++    // image labels and optional shortening requests have different policies.
++    fn require_text_replies(&self, page_idx: usize) -> Result<(), BridgeError> {
++        for &target in &self.page_wave0_targets[page_idx] {
++            let Wave0Target::Text { para_idx, .. } = target else { continue };
++            let reply = self.per_page[page_idx][para_idx].translation.as_deref();
++            if reply.is_none_or(|s| s.trim().is_empty()) {
++                let page = self.group.pages[page_idx];
++                let report = self.paragraph_report(page_idx, None)?;
++                fs::write(
++                    self.group.target.with_extension(format!("page-{page}.failed.json")),
++                    report.to_string(),
++                )?;
++                let paragraph = para_idx + 1;
++                return Err(BridgeError::Engine(EngineError::new(
++                    "MissingTextReply",
++                    format!("第 {page} 页第 {paragraph} 段（P{page}-T{paragraph}）未获得有效译文，未发布文件。"),
++                )));
++            }
++        }
++        Ok(())
++    }
++
+     /// Opens `pdf`, detects monospace code fonts, validates CJK font assets, and prepares `group`.
+     pub fn new(settings: &Settings, pdf: &Path, group: Group) -> Result<Self, BridgeError> {
+         let source = pdf_ops::load_shared_doc(pdf)?;
+@@ -157,9 +265,12 @@ impl TextChunkDriver {
+             fonts,
+             group,
+             next_page_idx: 0,
++            min_text_length: usize::try_from(settings.translation.min_text_length)
++                .map_err(|_| BridgeError::Value("invalid minimum text length".into()))?,
+             can_prefetch,
+             prefetch: None,
+             texts: Vec::with_capacity(page_cap),
++            sources: Vec::with_capacity(page_cap),
+             per_page: Vec::with_capacity(page_cap),
+             pictures: Vec::with_capacity(page_cap),
+             kept: HashMap::with_capacity(page_cap),
+@@ -232,7 +343,10 @@ impl TextChunkDriver {
                  .iter()
                  .map(|&i| &self.per_page[page_idx][i])
                  .collect();
@@ -92,10 +500,350 @@ index 565feaa..1408ac8 100644
              if !lines.is_empty() {
                  unplaced.insert(number, lines);
              }
+@@ -403,6 +517,9 @@ impl TextChunkDriver {
+         let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
+         let dual_doc = edit::build_dual(&sources, &specs)?;
+         dual_doc.save_compact(&self.group.target)?;
++        if crate::engine::translator::DESKTOP_MONO.get() == Some(&true) {
++            edit::build_mono(&sources, &specs)?.save_compact(&self.group.target.with_extension("mono.pdf"))?;
++        }
+
+         let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
+         for (index, &number) in self.group.pages.iter().enumerate() {
+@@ -423,7 +540,12 @@ impl TextChunkDriver {
+             .iter()
+             .map(|(&p, v)| (p.to_string(), json!(v)))
+             .collect();
++        let mut statuses = Map::new();
++        for (index, &page) in self.group.pages.iter().enumerate() {
++            statuses.insert(page.to_string(), self.paragraph_report(index, Some(&drawn_indices[index]))?);
++        }
+         let kept_payload = json!({
++            "paragraph_status": statuses,
+             "kept": kept_json_map,
+             "missed": missed_json_map,
+             "unplaced": unplaced_json_map,
+@@ -530,19 +652,20 @@ impl ChunkDriver for TextChunkDriver {
+         edit::remove_rotation(&mut self.rights, right_pid)?;
+         self.right_page_ids.push(right_pid);
+
+-        let (text, mut paras, kept_for_page, mut pic) = if self.can_prefetch {
++        let (text, mut paras, kept_for_page, mut pic, sources) = if self.can_prefetch {
+             if self.prefetch.is_none() {
+                 let source = Arc::clone(&self.source);
+                 let page_ids = Arc::clone(&self.source_page_ids);
+                 let code = Arc::clone(&self.code);
+                 let pages = self.group.pages.clone();
++                let min_text_length = self.min_text_length;
+                 self.prefetch = Some(BoundedPrefetcher::spawn(
+                     pages.len(),
+                     text_prefetch_workers(),
+                     TEXT_PREFETCH_WINDOW,
+                     move |idx| {
+                         let num = pages[idx];
+-                        analyse_upright_text_page(&source, page_ids[num - 1], num, &code)
++                        analyse_upright_text_page(&source, page_ids[num - 1], num, min_text_length, &code)
+                     },
+                 ));
+             }
+@@ -556,7 +679,7 @@ impl ChunkDriver for TextChunkDriver {
+                         "text prefetch ended before all pages were read",
+                     ))
+                 })??;
+-            (prefetched.text, prefetched.paras, prefetched.kept, prefetched.pic)
++            (prefetched.text, prefetched.paras, prefetched.kept, prefetched.pic, prefetched.sources)
+         } else {
+             let text = PageText::new(&self.rights, right_pid);
+             let rights_ref = &self.rights;
+@@ -586,11 +709,15 @@ impl ChunkDriver for TextChunkDriver {
+                 (formulas, elems, pic)
+             });
+             let formulas = formulas_res?;
+-            let paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements));
++            let (paras, sources) = classify_sources(
++                read_page(&text, &self.code, &formulas, &elements),
++                self.min_text_length,
++            );
+             let kept_for_page = kept_lines(&text.blocks, &paras);
+             let pic = pic_res?;
+-            (text, paras, kept_for_page, pic)
++            (text, paras, kept_for_page, pic, sources)
+         };
++        self.sources.push(sources);
+         self.kept.insert(number, kept_for_page);
+         if let Some(revision) = self.group.revision.get_mut(&number) {
+             apply_revision(
+@@ -603,6 +730,27 @@ impl ChunkDriver for TextChunkDriver {
+             )?;
+         }
+
++        // Layout precedes isolate_page. Reserve space for the actual bar length
++        // without changing the glyph rectangle used to match drawings later.
++        let masks = image_mask_rules(&text);
++        for held in paras.iter_mut().flat_map(|p| &mut p.placeholders) {
++            if let Placeholder::Region(reg) = held {
++                let original = reg.rect;
++                for drawing in &text.drawings {
++                    if rule_near_region(drawing.rect, reg) {
++                        reg.rect = rect_union(reg.rect, drawing.rect);
++                    }
++                }
++                for &(line, _) in &masks {
++                    if is_formula_image_rule(line, reg) {
++                        reg.rect = rect_union(reg.rect, line);
++                    }
++                }
++                reg.reserved_width = reg.rect[2] - reg.rect[0];
++                reg.rect = original;
++            }
++        }
++
+         // Emit untranslated items (text paragraphs first, then image labels), clearing `continues`
+         // whenever the immediately preceding item was already translated/kept.
+         let mut items = Vec::new();
+@@ -665,6 +813,7 @@ impl ChunkDriver for TextChunkDriver {
+                 }
+             }
+         }
++        self.require_text_replies(page_idx)?;
+         let translated_indices: Vec<usize> = self.per_page[page_idx]
+             .iter()
+             .enumerate()
+@@ -737,6 +886,7 @@ impl ChunkDriver for TextChunkDriver {
+             let mut shorter_items = Vec::new();
+             let mut deferred_wave1 = Vec::new();
+             for page_idx in 0..total_pages {
++                self.require_text_replies(page_idx)?;
+                 if let Some(prebuilt) = self.page_layouts[page_idx].take() {
+                     layouts.push(prebuilt);
+                 } else {
+@@ -966,11 +1116,17 @@ mod tests {
+         assert!(para.marked("<s2>out of range</s2>").is_none());
+         assert!(para.marked("missing tag completely").is_none());
+
++        for text in ["{v0}{v1}{v1}", "{v1}{v0}{v99}"] {
++            para.translation = Some(text.to_string());
++            assert_eq!(para.restored().1, 1);
++        }
++        para.translation = Some("{v1}{v0}".to_string());
++        assert_eq!(para.restored().1, 0);
+         // Dropping placeholder {v1} reports 1 lost.
+         para.translation = Some("你好 {v0}".to_string());
+         let (_, dropped2) = para.restored();
+         assert_eq!(dropped2, 1);
+-        assert_eq!(lost_placeholders(para.translation.as_deref(), para.placeholders.len()), 1);
++        assert_eq!(placeholder_errors(para.translation.as_deref(), para.placeholders.len()), 1);
+     }
+
+     #[test]
+@@ -978,9 +1134,12 @@ mod tests {
+         assert!(same_terms("WESAD (72.3%) 和 CLAS", "WESAD 72.3% CLAS"));
+         assert!(!same_terms("WESAD (72.3%) 和 CLAS", "WESAD/72.3%CLAS准确率"));
+         assert!(same_terms("v2.0.", "v2.0"));
+-        assert_eq!(lost_placeholders(Some("only {v0} here {v99}"), 2), 1);
+-        assert_eq!(lost_placeholders(Some("{v0} and {v1}"), 2), 0);
+-        assert_eq!(lost_placeholders(None, 3), 3);
++        assert_eq!(placeholder_errors(Some("only {v0} here {v99}"), 2), 2);
++        assert_eq!(placeholder_errors(Some("{v0} {v0}"), 1), 1);
++        assert_ne!(placeholder_errors(Some("{v00}"), 1), 0);
++        assert_eq!(placeholder_errors(Some("{v1} {v0}"), 2), 0);
++        assert_eq!(placeholder_errors(Some("{v0} and {v1}"), 2), 0);
++        assert_eq!(placeholder_errors(None, 3), 3);
+     }
+
+     #[test]
+@@ -1126,6 +1285,34 @@ mod tests {
+             glyphs: HashMap::new(),
+         };
+
++        // Exercise Layout::retry without the prompt layer filtering candidates first.
++        let line = make_test_line(vec![
++            make_test_span("Compare ", 10., 70., 65., 82., 12., 80., false, 0, false, false),
++            make_test_span("x", 65., 70., 73., 82., 12., 80., false, 0, true, true),
++            make_test_span(" against ", 73., 70., 125., 82., 12., 80., false, 0, false, false),
++            make_test_span("y", 125., 70., 133., 82., 12., 80., false, 0, true, true),
++        ], 80.);
++        let mut para = TextParagraph::new(vec![line], [10., 70., 133., 82.], false);
++        para.ensure_read();
++        assert_eq!(para.placeholders.len(), 2);
++        let first = "这是一段比较两个数学符号的中文描述，原文中的 {v0} 大于 {v1}。";
++        para.translation = Some(first.into());
++        for (candidate, valid) in [
++            ("{v0}更大", false),
++            ("{v0}大于{v1}及{v1}", false),
++            ("{v0}大于{v99}", false),
++            ("{v00}大于{v1}", false),
++            ("{v1}小于{v0}", true),
++        ] {
++            let mut paragraphs = [para.clone()];
++            let mut layout = Layout::new(page_rect, &paragraphs, &[0], &empty_text, &faces).unwrap();
++            assert_eq!(layout.shorter(&paragraphs).len(), 1);
++            layout.set_shorter_translation(0, Some(candidate.into()));
++            layout.retry(&mut paragraphs);
++            assert_eq!(paragraphs[0].translation.as_deref(), Some(if valid { candidate } else { first }));
++            assert_eq!(layout.placed.contains_key(&0), valid);
++        }
++
+         // Paragraph 0: short translation fits in place.
+         let mut p0 = TextParagraph::new(
+             vec![make_test_line(
+@@ -1327,6 +1514,21 @@ mod tests {
+         assert_eq!(items.len(), 2);
+         assert_eq!(items[0].text, "Introduction");
+
++        // Both page-ready and deferred layout must reject a settled empty reply.
++        let cancel = AtomicBool::new(false);
++        let progress = Progress::new(Arc::new(|_| {}), STAGES);
++        let blank = [Some("引言".to_string()), Some(" \t ".to_string())];
++        assert!(matches!(
++            driver.on_page_ready(0, &blank),
++            Err(BridgeError::Engine(err)) if err.message.contains("P1-T2")
++        ));
++        driver.apply_translations(0, &[Some("引言".to_string()), None]);
++        assert!(matches!(
++            driver.finish_pass(0, &cancel, &progress),
++            Err(BridgeError::Engine(err)) if err.message.contains("P1-T2")
++        ));
++        assert!(!out_pdf.exists());
++
+         driver.apply_translations(
+             0,
+             &[
+@@ -1335,8 +1537,6 @@ mod tests {
+             ],
+         );
+
+-        let cancel = AtomicBool::new(false);
+-        let progress = Progress::new(Arc::new(|_| {}), STAGES);
+         let step = driver.finish_pass(0, &cancel, &progress).unwrap();
+         let FinishStep::Done(stats) = step else {
+             panic!("expected FinishStep::Done without needing shorter wave");
+@@ -1588,6 +1788,96 @@ mod tests {
+         assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
+     }
+
++    #[test]
++    fn minimum_text_length_uses_source_characters_and_resets_continuation() {
++        let para = |word: &str, continued| {
++            let span = make_test_span(word, 0., 0., 50., 10., 10., 8., false, 0, false, false);
++            let mut p = TextParagraph::new(
++                vec![make_test_line(vec![span], 8.)], [0., 0., 50., 10.], continued,
++            );
++            p.ensure_read();
++            p
++        };
++        let source = vec![para("Apple", false), para("Café", true), para("Title", true)];
++        let filtered = pick_with_minimum(source.clone(), 5);
++        assert_eq!(filtered.len(), 2);
++        assert_eq!(filtered[1].text(), "Title");
++        assert!(!filtered[1].continues);
++        let full = pick_with_minimum(source, 4);
++        assert_eq!(full.len(), 3);
++        assert!(full[2].continues);
++    }
++
++    #[test]
++    fn desktop_formula_detached_accent_and_deep_subscript() {
++        let base = make_test_line(
++            vec![make_test_span(
++                "X", 10., 12., 18., 22., 10., 20., false, 0, true, true,
++            )],
++            20.,
++        );
++        let hat = make_test_line(
++            vec![make_test_span(
++                "ˆ", 11., 6., 17., 16., 10., 14., false, 0, false, false,
++            )],
++            14.,
++        );
++        let sub = make_test_line(
++            vec![make_test_span(
++                "2", 19., 21., 23., 28., 7., 26., false, 0, false, false,
++            )],
++            26.,
++        );
++        for mut part in [hat, sub] {
++            let result = join_rows(vec![base.clone(), part.clone()]);
++            assert_eq!(result.len(), 1);
++            assert!(result[0].body.iter().all(|s| s.formula));
++            assert_eq!(result[0].baseline, 20.);
++            part.body[0].cell = 4;
++            assert_eq!(join_rows(vec![base.clone(), part]).len(), 2);
++        }
++    }
++
++    #[test]
++    fn desktop_formula_fraction_requires_bar_and_shared_prose_row() {
++        let line = |t: &str, x, y, end, math| {
++            make_test_line(
++                vec![make_test_span(
++                    t,
++                    x,
++                    y - 9.,
++                    end,
++                    y + 2.,
++                    12.,
++                    y,
++                    false,
++                    0,
++                    math,
++                    math,
++                )],
++                y,
++            )
++        };
++        let original = vec![
++            line("Measured", 40., 100., 100., false),
++            line("x", 108., 94., 114., true),
++            line("y", 108., 107., 114., true),
++            line(" equals", 124., 100., 172., false),
++        ];
++        let bars = [[105., 96.7, 118., 97.3]];
++        for case in 0..5 {
++            let mut lines = original.clone();
++            match case {
++                1 => lines[3].baseline += 6.,
++                2 => lines[1].body[0].cell = 1,
++                3 => lines[2].rect[2] += 15.,
++                _ => (),
++            }
++            join_inline_fractions(&mut lines, if case == 4 { &[] } else { &bars });
++            assert_eq!(lines.len(), if case == 0 { 1 } else { 4 });
++        }
++    }
++
+     #[test]
+     fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
+         // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
+@@ -1835,6 +2125,15 @@ mod tests {
+                 rules: Vec::new(),
+                 metatext: Vec::new(),
+                 events: vec![
++                    DeviceEvent::FillImage {
++                        seqno: 0,
++                        ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
++                        scissor: crate::geom::INFINITE,
++                        alpha: 0.0,
++                        width: 1,
++                        height: 1,
++                        is_mask: true,
++                    },
+                     DeviceEvent::FillImage {
+                         seqno: 1,
+                         ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
-index 14520bf..cd46939 100644
+index 14520bf..a73c64e 100644
 --- a/src/engine/text_engine/extract.rs
 +++ b/src/engine/text_engine/extract.rs
+@@ -15,7 +15,7 @@ pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
+     }
+     static BROAD: OnceLock<String> = OnceLock::new();
+     let pat = BROAD.get_or_init(|| format!("({})", pdf_ops::DEFAULT_FORMULA_FONT_PATTERN));
+-    pdf_ops::is_formula_font(font, Some(pat.as_str()))
++    pdf_ops::inline_formula_font(font, pat.as_str())
+ }
+
+ pub(super) fn in_cells<'a>(span: &'a rawdict::Span, cells: &[Rect]) -> Vec<(i32, Vec<&'a rawdict::Char>)> {
 @@ -89,7 +89,11 @@ pub(super) fn make_span(
          .iter()
          .map(|c| char::from_u32(c.c).unwrap_or('\u{FFFD}'))
@@ -135,10 +883,328 @@ index 14520bf..cd46939 100644
              let allow_digits = out
                  .last()
                  .and_then(|s| s.text.chars().next_back())
+@@ -452,6 +475,23 @@ pub(super) fn join_rows_with_witnesses(
+
+     let mut joined: Vec<TextLine> = Vec::with_capacity(lines.len());
+     for mut line in lines {
++        // Detached TeX accents can follow the base in their own text run.
++        if let Some(prev) = joined.last_mut()
++            && line.marker.is_none() && line.body.len() == 1
++            && line.body[0].text.trim().chars().count() == 1
++            && line.body[0].text.trim().chars().all(is_math_accent)
++            && let Some(base) = prev.body.last()
++            && base.formula && base.cell == line.body[0].cell
++            && (0.15..=1.0).contains(&((base.baseline - line.baseline) / base.size))
++            && line.rect[2] - line.rect[0] <= base.size
++            && (base.rect[0]..=base.rect[2]).contains(&((line.rect[0] + line.rect[2]) * 0.5))
++        {
++            line.body[0].formula = true;
++            line.body[0].keep = true;
++            prev.body.extend(line.body);
++            prev.rect = non_empty_rect_union(prev.rect, line.rect);
++            continue;
++        }
+         let should_join = if let Some(previous) = joined.last() {
+             let x1 = previous.rect[2];
+             let gap = line.rect[0] - x1;
+@@ -491,7 +531,14 @@ pub(super) fn join_rows_with_witnesses(
+                 && line.baseline - previous.baseline > 0.0
+                 && line.baseline - previous.baseline < 0.9 * prev_size;
+
+-            let script = 0.4 * prev_size <= line_size
++            let deep_script = previous.body.last().is_some_and(|s| s.formula)
++                && line.body.len() == 1
++                && (0.4..CORNER).contains(&(line_size / prev_size))
++                && (0.5..0.95).contains(&((line.baseline - previous.baseline) / prev_size))
++                && (-0.15..0.35).contains(&(gap / prev_size))
++                && (1..=3).contains(&line.text().chars().count())
++                && line.text().chars().all(|c| c.is_ascii_digit() || c == ',' || is_math_symbol(c));
++            let script = deep_script || 0.4 * prev_size <= line_size
+                 && line_size < CORNER * prev_size
+                 && 0.2 * prev_size <= (line.baseline - previous.baseline).abs()
+                 && -0.9 * prev_size < line.baseline - previous.baseline
+@@ -957,6 +1004,65 @@ pub(super) fn attach_markers(mut blocks: Vec<(Rect, Vec<TextLine>)>) -> Vec<(Rec
+         .collect()
+ }
+
++// Some PDFs emit four lines in one block for prose, numerator, denominator,
++// prose. Require a real rule and matching prose baselines before joining.
++pub(super) fn join_inline_fractions(lines: &mut Vec<TextLine>, bars: &[Rect]) {
++    if bars.is_empty() || lines.len() < 4 {
++        return;
++    }
++    let mut out: Vec<TextLine> = Vec::with_capacity(lines.len());
++    for line in lines.drain(..) {
++        out.push(line);
++        let [.., left, top, bottom, right] = out.as_slice() else {
++            continue;
++        };
++        let em = left.size();
++        if em <= 0.0
++            || (left.baseline - right.baseline).abs() > 0.1 * em
++            || (em - right.size()).abs() > 0.2 * em
++            || top.body.len() != 1
++            || bottom.body.len() != 1
++            || !top.body[0].formula
++            || !bottom.body[0].formula
++            || top.baseline >= left.baseline
++            || bottom.baseline <= left.baseline
++            || ![left, right].iter().all(|l| {
++                l.body
++                    .iter()
++                    .any(|s| !s.formula && prose_word_re().is_match(&s.text))
++            })
++            || [left, top, bottom, right]
++                .iter()
++                .any(|l| l.marker.is_some() || l.body.iter().any(|s| s.cell != -1))
++        {
++            continue;
++        }
++        if !bars.iter().any(|&[x0, y0, x1, y1]| {
++            (2.0..=4.0 * em).contains(&(x1 - x0))
++                && (0.0..=2.0).contains(&(y1 - y0))
++                && (0.0..=1.3 * em).contains(&(x0 - left.rect[2]))
++                && (0.0..=1.3 * em).contains(&(right.rect[0] - x1))
++                && (0.0..=0.55 * em).contains(&(left.baseline - y0))
++                && (-2.0..=0.5 * em).contains(&(y0 - top.rect[3]))
++                && (-2.0..=0.5 * em).contains(&(bottom.rect[1] - y1))
++                && [top, bottom]
++                    .iter()
++                    .all(|l| l.rect[0] >= x0 - 2.0 && l.rect[2] <= x1 + 2.0)
++        }) {
++            continue;
++        }
++        let start = out.len() - 4;
++        let mut parts = out.drain(start..);
++        let mut merged = parts.next().unwrap();
++        for part in parts {
++            merged.rect = non_empty_rect_union(merged.rect, part.rect);
++            merged.body.extend(part.body);
++        }
++        out.push(merged);
++    }
++    *lines = out;
++}
++
+ /// Promotes non-prose numerator and denominator spans sandwiching a thin horizontal fraction bar
+ /// (vector rule or 1x1 `/ImageMask` vinculum) to `formula = true` so Roman-font inline TeX
+ /// fractions like `(\frac{10+20+120}{3} = 50)` stay atomic instead of stranding the denominator.
+@@ -1152,6 +1258,9 @@ pub(super) fn read_lines(
+         .chain(image_mask_rules(page_text).into_iter().map(|(r, _)| r))
+         .collect();
+     promote_fraction_spans(&mut blocks, &fraction_bars);
++    for (_, lines) in &mut blocks {
++        join_inline_fractions(lines, &fraction_bars);
++    }
+     let page_apart = collect_column_witnesses(&blocks);
+     let blocks: Vec<(Rect, Vec<TextLine>)> = blocks
+         .into_iter()
+@@ -1590,7 +1699,11 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
+                     continue;
+                 }
+                 let font = &span.style.font;
+-                if !code.contains_key(font) && keep_font(font, code) {
++                // Keep the original display-model routing. A newly recognized
++                // inline TeX face alone does not imply a display equation.
++                static BROAD: OnceLock<String> = OnceLock::new();
++                let pat = BROAD.get_or_init(|| format!("({})", pdf_ops::DEFAULT_FORMULA_FONT_PATTERN));
++                if !code.contains_key(font) && pdf_ops::is_formula_font(font, Some(pat.as_str())) {
+                     return true;
+                 }
+                 if written.chars().any(|c| !c.is_ascii() && is_math_symbol(c)) {
+@@ -1602,6 +1715,94 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
+     false
+ }
+
++#[cfg(test)]
++#[test]
++fn desktop_formula_matrix_recognizes_subset_fonts_and_rejects_prose() {
++    let span = |font: &str, c: char, x: f32, y: f32| rawdict::Span {
++        style: rawdict::Style {
++            size: 10.,
++            flags: 0,
++            char_flags: 0,
++            font: font.to_owned(),
++            color: 0,
++        },
++        char_flags: 0,
++        ascender: 1.,
++        descender: 0.,
++        origin: (x, y),
++        bbox: [x, y, x + 1., y + 1.],
++        chars: vec![rawdict::Char {
++            c: c as u32,
++            origin: (x, y),
++            bbox: [x, y, x + 1., y + 1.],
++        }],
++    };
++    let bbox = [0., 0., 100., 100.];
++    let mut spans = Vec::new();
++    for x in [4., 94.] {
++        for y in [5., 50., 93.] {
++            spans.push(span("ABCDEF+CMEX10", '(', x, y));
++        }
++    }
++    for x in [30., 70.] {
++        for y in [30., 70.] {
++            spans.push(span("lmmi12", 'a', x, y));
++        }
++    }
++    let mut blocks = [rawdict::Block {
++        bbox,
++        lines: vec![rawdict::Line {
++            dir: (1., 0.),
++            bbox,
++            spans,
++        }],
++    }];
++    assert!(matrix_table(&blocks, bbox));
++    blocks[0].lines[0].spans.push(span("Roman", '表', 40., 50.));
++    assert!(!matrix_table(&blocks, bbox));
++    assert_eq!(matrix_font("CMEX10Regular"), 0);
++    assert_eq!(matrix_font("lmex"), 0);
++}
++
++fn matrix_font(font: &str) -> u8 {
++    let name = font.rsplit('+').next().unwrap_or_default();
++    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
++    if stem.len() == name.len() {
++        return 0;
++    }
++    match stem.to_ascii_lowercase().as_str() {
++        "cmex" | "lmex" => 2,
++        "cmmi" | "lmmi" | "cmsy" | "lmsy" | "cmbsy" | "lmbsy" | "cmmib" | "lmmib" => 1,
++        _ => 0,
++    }
++}
++
++fn matrix_table(blocks: &[rawdict::Block], [x0, y0, x1, y1]: Rect) -> bool {
++    let (w, h) = (x1 - x0, y1 - y0);
++    if w < 24.0 || h < 24.0 {
++        return false;
++    }
++    let mut points = Vec::new();
++    for span in blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans) {
++        let kind = matrix_font(&span.style.font);
++        for ch in &span.chars {
++            let [a, b, c, d] = ch.bbox;
++            let x = ((a + c) * 0.5 - x0) / w;
++            let y = ((b + d) * 0.5 - y0) / h;
++            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
++                continue;
++            }
++            if kind != 0 {
++                points.push([x, y, kind as f32]);
++            } else if char::from_u32(ch.c).is_none_or(|c| c.is_alphabetic() || c == char::REPLACEMENT_CHARACTER)
++            {
++                return false;
++            }
++        }
++    }
++    matrix_core::matrix(&points)
++}
++
+ pub(super) fn display_formulas(
+     doc: &Document,
+     page_index: usize,
+@@ -1620,9 +1821,14 @@ pub(super) fn display_formulas(
+     let target_dpi = (1024.0 * 72.0 / max_side).clamp(72.0, shared::RENDER_DPI);
+     let (img, scale) = shared::render_for_vision_at_dpi(doc, page_index, page_width, target_dpi)?;
+     let boxes = shared::layout_boxes(&img, scale)?;
++    let tables = boxes.iter().filter(|(label, _, _)| label == "table").count();
++    let inspect = (1..=64).contains(&tables)
++        && text.blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans)
++            .map(|s| s.chars.len()).sum::<usize>() <= 100_000;
+     Ok(boxes
+         .into_iter()
+-        .filter(|(label, _, _)| label == "isolate_formula")
++        .filter(|(label, _, rect)| label == "isolate_formula"
++            || (inspect && label == "table" && matrix_table(&text.blocks, *rect)))
+         .map(|(_, _, rect)| rect)
+         .collect())
+ }
+@@ -1862,17 +2068,50 @@ pub(super) fn detect_underlines(paragraphs: &mut [TextParagraph], rules: &[Rule]
+ }
+
+ pub(super) fn pick_translatable(paragraphs: Vec<TextParagraph>) -> Vec<TextParagraph> {
++    // The page inventory has no translation policy. Keep all eligible entries.
++    pick_with_minimum(paragraphs, 0)
++}
++
++pub(super) fn pick_with_minimum(paragraphs: Vec<TextParagraph>, minimum: usize) -> Vec<TextParagraph> {
++    classify_sources(paragraphs, minimum).0
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(super) enum SourceRole {
++    Kept(&'static str),
++    Text(usize),
++}
++
++pub(super) fn classify_sources(paragraphs: Vec<TextParagraph>, minimum: usize)
++    -> (Vec<TextParagraph>, Vec<SourceRole>)
++{
++    let mut sources = Vec::with_capacity(paragraphs.len());
+     let mut picked: Vec<TextParagraph> = Vec::new();
+     let mut prev_picked = false;
+     for mut paragraph in paragraphs {
+-        if paragraph.translatable() {
++        // Count source Unicode scalars before {vN} and style tags are inserted.
++        // Use the same single-space line separator as the page inventory.
++        let length = paragraph.lines.iter().map(|line| line.text().chars().count()).sum::<usize>()
++            + paragraph.lines.len().saturating_sub(1);
++        if length >= minimum && paragraph.translatable() {
+             paragraph.continues = paragraph.continues && prev_picked;
++            sources.push(SourceRole::Text(picked.len()));
+             picked.push(paragraph);
+             prev_picked = true;
+         } else {
++            let reason = if paragraph.translatable() {
++                "below_minimum"
++            } else if paragraph.lines.iter().flat_map(|l| &l.body).all(|s| s.formula)
++                || paragraph.text().contains(['=', '∑', '∫', '≈', '≤', '≥'])
++            {
++                "formula"
++            } else {
++                "non_prose"
++            };
++            sources.push(SourceRole::Kept(reason));
+             prev_picked = false;
+         }
+     }
+-    picked
++    (picked, sources)
+ }
+
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
-index dc293f8..61ca2b7 100644
+index dc293f8..5f1a342 100644
 --- a/src/engine/text_engine/layout.rs
 +++ b/src/engine/text_engine/layout.rs
+@@ -476,7 +476,7 @@ impl Pen {
+         let mut boxes = HashMap::new();
+         for (i, held) in paragraph.placeholders.iter().enumerate() {
+             if let Placeholder::Region(reg) = held {
+-                let w = reg.rect[2] - reg.rect[0];
++                let w = (reg.rect[2] - reg.rect[0]).max(reg.reserved_width);
+                 boxes.insert(sentinel(i), w / size + 2.0 * PAD);
+             }
+         }
+@@ -1164,12 +1164,12 @@ impl Layout {
+                 .replace_all(first.as_deref().unwrap_or(""), "");
+             let new_clean = own_engine::style_tag_re()
+                 .replace_all(new.as_deref().unwrap_or(""), "");
+-            let same = same_terms(&first_clean, &new_clean);
++            let same = same_terms(&first_clean, &new_clean)
++                && same_quantities(&first_clean, &new_clean);
+             let ph_count = paragraphs[idx].placeholders.len();
+             if let Some(ref new_str) = new
+                 && !new_str.is_empty()
+-                && lost_placeholders(Some(new_str.as_str()), ph_count)
+-                    <= lost_placeholders(first.as_deref(), ph_count)
++                && placeholder_errors(Some(new_str.as_str()), ph_count) == 0
+                 && same
+             {
+                 paragraphs[idx].translation = Some(new_str.clone());
 @@ -1196,7 +1196,45 @@ impl Layout {
              if b.align == Align::Left && !paragraph.in_cell {
                  b.right = b.right.max(self.room.edge(idx, paragraph));
@@ -186,14 +1252,159 @@ index dc293f8..61ca2b7 100644
                  self.room.take(idx, &placed);
                  self.placed.insert(idx, placed);
                  self.spread_out += 1;
+@@ -1257,6 +1295,46 @@ impl Layout {
+     }
+ }
+
++// Compare complete quantities as a multiset. Independent term counts cannot
++// distinguish exchanged units, or a minus sign dropped during shortening.
++fn same_quantities(first: &str, shorter: &str) -> bool {
++    static QUANTITY: OnceLock<Regex> = OnceLock::new();
++    let re = QUANTITY.get_or_init(|| Regex::new(concat!(
++        r"([+−±-]?\s*(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?)",
++        r"\s*([a-zA-ZµμΩ°℃℉%％‰]+[²³]?(?:/[a-zA-ZµμΩ]+[²³]?)?",
++        r"|千克|毫克|微克|公斤|克|毫升|升|毫米|厘米|千米|米|秒|分钟|小时)?"
++    )).unwrap());
++    let counts = |text: &str| {
++        let clean = placeholder_re().replace_all(text, " ");
++        let mut counts = HashMap::new();
++        for caps in re.captures_iter(&clean) {
++            let number = caps[1].split_whitespace().collect::<String>();
++            let unit = caps.get(2).map_or("", |m| m.as_str()).to_owned();
++            *counts.entry((number, unit)).or_insert(0usize) += 1;
++        }
++        counts
++    };
++    counts(first) == counts(shorter)
++}
++
++#[test]
++fn quantity_pairs_survive_shortening() {
++    assert!(same_quantities("剂量 12.5 mg，体积 6 ml", "6 ml，12.5 mg"));
++    assert!(same_quantities("{v1} 12.5 mg", "12.5 mg {v1}"));
++    for (first, changed) in [
++        ("12.5 mg，6 ml", "12.5 ml，6 mg"),
++        ("12.5 mg", "−12.5 mg"),
++        ("− 12.5 mg", "12.5 mg"),
++        ("12.5 µg", "12.5 g"),
++        ("2毫克", "2克"),
++        ("2℃", "2"),
++        ("2 mg，2 mg", "2 mg"),
++        ("2.0%", "2%"),
++    ] {
++        assert!(!same_quantities(first, changed), "{first} -> {changed}");
++    }
++}
++
+ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
+     fn terms(text: &str) -> HashMap<String, usize> {
+         let mut counts = HashMap::new();
+@@ -1271,17 +1349,18 @@ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
+     terms(first) == terms(shorter)
+ }
+
+-pub(super) fn lost_placeholders(translation: Option<&str>, placeholder_count: usize) -> usize {
+-    let mut seen: HashSet<usize> = HashSet::new();
+-    if let Some(t) = translation {
+-        for caps in placeholder_re().captures_iter(t) {
+-            if let Ok(idx) = caps[1].parse::<usize>()
+-                && idx < placeholder_count
+-            {
+-                seen.insert(idx);
+-            }
++pub(super) fn placeholder_errors(translation: Option<&str>, placeholder_count: usize) -> usize {
++    let mut seen = HashSet::new();
++    let mut unexpected = 0;
++    for caps in placeholder_re().captures_iter(translation.unwrap_or_default()) {
++        if let Ok(idx) = caps[1].parse::<usize>()
++            && idx < placeholder_count
++            && caps[1] == idx.to_string()
++            && seen.insert(idx)
++        {
++            continue;
+         }
++        unexpected += 1;
+     }
+-    placeholder_count - seen.len()
++    placeholder_count - seen.len() + unexpected
+ }
+-
+diff --git a/src/engine/text_engine/mod.rs b/src/engine/text_engine/mod.rs
+index 37382b2..c551245 100644
+--- a/src/engine/text_engine/mod.rs
++++ b/src/engine/text_engine/mod.rs
+@@ -4,6 +4,7 @@
+ //! [PROTOCOL]: Update this header on change, then check ../../../README.md
+
+ mod extract;
++mod matrix_core;
+ #[allow(unused_imports)]
+ use extract::*;
+ mod layout;
+@@ -254,6 +255,9 @@ fn image_mask_rules(text: &PageText) -> Vec<(Rect, f32)> {
+             ..
+         } = *event
+         {
++            if !alpha.is_finite() || alpha <= 0.0 {
++                continue;
++            }
+             let raw = crate::geom::transform([0.0, 0.0, 1.0, 1.0], &ctm);
+             let clipped = rect_intersect(rect_intersect(raw, scissor), text.rect);
+             let w = clipped[2] - clipped[0];
+@@ -645,6 +649,7 @@ impl Span {
+
+ #[derive(Debug, Clone)]
+ struct Region {
++    reserved_width: f32,
+     rect: Rect,
+     baseline: f32,
+     size: f32,
+@@ -713,6 +718,7 @@ impl Region {
+         rect[3] = rect[3].min(max_bottom);
+         Region {
+             rect,
++            reserved_width: 0.0,
+             baseline: base,
+             size: main.size,
+             chars: boxes,
+@@ -1088,6 +1094,7 @@ impl TextParagraph {
+     fn restored(&self) -> (String, usize) {
+         let src = self.translation.as_deref().unwrap_or("");
+         let mut seen: HashSet<usize> = HashSet::new();
++        let mut unexpected = 0usize;
+         let mut out = String::with_capacity(src.len());
+         let mut last = 0usize;
+         for caps in placeholder_re().captures_iter(src) {
+@@ -1096,18 +1103,18 @@ impl TextParagraph {
+             let parsed = caps.get(1).and_then(|g| g.as_str().parse::<usize>().ok());
+             match parsed {
+                 Some(index) if index < self.placeholders.len() => {
+-                    seen.insert(index);
++                    if !seen.insert(index) { unexpected += 1; }
+                     match &self.placeholders[index] {
+                         Placeholder::Region(_) => out.push(sentinel(index)),
+                         Placeholder::Text(s) => out.push_str(s),
+                     }
+                 }
+-                _ => out.push_str(m.as_str()),
++                _ => { unexpected += 1; out.push_str(m.as_str()); }
+             }
+             last = m.end();
+         }
+         out.push_str(&src[last..]);
+-        (out, self.placeholders.len() - seen.len())
++        (out, self.placeholders.len() - seen.len() + unexpected)
+     }
+
+     fn marked(&self, text: &str) -> Option<String> {
 diff --git a/src/engine/text_engine/mutate.rs b/src/engine/text_engine/mutate.rs
-index 8c1d502..c3d3bee 100644
+index 8c1d502..823cc58 100644
 --- a/src/engine/text_engine/mutate.rs
 +++ b/src/engine/text_engine/mutate.rs
 @@ -87,8 +87,33 @@ pub(super) fn redact_page(
              .any(|entry| is_covering_kind(entry.kind) && rect_contains_rect(entry.bbox, glyph))
      };
- 
+
 -    let gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
 +    let mut gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
 +    // TeX may emit an isolated subscript in a separate text object. The
@@ -225,14 +1436,22 @@ index 8c1d502..c3d3bee 100644
      let (numbers, missing) = glyphs.find(&gone);
      let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
      let bands: Vec<Rect> = if exact_erased {
+@@ -142,6 +167,7 @@ pub(super) fn redact_page(
+         let glyph = text.ink_of_parts(info.bbox, info.origin, key);
+         if !covered(key, glyph) {
+             taken.push(Region {
++                reserved_width: 0.0,
+                 rect: clip_ink(glyph),
+                 baseline: (key.1 as f32) / 10.0,
+                 size: info.size,
 diff --git a/src/engine/translator.rs b/src/engine/translator.rs
-index 2edb790..d4d8abe 100644
+index 2edb790..154117e 100644
 --- a/src/engine/translator.rs
 +++ b/src/engine/translator.rs
 @@ -990,7 +990,28 @@ impl OpenAiTranslator {
                  return Err(EngineError::new("Cancelled", "cancel requested"));
              }
- 
+
 -            let response = self.send_once(&payload)?;
 +            let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
 +            let timer = Instant::now();
@@ -260,7 +1479,7 @@ index 2edb790..d4d8abe 100644
                  SendOutcome::Http {
                      status,
 @@ -1276,6 +1297,8 @@ impl OpenAiTranslator {
- 
+
  fn build_key_prefix(config: &TranslatorConfig) -> String {
      let mut map = Map::new();
 +    let hash = Sha256::digest(config.base_url.trim_end_matches('/').as_bytes());
@@ -268,14 +1487,53 @@ index 2edb790..d4d8abe 100644
      map.insert("lang_in".to_string(), Value::String(config.lang_in.clone()));
      map.insert(
          "lang_out".to_string(),
-@@ -2192,3 +2215,7 @@ mod tests {
+@@ -2192,3 +2215,9 @@ mod tests {
          assert!(fast_plain.get("thinking").is_none());
      }
  }
 +
++// One document per desktop worker process, set before scheduling any chunks.
++pub static DESKTOP_MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 +pub static DESKTOP_NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 +
 +pub static INCOMPLETE_TERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+diff --git a/src/pdf/edit.rs b/src/pdf/edit.rs
+index 0c17c9c..9d747fa 100644
+--- a/src/pdf/edit.rs
++++ b/src/pdf/edit.rs
+@@ -879,6 +879,16 @@ pub fn merge_pages_with_cache(
+ /// Unowned page numbers become blank A4 pages; each owned page gets a double-wide `[2 * w, h]`
+ /// page with `left` layers stamped into `[0, 0, w, h]` and `right` layers into `[w, 0, 2 * w, h]`.
+ pub fn build_dual(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Document, PdfError> {
++    build_layers(sources, specs, false)
++}
++
++/// Compose only translated layers. Never crop a dual page: that would
++/// leave searchable source text in the hidden half of the document.
++pub fn build_mono(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Document, PdfError> {
++    build_layers(sources, specs, true)
++}
++
++fn build_layers(sources: &[&Document], specs: &[DualPageSpec], mono: bool) -> Result<Document, PdfError> {
+     if specs.is_empty() {
+         return Err(PdfError::InvalidPage("save_dual requires at least one page spec".into()));
+     }
+@@ -918,11 +928,12 @@ pub fn build_dual(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Docum
+                 spec.width, spec.height, page_num
+             )));
+         }
+-        let dual_w = spec.width * 2.0;
++        let offset = if mono { 0.0 } else { spec.width };
++        let dual_w = spec.width + offset;
+         let dual_id = new_page(&mut dst, dual_w, spec.height)?;
+         let halves = [
+-            ([0.0, 0.0, spec.width, spec.height], spec.left.as_slice()),
+-            ([spec.width, 0.0, dual_w, spec.height], spec.right.as_slice()),
++            ([0.0, 0.0, spec.width, spec.height], if mono { &[][..] } else { spec.left.as_slice() }),
++            ([offset, 0.0, dual_w, spec.height], spec.right.as_slice()),
+         ];
+         for (dest_box, layers) in halves {
+             for &(src_idx, src_page_id) in layers {
 diff --git a/src/vision/doclayout.rs b/src/vision/doclayout.rs
 index a3bfbf3..e4cc562 100644
 --- a/src/vision/doclayout.rs

@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::bail;
 use reqwest::Method;
-use state::{destination, mode};
+use state::mode;
 use tasks::{by_id, export_kinds};
 
 impl App {
@@ -43,37 +43,15 @@ impl App {
         }
     }
     async fn submit(&mut self, api: &Api) -> Result<()> {
-        ensure!(
-            self.state["canSubmit"] == true,
-            "请确认文件、语言、资源和输出选项。"
-        );
-        let s = &self.state;
-        let pages = if s["allPages"] == true {
-            ""
-        } else {
-            let range = text(&s["pages"]).trim();
-            ensure!(!range.is_empty(), "请输入页码范围，或选择全部页面。");
-            range
-        };
-        let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
-            "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
-            "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
-        if s["hasRustLayout"] == true
-            && s["rustLayout"] == true
-            && s["dual"] == true
-            && s["mono"] == false
-            && s["allPages"] == true
-            && s["source"] == "en"
-            && s["target"] == "zh-CN"
-        {
-            payload["watermark_output_mode"] = json!("no_watermark");
-        }
-        let batch = rows(&s["files"]).to_owned();
+        // A final task event may have arrived before the next UI refresh.
+        self.tasks.refresh(&mut self.state);
+        state::derived(&mut self.state);
+        let (mut payload, batch) = state::submission(&self.state, self.revision)?;
         self.tasks.batch.clear();
         self.state["submitting"] = json!(true);
         self.publish();
-        for (i, file) in batch.iter().enumerate() {
-            payload["file_id"] = file["id"].clone();
+        for (i, file_id) in batch.iter().enumerate() {
+            payload["file_id"] = file_id.clone();
             let result = self
                 .outbox
                 .as_mut()
@@ -84,7 +62,7 @@ impl App {
                 anyhow::anyhow!("已提交 {i}/{} 份，其余文件仍保留。{e}", batch.len())
             })?;
             self.tasks.batch.push(text(&task["id"]).to_owned());
-            self.remove(&file["id"]);
+            self.remove(file_id);
             self.accepted(task);
             if i % 10 == 9 {
                 self.publish();
