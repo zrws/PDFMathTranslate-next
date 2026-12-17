@@ -1005,7 +1005,7 @@ index 14520bf..df8cd81 100644
              picked.push(paragraph);
              prev_picked = true;
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
-index dc293f8..4207955 100644
+index dc293f8..5f1a342 100644
 --- a/src/engine/text_engine/layout.rs
 +++ b/src/engine/text_engine/layout.rs
 @@ -476,7 +476,7 @@ impl Pen {
@@ -1017,7 +1017,13 @@ index dc293f8..4207955 100644
                  boxes.insert(sentinel(i), w / size + 2.0 * PAD);
              }
          }
-@@ -1168,8 +1168,7 @@ impl Layout {
+@@ -1164,12 +1164,12 @@ impl Layout {
+                 .replace_all(first.as_deref().unwrap_or(""), "");
+             let new_clean = own_engine::style_tag_re()
+                 .replace_all(new.as_deref().unwrap_or(""), "");
+-            let same = same_terms(&first_clean, &new_clean);
++            let same = same_terms(&first_clean, &new_clean)
++                && same_quantities(&first_clean, &new_clean);
              let ph_count = paragraphs[idx].placeholders.len();
              if let Some(ref new_str) = new
                  && !new_str.is_empty()
@@ -1027,7 +1033,7 @@ index dc293f8..4207955 100644
                  && same
              {
                  paragraphs[idx].translation = Some(new_str.clone());
-@@ -1196,7 +1195,45 @@ impl Layout {
+@@ -1196,7 +1196,45 @@ impl Layout {
              if b.align == Align::Left && !paragraph.in_cell {
                  b.right = b.right.max(self.room.edge(idx, paragraph));
              }
@@ -1074,7 +1080,54 @@ index dc293f8..4207955 100644
                  self.room.take(idx, &placed);
                  self.placed.insert(idx, placed);
                  self.spread_out += 1;
-@@ -1271,17 +1308,18 @@ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
+@@ -1257,6 +1295,46 @@ impl Layout {
+     }
+ }
+
++// Compare complete quantities as a multiset. Independent term counts cannot
++// distinguish exchanged units, or a minus sign dropped during shortening.
++fn same_quantities(first: &str, shorter: &str) -> bool {
++    static QUANTITY: OnceLock<Regex> = OnceLock::new();
++    let re = QUANTITY.get_or_init(|| Regex::new(concat!(
++        r"([+−±-]?\s*(?:[0-9]+(?:[.,][0-9]+)*|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?)",
++        r"\s*([a-zA-ZµμΩ°℃℉%％‰]+[²³]?(?:/[a-zA-ZµμΩ]+[²³]?)?",
++        r"|千克|毫克|微克|公斤|克|毫升|升|毫米|厘米|千米|米|秒|分钟|小时)?"
++    )).unwrap());
++    let counts = |text: &str| {
++        let clean = placeholder_re().replace_all(text, " ");
++        let mut counts = HashMap::new();
++        for caps in re.captures_iter(&clean) {
++            let number = caps[1].split_whitespace().collect::<String>();
++            let unit = caps.get(2).map_or("", |m| m.as_str()).to_owned();
++            *counts.entry((number, unit)).or_insert(0usize) += 1;
++        }
++        counts
++    };
++    counts(first) == counts(shorter)
++}
++
++#[test]
++fn quantity_pairs_survive_shortening() {
++    assert!(same_quantities("剂量 12.5 mg，体积 6 ml", "6 ml，12.5 mg"));
++    assert!(same_quantities("{v1} 12.5 mg", "12.5 mg {v1}"));
++    for (first, changed) in [
++        ("12.5 mg，6 ml", "12.5 ml，6 mg"),
++        ("12.5 mg", "−12.5 mg"),
++        ("− 12.5 mg", "12.5 mg"),
++        ("12.5 µg", "12.5 g"),
++        ("2毫克", "2克"),
++        ("2℃", "2"),
++        ("2 mg，2 mg", "2 mg"),
++        ("2.0%", "2%"),
++    ] {
++        assert!(!same_quantities(first, changed), "{first} -> {changed}");
++    }
++}
++
+ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
+     fn terms(text: &str) -> HashMap<String, usize> {
+         let mut counts = HashMap::new();
+@@ -1271,17 +1349,18 @@ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
      terms(first) == terms(shorter)
  }
 

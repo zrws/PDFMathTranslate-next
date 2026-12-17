@@ -161,6 +161,10 @@ fn translate(
         Err(_) => return None,
     };
     let report = &result.report;
+    if report["unplaced_lines"].as_u64().is_some_and(|n| n > 0) {
+        *failure = Some("部分译文无法排入页面，未发布文件。".into());
+        return None;
+    }
     if report["checked"] != true
         || report["chunks"].as_array()?.is_empty()
         || report["chunks"]
