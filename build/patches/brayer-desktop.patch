@@ -321,10 +321,18 @@ index 7ebbf53..82fcaf1 100644
      fn formula_font_classification_handles_math_and_prose_families() {
          let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..59d906c 100644
+index 565feaa..606d4c0 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
-@@ -35,6 +35,7 @@ fn analyse_upright_text_page(
+@@ -26,6 +26,7 @@ fn text_prefetch_workers() -> usize {
+
+ pub(super) struct PrefetchedTextPage {
+     pub(super) text: PageText,
++    sources: Vec<SourceRole>,
+     pub(super) paras: Vec<TextParagraph>,
+     pub(super) kept: Vec<String>,
+     pub(super) pic: OcrPage,
+@@ -35,6 +36,7 @@ fn analyse_upright_text_page(
      source: &Document,
      source_page_id: ObjectId,
      number: usize,
@@ -332,16 +340,19 @@ index 565feaa..59d906c 100644
      code: &HashMap<String, bool>,
  ) -> Result<PrefetchedTextPage, BridgeError> {
      let page_index = number - 1;
-@@ -69,7 +70,7 @@ fn analyse_upright_text_page(
+@@ -69,9 +71,10 @@ fn analyse_upright_text_page(
          let pic = ocr_engine::read_pictures(source, page_index, source_page_id, number)?;
          (Vec::new(), elements, pic)
      };
 -    let paras = pick_translatable(read_page(&text, code, &formulas, &elements));
-+    let paras = pick_with_minimum(read_page(&text, code, &formulas, &elements), min_text_length);
++    let (paras, sources) = classify_sources(read_page(&text, code, &formulas, &elements), min_text_length);
      let kept = kept_lines(&text.blocks, &paras);
      Ok(PrefetchedTextPage {
++        sources,
          text,
-@@ -90,6 +91,7 @@ pub struct TextChunkDriver {
+         paras,
+         kept,
+@@ -90,9 +93,11 @@ pub struct TextChunkDriver {
      pub(super) fonts: FontFaces,
      pub(super) group: Group,
      pub(super) next_page_idx: usize,
@@ -349,10 +360,95 @@ index 565feaa..59d906c 100644
      pub(super) can_prefetch: bool,
      pub(super) prefetch: Option<BoundedPrefetcher<PrefetchedTextPage>>,
      pub(super) texts: Vec<PageText>,
-@@ -104,6 +106,24 @@ pub struct TextChunkDriver {
++    sources: Vec<Vec<SourceRole>>,
+     pub(super) per_page: Vec<Vec<TextParagraph>>,
+     pub(super) pictures: Vec<OcrPage>,
+     pub(super) kept: HashMap<usize, Vec<String>>,
+@@ -103,7 +108,110 @@ pub struct TextChunkDriver {
+     pub(super) wave1_targets: Vec<(usize, usize)>,
  }
 
++// IDs refer to the paragraph stream before the translation policy is applied.
++// No source or translated text is included in the audit event.
++fn reconcile(page: usize, expected: usize, rows: &[(usize, Value)]) -> Result<(), BridgeError> {
++    let mut seen = HashSet::new();
++    let error = |id| BridgeError::Engine(EngineError::new(
++        "ParagraphLedger", format!("源段落 P{page}-S{id} 状态缺失或重复，未发布文件。"),
++    ));
++    for &(id, _) in rows {
++        if id == 0 || id > expected || !seen.insert(id) {
++            return Err(error(id));
++        }
++    }
++    for id in 1..=expected {
++        if !seen.contains(&id) {
++            return Err(error(id));
++        }
++    }
++    Ok(())
++}
++
++#[test]
++fn ledger_detects_deleted_and_duplicate_results() {
++    let mut rows = vec![(1, json!("kept")), (2, json!("translated")), (3, json!("failed"))];
++    reconcile(7, 3, &rows).unwrap();
++    rows.remove(1);
++    assert!(reconcile(7, 3, &rows).unwrap_err().to_string().contains("P7-S2"));
++    rows.push((3, json!("failed")));
++    assert!(reconcile(7, 3, &rows).unwrap_err().to_string().contains("P7-S3"));
++}
++
  impl TextChunkDriver {
++    fn paragraph_report(&self, index: usize, drawn: Option<&[usize]>) -> Result<Value, BridgeError> {
++        use std::io::Write;
++        let page = self.group.pages[index];
++        let sources = &self.sources[index];
++        let mut rows = Vec::with_capacity(sources.len());
++        let mut outcomes = HashMap::new();
++        if let Some(indices) = drawn {
++            for &i in indices {
++                *outcomes.entry(i).or_insert(0usize) += 1;
++            }
++            for &i in &self.layouts[index].left {
++                *outcomes.entry(i).or_insert(0) += 1;
++            }
++        }
++        for (offset, source) in sources.iter().enumerate() {
++            let id = offset + 1;
++            let (status, reason, target) = match *source {
++                SourceRole::Kept(reason) => ("kept", reason, None),
++                SourceRole::Text(i) => {
++                    let Some(p) = self.per_page[index].get(i) else { continue };
++                    let target = Some(format!("P{page}-T{}", i + 1));
++                    if p.translation.as_deref().is_none_or(|s| s.trim().is_empty()) {
++                        ("failed", "missing_reply", target)
++                    } else if drawn.is_none() {
++                        ("translated", "reply_received", target)
++                    } else if outcomes.get(&i) != Some(&1) {
++                        // Neither drawn nor explicitly unplaced, or counted twice.
++                        continue;
++                    } else if self.layouts[index].left.contains(&i) {
++                        ("failed", "unplaced", target)
++                    } else {
++                        ("translated", "placed", target)
++                    }
++                }
++            };
++            rows.push((id, json!({"status":status,"reason":reason,"target":target})));
++        }
++        reconcile(page, sources.len(), &rows)?;
++        let mut report = Map::new();
++        for (id, row) in rows {
++            report.insert(format!("P{page}-S{id}"), row);
++        }
++        if let Some(nonce) = crate::engine::translator::DESKTOP_NONCE.get() {
++            let event = json!({"type":"paragraph_status","page":page,"paragraphs":report});
++            let _ = writeln!(std::io::stdout().lock(), "PDF2ZH_EVENT {nonce} {event}");
++        }
++        Ok(Value::Object(report))
++    }
++
++
 +    // Only mandatory first-pass text requests belong here. Preserved text,
 +    // image labels and optional shortening requests have different policies.
 +    fn require_text_replies(&self, page_idx: usize) -> Result<(), BridgeError> {
@@ -361,6 +457,11 @@ index 565feaa..59d906c 100644
 +            let reply = self.per_page[page_idx][para_idx].translation.as_deref();
 +            if reply.is_none_or(|s| s.trim().is_empty()) {
 +                let page = self.group.pages[page_idx];
++                let report = self.paragraph_report(page_idx, None)?;
++                fs::write(
++                    self.group.target.with_extension(format!("page-{page}.failed.json")),
++                    report.to_string(),
++                )?;
 +                let paragraph = para_idx + 1;
 +                return Err(BridgeError::Engine(EngineError::new(
 +                    "MissingTextReply",
@@ -374,7 +475,7 @@ index 565feaa..59d906c 100644
      /// Opens `pdf`, detects monospace code fonts, validates CJK font assets, and prepares `group`.
      pub fn new(settings: &Settings, pdf: &Path, group: Group) -> Result<Self, BridgeError> {
          let source = pdf_ops::load_shared_doc(pdf)?;
-@@ -157,6 +177,8 @@ impl TextChunkDriver {
+@@ -157,9 +265,12 @@ impl TextChunkDriver {
              fonts,
              group,
              next_page_idx: 0,
@@ -383,7 +484,11 @@ index 565feaa..59d906c 100644
              can_prefetch,
              prefetch: None,
              texts: Vec::with_capacity(page_cap),
-@@ -232,7 +254,10 @@ impl TextChunkDriver {
++            sources: Vec::with_capacity(page_cap),
+             per_page: Vec::with_capacity(page_cap),
+             pictures: Vec::with_capacity(page_cap),
+             kept: HashMap::with_capacity(page_cap),
+@@ -232,7 +343,10 @@ impl TextChunkDriver {
                  .iter()
                  .map(|&i| &self.per_page[page_idx][i])
                  .collect();
@@ -395,7 +500,7 @@ index 565feaa..59d906c 100644
              if !lines.is_empty() {
                  unplaced.insert(number, lines);
              }
-@@ -403,6 +428,9 @@ impl TextChunkDriver {
+@@ -403,6 +517,9 @@ impl TextChunkDriver {
          let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
          let dual_doc = edit::build_dual(&sources, &specs)?;
          dual_doc.save_compact(&self.group.target)?;
@@ -405,7 +510,27 @@ index 565feaa..59d906c 100644
 
          let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
          for (index, &number) in self.group.pages.iter().enumerate() {
-@@ -536,13 +564,14 @@ impl ChunkDriver for TextChunkDriver {
+@@ -423,7 +540,12 @@ impl TextChunkDriver {
+             .iter()
+             .map(|(&p, v)| (p.to_string(), json!(v)))
+             .collect();
++        let mut statuses = Map::new();
++        for (index, &page) in self.group.pages.iter().enumerate() {
++            statuses.insert(page.to_string(), self.paragraph_report(index, Some(&drawn_indices[index]))?);
++        }
+         let kept_payload = json!({
++            "paragraph_status": statuses,
+             "kept": kept_json_map,
+             "missed": missed_json_map,
+             "unplaced": unplaced_json_map,
+@@ -530,19 +652,20 @@ impl ChunkDriver for TextChunkDriver {
+         edit::remove_rotation(&mut self.rights, right_pid)?;
+         self.right_page_ids.push(right_pid);
+
+-        let (text, mut paras, kept_for_page, mut pic) = if self.can_prefetch {
++        let (text, mut paras, kept_for_page, mut pic, sources) = if self.can_prefetch {
+             if self.prefetch.is_none() {
+                 let source = Arc::clone(&self.source);
                  let page_ids = Arc::clone(&self.source_page_ids);
                  let code = Arc::clone(&self.code);
                  let pages = self.group.pages.clone();
@@ -421,19 +546,34 @@ index 565feaa..59d906c 100644
                      },
                  ));
              }
-@@ -586,7 +615,10 @@ impl ChunkDriver for TextChunkDriver {
+@@ -556,7 +679,7 @@ impl ChunkDriver for TextChunkDriver {
+                         "text prefetch ended before all pages were read",
+                     ))
+                 })??;
+-            (prefetched.text, prefetched.paras, prefetched.kept, prefetched.pic)
++            (prefetched.text, prefetched.paras, prefetched.kept, prefetched.pic, prefetched.sources)
+         } else {
+             let text = PageText::new(&self.rights, right_pid);
+             let rights_ref = &self.rights;
+@@ -586,11 +709,15 @@ impl ChunkDriver for TextChunkDriver {
                  (formulas, elems, pic)
              });
              let formulas = formulas_res?;
 -            let paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements));
-+            let paras = pick_with_minimum(
++            let (paras, sources) = classify_sources(
 +                read_page(&text, &self.code, &formulas, &elements),
 +                self.min_text_length,
 +            );
              let kept_for_page = kept_lines(&text.blocks, &paras);
              let pic = pic_res?;
-             (text, paras, kept_for_page, pic)
-@@ -603,6 +635,27 @@ impl ChunkDriver for TextChunkDriver {
+-            (text, paras, kept_for_page, pic)
++            (text, paras, kept_for_page, pic, sources)
+         };
++        self.sources.push(sources);
+         self.kept.insert(number, kept_for_page);
+         if let Some(revision) = self.group.revision.get_mut(&number) {
+             apply_revision(
+@@ -603,6 +730,27 @@ impl ChunkDriver for TextChunkDriver {
              )?;
          }
 
@@ -461,7 +601,7 @@ index 565feaa..59d906c 100644
          // Emit untranslated items (text paragraphs first, then image labels), clearing `continues`
          // whenever the immediately preceding item was already translated/kept.
          let mut items = Vec::new();
-@@ -665,6 +718,7 @@ impl ChunkDriver for TextChunkDriver {
+@@ -665,6 +813,7 @@ impl ChunkDriver for TextChunkDriver {
                  }
              }
          }
@@ -469,7 +609,7 @@ index 565feaa..59d906c 100644
          let translated_indices: Vec<usize> = self.per_page[page_idx]
              .iter()
              .enumerate()
-@@ -737,6 +791,7 @@ impl ChunkDriver for TextChunkDriver {
+@@ -737,6 +886,7 @@ impl ChunkDriver for TextChunkDriver {
              let mut shorter_items = Vec::new();
              let mut deferred_wave1 = Vec::new();
              for page_idx in 0..total_pages {
@@ -477,7 +617,7 @@ index 565feaa..59d906c 100644
                  if let Some(prebuilt) = self.page_layouts[page_idx].take() {
                      layouts.push(prebuilt);
                  } else {
-@@ -966,11 +1021,17 @@ mod tests {
+@@ -966,11 +1116,17 @@ mod tests {
          assert!(para.marked("<s2>out of range</s2>").is_none());
          assert!(para.marked("missing tag completely").is_none());
 
@@ -496,7 +636,7 @@ index 565feaa..59d906c 100644
      }
 
      #[test]
-@@ -978,9 +1039,12 @@ mod tests {
+@@ -978,9 +1134,12 @@ mod tests {
          assert!(same_terms("WESAD (72.3%) 和 CLAS", "WESAD 72.3% CLAS"));
          assert!(!same_terms("WESAD (72.3%) 和 CLAS", "WESAD/72.3%CLAS准确率"));
          assert!(same_terms("v2.0.", "v2.0"));
@@ -512,7 +652,7 @@ index 565feaa..59d906c 100644
      }
 
      #[test]
-@@ -1126,6 +1190,34 @@ mod tests {
+@@ -1126,6 +1285,34 @@ mod tests {
              glyphs: HashMap::new(),
          };
 
@@ -547,7 +687,7 @@ index 565feaa..59d906c 100644
          // Paragraph 0: short translation fits in place.
          let mut p0 = TextParagraph::new(
              vec![make_test_line(
-@@ -1327,6 +1419,21 @@ mod tests {
+@@ -1327,6 +1514,21 @@ mod tests {
          assert_eq!(items.len(), 2);
          assert_eq!(items[0].text, "Introduction");
 
@@ -569,7 +709,7 @@ index 565feaa..59d906c 100644
          driver.apply_translations(
              0,
              &[
-@@ -1335,8 +1442,6 @@ mod tests {
+@@ -1335,8 +1537,6 @@ mod tests {
              ],
          );
 
@@ -578,7 +718,7 @@ index 565feaa..59d906c 100644
          let step = driver.finish_pass(0, &cancel, &progress).unwrap();
          let FinishStep::Done(stats) = step else {
              panic!("expected FinishStep::Done without needing shorter wave");
-@@ -1588,6 +1693,96 @@ mod tests {
+@@ -1588,6 +1788,96 @@ mod tests {
          assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
      }
 
@@ -675,7 +815,7 @@ index 565feaa..59d906c 100644
      #[test]
      fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
          // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
-@@ -1835,6 +2030,15 @@ mod tests {
+@@ -1835,6 +2125,15 @@ mod tests {
                  rules: Vec::new(),
                  metatext: Vec::new(),
                  events: vec![
@@ -692,7 +832,7 @@ index 565feaa..59d906c 100644
                          seqno: 1,
                          ctm: [7.8, 0.0, 0.0, 0.48, 447.35, 181.81],
 diff --git a/src/engine/text_engine/extract.rs b/src/engine/text_engine/extract.rs
-index 14520bf..df8cd81 100644
+index 14520bf..a73c64e 100644
 --- a/src/engine/text_engine/extract.rs
 +++ b/src/engine/text_engine/extract.rs
 @@ -15,7 +15,7 @@ pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
@@ -983,7 +1123,7 @@ index 14520bf..df8cd81 100644
          .map(|(_, _, rect)| rect)
          .collect())
  }
-@@ -1862,10 +2068,19 @@ pub(super) fn detect_underlines(paragraphs: &mut [TextParagraph], rules: &[Rule]
+@@ -1862,17 +2068,50 @@ pub(super) fn detect_underlines(paragraphs: &mut [TextParagraph], rules: &[Rule]
  }
 
  pub(super) fn pick_translatable(paragraphs: Vec<TextParagraph>) -> Vec<TextParagraph> {
@@ -992,6 +1132,19 @@ index 14520bf..df8cd81 100644
 +}
 +
 +pub(super) fn pick_with_minimum(paragraphs: Vec<TextParagraph>, minimum: usize) -> Vec<TextParagraph> {
++    classify_sources(paragraphs, minimum).0
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(super) enum SourceRole {
++    Kept(&'static str),
++    Text(usize),
++}
++
++pub(super) fn classify_sources(paragraphs: Vec<TextParagraph>, minimum: usize)
++    -> (Vec<TextParagraph>, Vec<SourceRole>)
++{
++    let mut sources = Vec::with_capacity(paragraphs.len());
      let mut picked: Vec<TextParagraph> = Vec::new();
      let mut prev_picked = false;
      for mut paragraph in paragraphs {
@@ -1002,8 +1155,27 @@ index 14520bf..df8cd81 100644
 +            + paragraph.lines.len().saturating_sub(1);
 +        if length >= minimum && paragraph.translatable() {
              paragraph.continues = paragraph.continues && prev_picked;
++            sources.push(SourceRole::Text(picked.len()));
              picked.push(paragraph);
              prev_picked = true;
+         } else {
++            let reason = if paragraph.translatable() {
++                "below_minimum"
++            } else if paragraph.lines.iter().flat_map(|l| &l.body).all(|s| s.formula)
++                || paragraph.text().contains(['=', '∑', '∫', '≈', '≤', '≥'])
++            {
++                "formula"
++            } else {
++                "non_prose"
++            };
++            sources.push(SourceRole::Kept(reason));
+             prev_picked = false;
+         }
+     }
+-    picked
++    (picked, sources)
+ }
+
 diff --git a/src/engine/text_engine/layout.rs b/src/engine/text_engine/layout.rs
 index dc293f8..5f1a342 100644
 --- a/src/engine/text_engine/layout.rs

@@ -153,7 +153,7 @@ fn translate(
         Ok(result) => result,
         // Only forward our own location diagnostic. Other errors may contain provider data.
         Err(brayer::engine::errors::BridgeError::Engine(err))
-            if err.error_type == "MissingTextReply" =>
+            if err.error_type == "MissingTextReply" || err.error_type == "ParagraphLedger" =>
         {
             *failure = Some(err.message);
             return None;
