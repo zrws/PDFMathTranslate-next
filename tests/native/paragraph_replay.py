@@ -51,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
         prompt = payload["messages"][-1]["content"]
         if MARKER in prompt:
             items = json.loads(prompt.rsplit(MARKER, 1)[1])
+            if getattr(self.server, "batches", None) is not None:
+                self.server.batches.append(items)
             reply = json.dumps([
                 {"id": i["id"], "output": self.server.answer(i["input"], True)}
                 for i in items
@@ -73,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def replay(controller, source, output, target, mode, respond, *, segments=None, transform=None, options=None):
+def replay(controller, source, output, target, mode, respond, *, segments=None, transform=None, options=None, batches=None):
     expected = set(segments) if segments is not None else {FIRST, target}
     calls = []
     unexpected = []
@@ -88,6 +90,7 @@ def replay(controller, source, output, target, mode, respond, *, segments=None, 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.answer = answer
         server.transform = transform
+        server.batches = batches
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:

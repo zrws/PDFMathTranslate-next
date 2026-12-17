@@ -321,7 +321,7 @@ index 7ebbf53..82fcaf1 100644
      fn formula_font_classification_handles_math_and_prose_families() {
          let names = [
 diff --git a/src/engine/text_engine/driver.rs b/src/engine/text_engine/driver.rs
-index 565feaa..d322161 100644
+index 565feaa..59d906c 100644
 --- a/src/engine/text_engine/driver.rs
 +++ b/src/engine/text_engine/driver.rs
 @@ -35,6 +35,7 @@ fn analyse_upright_text_page(
@@ -512,7 +512,42 @@ index 565feaa..d322161 100644
      }
 
      #[test]
-@@ -1327,6 +1391,21 @@ mod tests {
+@@ -1126,6 +1190,34 @@ mod tests {
+             glyphs: HashMap::new(),
+         };
+
++        // Exercise Layout::retry without the prompt layer filtering candidates first.
++        let line = make_test_line(vec![
++            make_test_span("Compare ", 10., 70., 65., 82., 12., 80., false, 0, false, false),
++            make_test_span("x", 65., 70., 73., 82., 12., 80., false, 0, true, true),
++            make_test_span(" against ", 73., 70., 125., 82., 12., 80., false, 0, false, false),
++            make_test_span("y", 125., 70., 133., 82., 12., 80., false, 0, true, true),
++        ], 80.);
++        let mut para = TextParagraph::new(vec![line], [10., 70., 133., 82.], false);
++        para.ensure_read();
++        assert_eq!(para.placeholders.len(), 2);
++        let first = "这是一段比较两个数学符号的中文描述，原文中的 {v0} 大于 {v1}。";
++        para.translation = Some(first.into());
++        for (candidate, valid) in [
++            ("{v0}更大", false),
++            ("{v0}大于{v1}及{v1}", false),
++            ("{v0}大于{v99}", false),
++            ("{v00}大于{v1}", false),
++            ("{v1}小于{v0}", true),
++        ] {
++            let mut paragraphs = [para.clone()];
++            let mut layout = Layout::new(page_rect, &paragraphs, &[0], &empty_text, &faces).unwrap();
++            assert_eq!(layout.shorter(&paragraphs).len(), 1);
++            layout.set_shorter_translation(0, Some(candidate.into()));
++            layout.retry(&mut paragraphs);
++            assert_eq!(paragraphs[0].translation.as_deref(), Some(if valid { candidate } else { first }));
++            assert_eq!(layout.placed.contains_key(&0), valid);
++        }
++
+         // Paragraph 0: short translation fits in place.
+         let mut p0 = TextParagraph::new(
+             vec![make_test_line(
+@@ -1327,6 +1419,21 @@ mod tests {
          assert_eq!(items.len(), 2);
          assert_eq!(items[0].text, "Introduction");
 
@@ -534,7 +569,7 @@ index 565feaa..d322161 100644
          driver.apply_translations(
              0,
              &[
-@@ -1335,8 +1414,6 @@ mod tests {
+@@ -1335,8 +1442,6 @@ mod tests {
              ],
          );
 
@@ -543,7 +578,7 @@ index 565feaa..d322161 100644
          let step = driver.finish_pass(0, &cancel, &progress).unwrap();
          let FinishStep::Done(stats) = step else {
              panic!("expected FinishStep::Done without needing shorter wave");
-@@ -1588,6 +1665,96 @@ mod tests {
+@@ -1588,6 +1693,96 @@ mod tests {
          assert_eq!(single_block[0].1[1].text(), "beyond the scope.");
      }
 
@@ -640,7 +675,7 @@ index 565feaa..d322161 100644
      #[test]
      fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
          // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
-@@ -1835,6 +2002,15 @@ mod tests {
+@@ -1835,6 +2030,15 @@ mod tests {
                  rules: Vec::new(),
                  metatext: Vec::new(),
                  events: vec![
