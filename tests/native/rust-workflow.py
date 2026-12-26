@@ -1,20 +1,31 @@
-"""Run the Rust dispatcher against packaged Python/BabelDOC with owned fixtures."""
+"""Exercise packaged Rust host/service together against a loopback provider.
+
+The *test runner* uses PyMuPDF to author and verify independent fixtures.
+Neither executable in the tested application depends on any Python environment.
+Use --wine /path/to/wine64 with a disposable Wine prefix on Linux.
+"""
+
 import argparse
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--payload", required=True, type=Path)
-    parser.add_argument("--assets", required=True, type=Path)
+    parser.add_argument(
+        "--assets", type=Path, help="verified BabelDOC cache for a thin package"
+    )
+    parser.add_argument("--wine", type=Path)
     parser.add_argument("--test-exe", required=True, type=Path)
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
@@ -22,24 +33,49 @@ def main():
     sandbox.mkdir(parents=True)
     print(sandbox, flush=True)
     home = sandbox / "home"
-    shutil.copytree(args.assets, home / ".cache/babeldoc")
+    home.mkdir()
+    if args.assets:
+        shutil.copytree(args.assets, home / ".cache/babeldoc")
+    else:
+        assert (args.payload / "resources/babeldoc").is_dir()
     (sandbox / "test.marker").touch()
     (sandbox / "论文").mkdir()
     payload = args.payload.resolve()
-    python = next((payload / "uv-python").glob("cpython-*/python.exe"))
+    assert (payload / "pdf2zh.exe").is_file()
+    for path in payload.rglob("*"):
+        name = path.name.lower()
+        assert not name.startswith(
+            ("uv-python", "uv-tools", "python3", "python.exe", "pythonw.exe")
+        ), path
+        assert path.suffix.lower() not in {".py", ".pyc", ".pyd"}, path
+    python = sys.executable
     env = os.environ.copy()
-    env.update(PYTHONPATH=str(payload / "uv-tools/pdf2zh-next/Lib/site-packages"),
-               PYTHONNOUSERSITE="1", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
-               HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
-               ALL_PROXY="http://127.0.0.1:9", NO_PROXY="127.0.0.1,localhost,::1")
-    for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"):
-        env[key] = str(home)
-    # Exercise the packaged DLL and the compatibility path with identical inputs.
-    subprocess.run([python, Path(__file__).with_name("export-parity.py").resolve()],
-                   cwd=sandbox, env=env, check=True)
-    names = ["多页论文", "Chen_DSL-FIQA_Assessing_Facial_Image_Quality_via_Dual-Set_Degradation_Learning_and_CVPR_2024_paper", "含术语论文"]
+    for name in ("PYTHONHOME", "PYTHONPATH", "PDF2ZH_ORT_DYLIB", "PDF2ZH_HOME"):
+        env.pop(name, None)
+    env.update(
+        HTTP_PROXY="http://127.0.0.1:9",
+        HTTPS_PROXY="http://127.0.0.1:9",
+        ALL_PROXY="http://127.0.0.1:9",
+        NO_PROXY="127.0.0.1,localhost,::1",
+    )
+
+    def native(path):
+        if args.wine:
+            return "Z:" + str(path.resolve()).replace("/", "\\")
+        return str(path.resolve())
+
+    if not args.wine:
+        for key in ("HOME", "USERPROFILE", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"):
+            env[key] = str(home)
+    names = [
+        "多页论文",
+        "Chen_DSL-FIQA_Assessing_Facial_Image_Quality_via_Dual-Set_Degradation_Learning_and_CVPR_2024_paper",
+        "含术语论文",
+    ]
     inputs = [str(sandbox / "论文" / (name + ".pdf")) for name in names]
-    (sandbox / "inputs.json").write_text(json.dumps(inputs), encoding="utf8")
+    (sandbox / "inputs.json").write_text(
+        json.dumps([native(Path(p)) for p in inputs]), encoding="utf8"
+    )
     generator = """
 import pymupdf,sys
 for n, path in enumerate(sys.argv[1:]):
@@ -60,7 +96,7 @@ for n, path in enumerate(sys.argv[1:]):
         p.insert_text((52,740),'E = m c^2',fontsize=14)
     doc.save(path)
 """
-    subprocess.run([python, "-c", generator, *inputs], cwd=sandbox, env=env, check=True)
+    subprocess.run([python, "-c", generator, *inputs], cwd=sandbox, check=True)
     calls = []
     terms = [0, 0]
     hints = [0, 0]
@@ -94,28 +130,84 @@ for n, path in enumerate(sys.argv[1:]):
             if not self.valid():
                 return
             payload = json.loads(self.rfile.read(int(self.headers["Content-length"])))
-            prompt = str(payload["messages"])
+            prompt = payload["messages"][-1]["content"]
             probe = "Please reply only OK." in prompt
-            response = "OK" if probe else "科学文献翻译实验记录有效配置与分析结果，保留所有公式和页面结构。"
+            response = (
+                "OK"
+                if probe
+                else "科学文献翻译实验记录有效配置与分析结果，保留所有公式和页面结构。"
+            )
+            marker = "## Here is the input:"
+            if marker in prompt:
+
+                def translate(text):
+                    pieces = re.split(r"(\{v\d+\}|</?(?:style|s\d+)[^>]*>)", text)
+                    return "".join(
+                        piece if i % 2 or not piece.strip() else response
+                        for i, piece in enumerate(pieces)
+                    )
+
+                items = json.loads(prompt.rsplit(marker, 1)[1])
+                response = json.dumps(
+                    [
+                        {"id": it["id"], "output": translate(it["input"])}
+                        for it in items
+                    ],
+                    ensure_ascii=False,
+                )
             if phase.exists():
                 index = int(phase.read_text())
                 if "expert multilingual terminologist" in prompt:
                     terms[index] += 1
-                    response = json.dumps([{"src": "spectral imaging", "tgt": "光谱成像"}], ensure_ascii=False)
+                    response = json.dumps(
+                        [{"src": "spectral imaging", "tgt": "光谱成像"}],
+                        ensure_ascii=False,
+                    )
                 elif "光谱成像" in prompt:
                     hints[index] += 1
-            self.reply({"id": "test", "object": "chat.completion", "model": payload["model"],
-                        "choices": [{"index": 0, "message": {"role": "assistant", "content": response},
-                                     "finish_reason": "stop"}],
-                        "usage": {"prompt_tokens": 12, "completion_tokens": 16, "total_tokens": 28}})
+            self.reply(
+                {
+                    "id": "test",
+                    "object": "chat.completion",
+                    "model": payload["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": response},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 16,
+                        "total_tokens": 28,
+                    },
+                }
+            )
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         threading.Thread(target=provider.serve_forever, daemon=True).start()
-        env.update(RUST_TEST_DIR=str(sandbox), RUST_TEST_PAYLOAD=str(payload),
-                   RUST_TEST_PORT=str(provider.server_port))
+        env.update(
+            RUST_TEST_DIR=native(sandbox),
+            RUST_TEST_PAYLOAD=native(payload),
+            RUST_TEST_PORT=str(provider.server_port),
+        )
         try:
-            subprocess.run([args.test_exe.resolve(), "--ignored", "--exact", "workflow::batch", "--nocapture"],
-                           cwd=sandbox, env=env, check=True, timeout=1100)
+            prefix = [args.wine.resolve()] if args.wine else []
+            subprocess.run(
+                [
+                    *prefix,
+                    args.test_exe.resolve(),
+                    "--ignored",
+                    "--exact",
+                    "workflow::batch",
+                    "--nocapture",
+                ],
+                cwd=sandbox,
+                env=env,
+                check=True,
+                timeout=1100,
+            )
         finally:
             provider.shutdown()
     assert calls and all(ok for _, ok in calls)
@@ -125,19 +217,19 @@ for n, path in enumerate(sys.argv[1:]):
     csvs = list((sandbox / "自定义译文" / "含术语论文").glob("含术语论文_术语表*.csv"))
     assert len(csvs) == 2 and csvs[0].read_bytes() == csvs[1].read_bytes()
     assert "光谱成像" in csvs[0].read_text(encoding="utf-8-sig")
-    result.update(extraction_requests=terms, prompts_with_terms=hints, identical_csv_exports=2)
+    result.update(
+        extraction_requests=terms, prompts_with_terms=hints, identical_csv_exports=2
+    )
     db = home / "config/model-calls.sqlite3"
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
-        counts = dict(connection.execute("SELECT kind,COUNT(*) FROM calls GROUP BY kind"))
+        counts = dict(
+            connection.execute("SELECT kind,COUNT(*) FROM calls GROUP BY kind")
+        )
     assert counts["translation"] > 0 and counts["test"] == counts["discovery"] == 2
-    preview = (payload / "uv-tools/pdf2zh-next/Lib/site-packages/pdf2zh_next/desktop/rust-preview/enabled").is_file()
-    if preview:
-        assert counts.get("terminology") == terms[0], counts
-    assert len(calls) == sum(counts.values())
-    assert result["rust_preview"] == preview
-    if preview:
-        assert len(list(home.rglob("brayer-work"))) >= 3, "Rust task or glossary bypassed"
-        assert len(list(home.rglob("terms.csv"))) == 1, "expected one Rust extraction across restart"
+    assert counts.get("terminology") == terms[0], counts
+    assert len(calls) == sum(counts.values()), (calls, counts)
+    assert result["rust_native"] and result["tasks"] == 7
+    assert result["auto_saved_files"] == 11 and result["manual_exports"] == 4
     audit = """
 from pathlib import Path
 import pymupdf,json
@@ -147,7 +239,8 @@ for path in Path('.').rglob('*_双语对照*.pdf'):
         assert len(doc)>=(7 if '多页' in path.stem else 1)
         assert all(any('\\u4e00'<=ch<='\\u9fff' for ch in page.get_text()) for page in doc)
         rows.append({'pages':len(doc),'every_page_chinese':True})
-assert len(rows)==EXPECTED,rows
+assert len(rows)==11,rows
+assert len(list(Path("自定义译文").rglob("*_双语对照_无水印*.pdf"))) == 1
 mono = list(Path("自定义译文").rglob("*_译文*.pdf"))
 assert len(mono)==2 and any(p.stem.endswith("_译文_第2版") for p in mono),mono
 for path in mono:
@@ -155,10 +248,13 @@ for path in mono:
         assert len(doc)==1 and any("\\u4e00"<=ch<="\\u9fff" for ch in doc[0].get_text())
 print(json.dumps(rows))
 """
-    audit = audit.replace("EXPECTED", str(9 + int(preview)))
-    result.update(provider_calls=counts, pdfs=json.loads(subprocess.check_output(
-        [python, "-c", audit], cwd=sandbox, env=env)))
-    (sandbox / "verified.json").write_text(json.dumps(result, indent=2), encoding="utf8")
+    result.update(
+        provider_calls=counts,
+        pdfs=json.loads(subprocess.check_output([python, "-c", audit], cwd=sandbox)),
+    )
+    (sandbox / "verified.json").write_text(
+        json.dumps(result, indent=2), encoding="utf8"
+    )
     print(result)
 
 

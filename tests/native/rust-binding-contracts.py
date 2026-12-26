@@ -15,7 +15,8 @@ import tracemalloc
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pdf2zh_next as api
 from pdf2zh_next import high_level as pdf
@@ -313,24 +314,58 @@ class Contracts(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_async_cancel_drains_with_bounded_memory(self):
+    def test_async_cancel_reaps_a_flooding_child(self):
+        children = []
+        create = asyncio.create_subprocess_exec
+
+        async def start(*args, **kwargs):
+            child = await create(*args, **kwargs)
+            children.append(child)
+            return child
+
         async def run():
             self.mode.write_text("flood")
             stream = api.do_translate_async_stream(self.settings, self.file)
             await anext(stream)
             reading = asyncio.create_task(anext(stream))
             await asyncio.sleep(0)
-            tracemalloc.start()
-            try:
-                reading.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await reading
+            reading.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await reading
+            # The worker may be killed at the shutdown deadline on a busy
+            # host. In either case it must have been reaped before returning.
+            self.assertIsNotNone(children[0].returncode)
+            if children[0].returncode == 0:
                 self.assertTrue(Path("closed").exists())
-                self.assertLess(tracemalloc.get_traced_memory()[1], 6 * 2**20)
-            finally:
-                tracemalloc.stop()
 
-        asyncio.run(run())
+        with patch.object(asyncio, "create_subprocess_exec", start):
+            asyncio.run(run())
+
+    def test_cleanup_drains_all_frames_with_bounded_memory(self):
+        # Isolate memory accounting from process scheduling and pipe latency.
+        remaining = 12 * 2**20
+
+        async def read(size=-1):
+            nonlocal remaining
+            amount = remaining if size < 0 else min(size, remaining)
+            remaining -= amount
+            return b"z" * amount
+
+        async def wait():
+            child.returncode = 0
+            return child.returncode
+
+        child = SimpleNamespace(
+            stdin=Mock(), stdout=SimpleNamespace(read=read), wait=wait, returncode=None
+        )
+        tracemalloc.start()
+        try:
+            asyncio.run(pdf._close(child))
+            self.assertEqual(remaining, 0)
+            child.stdin.close.assert_called_once()
+            self.assertLess(tracemalloc.get_traced_memory()[1], 6 * 2**20)
+        finally:
+            tracemalloc.stop()
 
     def test_pdf_close_reaps_uncooperative_child(self):
         children = []

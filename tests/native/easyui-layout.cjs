@@ -25,6 +25,12 @@ const task = {
   stage: '已完成',
   error: '',
   progress: 100,
+  peakRssBytes: 450 * 1024 * 1024,
+  totalSeconds: 91.3,
+  layoutCacheHits: 8,
+  mainTokens: 45280,
+  termTokens: 671,
+  skippedScans: 1,
   terminal: true,
   articleKey: 'abc',
   articleTitle: long,
@@ -44,7 +50,7 @@ const data = {
   assetsState: '资源已就绪',
   assetsProgress: 100,
   effectivePolicy: '本地线程 4',
-  versionDescription: '版本 2.10.0',
+  versionDescription: '版本 2.11.0',
   canSubmit: true,
   importBusy: false,
   submitLabel: '开始翻译',
@@ -85,6 +91,9 @@ const data = {
       model: true,
       probe: true,
       defaultUrl: 'https://example.org/v1',
+      defaultModel: 'test-model',
+      types: {openai_compatible_enable_json_mode:'bool',openai_compatible_timeout:'int'},
+      defaults: {openai_compatible_enable_json_mode:true,openai_compatible_timeout:null},
     },
   },
   channelName: channel,
@@ -131,7 +140,8 @@ const data = {
   canCancel: false,
   canRetry: false,
   dataDirectory: directory,
-  glossaryRows: [{ source: long, target: '试验译文', file: name }],
+  glossaryRows: [{ rowKey:'1-0',source: long, target: '试验译文', file: name }],
+  glossaryPageSize: 25, glossaryOffset: 0, glossaryTotal: 700000, glossaryQuery: '',
 };
 (async () => {
   const browser = await chromium.launch({
@@ -159,6 +169,10 @@ const data = {
       window.confirmed = [];
       const send = (data) => clients.forEach((f) => f({ data }));
       const refresh = () => send({ type: 'state', data: structuredClone(state) });
+      window.changeUpdates = (supportsUpdates) =>
+        send({type:'patch',data:{supportsUpdates},changedTasks:[]});
+      window.changeProgress = (id,progress) =>
+        send({type:'patch',data:{},changedTasks:[[0,{...state.tasks[0],id,progress}]]});
       window.chrome = window.chrome || {};
       window.chrome.webview = {
         addEventListener: (_, f) => clients.push(f),
@@ -168,6 +182,27 @@ const data = {
           if (action === 'command' && ['deleteChannel', 'clearHistory'].includes(data.name)) {
             window.confirmed.push(data.name);
             return setTimeout(() => send({ type: 'reply', id, ok: true, data: value }), 320);
+          }
+          if (action === 'readAdvanced') {
+            value={
+              active_channel_id:'1',active_channel_revision:4,active_channel_name:state.activeChannelName,
+              service: 'OpenAICompatible',provider_options:{openai_compatible_enable_json_mode:true},
+              term_services: ['OpenAICompatible'],term_service:'OpenAICompatible',term_api_key_set:true,
+              term_base_url:'https://example.org/v1',term_model:'test-model',term_provider_options:{},
+              min_text_length:5,short_line_split_factor:0.8,non_formula_line_iou_threshold:0.6,
+              figure_table_protection_threshold:0.9,skip_clean:true
+            };
+          }
+          if (action === 'saveAdvanced') window.advanced = data;
+          if (action === 'deleteGlossary') window.deleted = data;
+          if (action === 'loadGlossary') {
+            if (data?.offset !== undefined) {
+              state.glossaryOffset = data.offset;
+              state.glossaryTotal = data.q ? 1 : 700000;
+              state.glossaryQuery = data.q;
+              state.glossaryRows = [{ rowKey:'2-0',source: data.q || (data.offset ? '结果 ' + data.offset : state.files[0].filename), target: '试验译文', file: state.files[0].filename }];
+            }
+            refresh();
           }
           if (action === 'preview')
             value = {
@@ -273,6 +308,12 @@ const data = {
       await p.getByRole('progressbar', { name: '翻译进度' }).getAttribute('aria-valuenow'),
       '100',
     );
+    // A patch must leave catalogs intact. A stale row id requests a new
+    // snapshot instead of applying another document's progress.
+    await p.evaluate(()=>window.changeProgress('a',39));
+    await p.locator('[role=progressbar][aria-valuenow="39"]').waitFor();
+    await p.evaluate(()=>window.changeProgress('changed',88));
+    await p.locator('[role=progressbar][aria-valuenow="100"]').waitFor();
     for (const width of [640, 768, 820, 900, 980, 1150, 1366]) {
       await p.setViewportSize({ width, height: width <= 820 ? 620 : 800 });
       for (const [index, title] of [
@@ -285,6 +326,14 @@ const data = {
         '设置',
       ].entries()) {
         await goto(title);
+        if (index === 6 && width === 640) {
+          await button('检查更新').waitFor();
+          await p.evaluate(() => window.changeUpdates(false));
+          await button('检查更新').waitFor({state: 'detached'});
+          assert.equal(await p.getByText('启动时检查更新').count(), 0);
+          await p.evaluate(() => window.changeUpdates(true));
+          await button('检查更新').waitFor();
+        }
         if (width < 900 && index === 0) {
           await button('翻译设置').click();
           assert(
@@ -305,7 +354,58 @@ const data = {
           await button('展开详情').click();
           await p.waitForTimeout(400);
         }
+        if (title === '术语表') {
+          await p.getByText('共 700000 条术语', { exact: true }).waitFor();
+          await button('下一页').click();
+          await p.getByText('结果 25', {exact:true}).waitFor();
+          await p.getByLabel('跳至术语页').fill('28000');
+          await button('跳转').click();
+          await p.getByText('结果 699975', {exact:true}).waitFor();
+          assert(await button('下一页').isDisabled());
+          await p.getByLabel('搜索术语').fill('../?译文+#%');
+          await button('搜索').click();
+          await p.getByText('匹配 1 条术语', {exact:true}).waitFor();
+          await p.getByText('../?译文+#%', {exact:true}).waitFor();
+          if(width===640) {
+            await button('删除').click();
+            await button('确认删除').click();
+            await p.getByRole('dialog').waitFor({state:'hidden'});
+            assert.deepEqual(await p.evaluate(()=>window.deleted),{rowKey:'2-0'});
+          }
+          await button('清除搜索').click();
+          await p.getByText('共 700000 条术语', {exact:true}).waitFor();
+          assert(await button('上一页').isDisabled());
+        }
+        if (title === '任务队列') {
+          assert(await p.getByText('工作进程峰值 450 MiB', {exact: true}).first().isVisible());
+          assert(await p.getByText('用时 1 分 31 秒', {exact: true}).first().isVisible());
+          assert(await p.getByText('复用 8 页版面', {exact: true}).first().isVisible());
+          assert(await p.getByText(/有 1 页未识别扫描图像/).first().isVisible());
+        }
         if (index === 6) {
+          await button('高级翻译设置').click();
+          const advanced = p.getByRole('dialog', {name:'高级翻译设置'});
+          const secret = advanced.locator('[name="term_api_key"]');
+          await secret.waitFor();
+          assert.equal(await secret.inputValue(), '');
+          await p.waitForTimeout(450);
+          if (width===640 || width===1366) await p.screenshot({path:path.join(dest, width+'-advanced.png')});
+          assert(await advanced.locator('form').evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+          await advanced.locator('[name="main.openai_compatible_enable_json_mode"]').selectOption('false');
+          await advanced.locator('[name="term.openai_compatible_timeout"]').fill('35');
+          await advanced.locator('[name="min_text_length"]').fill('12');
+          await advanced.getByText('跳过公式偏移计算').click();
+          await button('保存高级设置').click();
+          await advanced.waitFor({state:'hidden',timeout:3000});
+          const {channel:chosen,revision,settings} = await p.evaluate(()=>window.advanced);
+          assert.equal(chosen,'1');
+          assert.equal(revision,4);
+          assert.equal(settings.min_text_length,12);
+          assert.equal(settings.max_pages_per_part,null);
+          assert(settings.skip_clean && settings.skip_formula_offset_calculation);
+          assert.equal(settings.provider_options.openai_compatible_enable_json_mode,false);
+          assert.equal(settings.term_provider_options.openai_compatible_timeout,35);
+          assert(!('term_api_key' in settings));
           await button('数据与维护').click();
           const dialog = p.getByRole('dialog', {name:'数据与维护'});
           await dialog.getByText(/应用数据目录/).waitFor({timeout:3000});
