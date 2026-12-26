@@ -158,6 +158,8 @@ python3 -B tests/native/rust-distribution.py -k source
 
 源码包包含原生程序、Brayer、两个界面、构建脚本、直接使用的资源、许可证和依赖锁文件。仅归档规定范围内的源文件和明确列出的构建输入。不会复制历史验收日志、缓存、用户配置、已编译程序或离线模型。复核时可查看 ZIP 注释中的提交标识，对照 `version.json` 的 `commit` 和 `local_source`，以及 `build-report.json` 中 `source_archive` 的字节数、文件数和 SHA-256。下载者可解压后在源码根目录按上文编译。解压目录没有 Git 历史，重新打包自用预览版时省略 `--include-source` 与 `--stable`。Cargo 和 npm 仍需要按锁文件获取依赖或读取预先准备的缓存。
 
+归档还提供[可选 Python 客户端](../bindings/python/README.md)、旧命令转发入口和构建该 wheel 所需的共享配置类型。它们只在源码 ZIP 中，运行原生程序无需解压或安装。下载源码后若要继续使用旧的 Python 集成，请在全新的虚拟环境构建该客户端。解压目录不包含旧排版服务或历史测量记录，文档中指向 `docs/verification` 的报告和涉及历史基线的对照测试请在对应提交的完整仓库中查看。
+
 未添加 `--include-source` 时，发布者需另行提供与程序对应的源码。提供网络服务时还应让远程用户能直接获取当前运行版本的对应源码。若默认分支未合入本次修改，仓库主页可能指向不同版本。
 
 ## 命令行兼容与配置验证

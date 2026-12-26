@@ -3,9 +3,11 @@
 import hashlib
 import importlib
 import json
+import posixpath
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -133,6 +135,14 @@ class Distribution(unittest.TestCase):
             self.assertEqual(report["source_archive"]["files"], len(files))
             required = {
                 "source/LICENSE",
+                "bindings/python/README.md",
+                "bindings/python/pdf2zh_next/high_level.py",
+                "bindings/python/pdf2zh_next/main.py",
+                "bindings/python/pdf2zh_next/native_translator.py",
+                "bindings/python/pyproject.toml",
+                "start-gui-direct.py",
+                "start-webui.py",
+                "tests/native/rust-cli-aliases.py",
                 "build/stage-rust.py",
                 "build/rust-runtime.lock.json",
                 "source/pdf2zh_next/desktop/assets.lock.json",
@@ -150,6 +160,18 @@ class Distribution(unittest.TestCase):
                 "webui/app.js",
             }
             self.assertFalse(required - files)
+            # Rebuilding the optional wheel also needs the original, shared
+            # settings types outside bindings/python. No old worker or SDK.
+            project = tomllib.loads(
+                archive.read(prefix + "bindings/python/pyproject.toml").decode()
+            )
+            wheel = project["tool"]["hatch"]["build"]["targets"]["wheel"]
+            for source_path in wheel["force-include"]:
+                name = posixpath.normpath("bindings/python/" + source_path)
+                self.assertIn(name, files)
+            self.assertNotIn("source/pdf2zh_next/main.py", files)
+            self.assertNotIn("source/pdf2zh_next/high_level.py", files)
+            self.assertNotIn("source/pdf2zh_next/desktop/server.py", files)
             for path in files:
                 self.assertFalse(
                     path.startswith(
