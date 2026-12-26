@@ -65,7 +65,7 @@ def portable_web(root: Path) -> int:
     return cli(["--gui", *sys.argv[1:]])
 
 
-def cli(args=None) -> int:
+def cli(args=None, *, _replace_process=True) -> int:
     """Keep argv, working directory, standard streams and CLI environment."""
     try:
         path = _target()
@@ -73,10 +73,11 @@ def cli(args=None) -> int:
         environment = os.environ.copy()
         environment.pop("PDF2ZH_NATIVE_EXE", None)
         environment[_FORWARDED] = "1"
-        if os.name != "nt":
+        if os.name != "nt" and _replace_process:
             os.execve(path, argv, environment)
         # The Windows CRT exec family can lose quoting around arguments
-        # with spaces. Popen encodes the Unicode argv for CreateProcess.
+        # with spaces. Imported run_server() callers also need their Python
+        # process back when the server exits.
         with subprocess.Popen(argv, env=environment) as child:
             try:
                 return child.wait()

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .high_level import _split_glossary_paths
+from .high_level import SubprocessError, _split_glossary_paths
 from .native_translator import NativeTranslator
 
 
@@ -41,13 +41,29 @@ def make_config(settings, file: Path):
         Glossary.from_csv(Path(path), target_lang_out=tr.lang_out)
         for path in _split_glossary_paths(tr.glossaries)
     ]
-    body = NativeTranslator(settings)
+    # BabelDOC also exposes a manual term translator. Its constructor silently
+    # substitutes the body translator when given None. Keep the configured
+    # route available on this one pipe without enabling extraction on the PDF.
+    separate_terms = settings.term_extraction_engine_settings is not None and (
+        settings.term_extraction_engine_settings != settings.translate_engine_settings
+        or (tr.term_qps or tr.qps) != tr.qps
+    )
+    connection_settings = settings
+    if separate_terms and tr.no_auto_extract_glossary:
+        connection_settings = settings.model_copy(
+            update={
+                "translation": tr.model_copy(update={"no_auto_extract_glossary": False})
+            }
+        )
+    body = NativeTranslator(connection_settings)
     try:
         terms = None
         if body._connection.terms:
             terms = NativeTranslator(
                 settings, _connection=body._connection, _terms=True
             )
+        elif separate_terms:
+            raise SubprocessError("The configured terminology provider is unavailable.")
         return TranslationConfig(
             translator=body,
             input_file=file,

@@ -202,6 +202,22 @@ class Contracts(unittest.TestCase):
                     endpoints(other, default)
                 self.assertNotIn("secret", str(caught.exception))
 
+    def test_disabled_document_terms_do_not_require_or_forward_unused_credentials(self):
+        self.settings.translation.no_auto_extract_glossary = True
+        terms = self.settings.term_extraction_engine_settings
+        # The inactive term profile may have pending edits. Only the body is used.
+        terms.openai_base_url = "https://unrelated.invalid/v1"
+        request = api.create_native_request(self.settings, self.file)
+        self.assertIsNone(request["settings"]["term_extraction_engine_settings"])
+        self.assertNotIn("dummy-term-secret", str(request))
+        self.assertIs(self.settings.term_extraction_engine_settings, terms)
+        self.assertEqual(terms.openai_api_key, "dummy-term-secret")
+        self.settings.term_extraction_engine_settings = api.OpenAISettings()
+        with patch.dict(os.environ, OPENAI_BASE_URL="invalid"):
+            request = api.create_native_request(self.settings, self.file)
+        self.assertIsNone(request["settings"]["term_extraction_engine_settings"])
+        self.assertTrue(request["settings"]["translation"]["no_auto_extract_glossary"])
+
     def test_reader_drops_large_frames_while_waiting_and_idle(self):
         self.mode.write_text("memory")
         value = "x" * 2**21
@@ -254,6 +270,41 @@ class Contracts(unittest.TestCase):
         self.assertTrue(plugin.prompt("text")[0]["content"].endswith("\n\ntext"))
         self.assertIn(plugin.lang_out, plugin.prompt("text")[0]["content"])
         self.assertIn("tester", str(plugin))
+
+    def test_http_api_launches_only_the_local_rust_server_and_returns(self):
+        from pdf2zh_next import http_api
+
+        self.assertFalse(hasattr(http_api, "app"))
+        with (
+            patch("_pdf2zh_native_cli.subprocess.Popen") as start,
+            patch("_pdf2zh_native_cli.os.execve") as replace,
+        ):
+            wait = start.return_value.__enter__.return_value.wait
+            wait.return_value = 0
+            self.assertIsNone(http_api.run_server())
+            self.assertEqual(
+                start.call_args.args[0][1:],
+                ["--gui", "--share=false", "--server-port", "7860"],
+            )
+            for name in ("--port", "--server-port"):
+                with patch.object(sys, "argv", ["http_api", name, "0", "--no-browser"]):
+                    self.assertEqual(http_api.main(), 0)
+                self.assertEqual(
+                    start.call_args.args[0][1:],
+                    ["--gui", "--share=false", "--server-port", "0"],
+                )
+            wait.return_value = 13
+            with self.assertRaisesRegex(RuntimeError, "13"):
+                http_api.run_server(8765)
+            replace.assert_not_called()
+            start.reset_mock()
+            for host in ("0.0.0.0", "localhost", "::1", "127.0.0.2", "example.org"):
+                with self.assertRaisesRegex(ValueError, "--share"):
+                    http_api.run_server(host=host)
+            for port in (-1, 65536, True, "7860"):
+                with self.assertRaisesRegex(ValueError, "port"):
+                    http_api.run_server(port=port)
+            start.assert_not_called()
 
     def test_reader_thread_does_not_keep_an_abandoned_client_alive(self):
         tr = api.NativeTranslator(self.settings)

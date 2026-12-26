@@ -47,6 +47,14 @@ def native_settings(settings):
     model = settings.model_dump(mode="json", exclude={"basic": {"input_files"}})
     model["basic"]["input_files"] = []
     for key in ("translate_engine_settings", "term_extraction_engine_settings"):
+        if (
+            key == "term_extraction_engine_settings"
+            and settings.translation.no_auto_extract_glossary
+        ):
+            # A disabled document route must not validate or transmit stale
+            # credentials. Explicit translator factories opt in separately.
+            model[key] = None
+            continue
         engine = getattr(settings, key)
         extra = getattr(engine, "_openai_extra_body", None)
         if not extra:

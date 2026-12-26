@@ -238,6 +238,47 @@ def check_openai_sdk_endpoint_cache(api, server):
     assert [name for name, _ in server.calls[calls:]] == ["body", "terms"]
 
 
+def check_manual_legacy_terms(api, settings, source, server):
+    """Manual BabelDOC calls retain the independent route when automation is off."""
+    disabled = settings.model_copy(deep=True)
+    disabled.translation.no_auto_extract_glossary = True
+    disabled.translation.ignore_cache = True
+    before = len(server.calls)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as terms_server:
+        terms_server.calls = []
+        threading.Thread(target=terms_server.serve_forever, daemon=True).start()
+        try:
+            disabled.term_extraction_engine_settings.openai_compatible_base_url = (
+                f"http://127.0.0.1:{terms_server.server_port}/terms/v1"
+            )
+            original = disabled.model_dump(mode="json")
+            request = api.create_native_request(disabled, source)
+            assert request["settings"]["term_extraction_engine_settings"] is None
+            assert "test-terms" not in str(request)
+            config = api.create_babeldoc_config(disabled, source)
+            try:
+                assert not config.auto_extract_glossary
+                assert len(server.calls) == before and not terms_server.calls
+                body = config.translator
+                terms = config.get_term_extraction_translator()
+                assert terms is not body and terms._connection is body._connection
+                assert body.translate("The body only.") == "这是译文。"
+                assert not terms_server.calls
+                prompt = "Extract terms manually."
+                assert json.loads(terms.llm_translate(prompt))[0]["tgt"] == "边界条件"
+                assert terms.translate("term-provider plain text") == "术语引擎普通译文"
+                assert terms_server.calls[0] == ("terms", prompt)
+                assert len(terms_server.calls) == 2
+                assert len(server.calls) == before + 1
+                assert body.token_count.value == 16 and terms.token_count.value == 32
+                assert disabled.model_dump(mode="json") == original
+            finally:
+                config.translator.close()
+                config.cleanup_temp_files()
+        finally:
+            terms_server.shutdown()
+
+
 def exercise(server, tmp, legacy):
     import pdf2zh_next as api
 
@@ -355,6 +396,7 @@ def exercise(server, tmp, legacy):
         finally:
             config.translator.close()
             config.cleanup_temp_files()
+        check_manual_legacy_terms(api, settings, source, server)
 
 
 def main():

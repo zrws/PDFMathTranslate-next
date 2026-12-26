@@ -15,6 +15,18 @@ wheel 提供 `pdf2zh2` 和 `pdf2zh_next` 两个入口，使用标准库将参数
 
 两个入口均使用相同的 `PDF2ZH_HOME`、`PDF2ZH_*` 变量和 `config.v3.toml`。例如运行 `pdf2zh2 --config-file ./paper.toml --pages 1 --no-dual paper.pdf`。配置和凭据迁移请参阅[兼容说明](../../desktop/RustHost/service/settings.md)。
 
+## 启动本机 Web 服务
+
+旧脚本可继续调用 `python -m pdf2zh_next.http_api --server-port 7860`，也可在 Python 中调用以下函数。服务由 Rust 版 `pdf2zh --gui` 提供，函数阻塞到服务退出。
+
+    from pdf2zh_next.http_api import run_server
+
+    run_server(port=7860, host="127.0.0.1")
+
+默认端口为 7860。`--port` 和 `--server-port` 等效，传入 0 可自动选择空闲端口。服务不会自动打开浏览器，也接受 `--no-browser`。请使用终端打印的完整地址。服务仅支持 `127.0.0.1`，主机和来源检查都使用这个地址。其他主机会被拒绝。需要远程访问时，请按[共享模式](../../webui/README.md)设置 HTTPS 代理或隧道并显式使用 `pdf2zh --gui --share --auth-file accounts.csv`。
+
+该模块不提供旧 FastAPI 的 `app` 对象。原先用 Uvicorn 加载该对象的脚本可改为直接启动上述本地服务。修改数据的 HTTP 请求须带首页提供的 `X-PDF2ZH-CSRF` 请求头，详见 [HTTP 接口](../../webui/README.md#http-接口)。
+
 ## 翻译文档
 
 在应用中可沿用 SettingsModel 和三个高层翻译接口。所有 24 个渠道的设置类均可从 `pdf2zh_next` 或 `pdf2zh_next.config` 导入，两者使用同一组原有配置类型。
@@ -70,6 +82,8 @@ wheel 提供 `pdf2zh2` 和 `pdf2zh_next` 两个入口，使用标准库将参数
 ## 旧版低层接口
 
 只有直接调用 create_babeldoc_config(settings, path) 并把结果交给 BabelDOC 的旧集成才需要安装可选的 babeldoc==0.6.2。工厂创建真实的 TranslationConfig，按原字段传递选项，正文和术语服务仍使用上述 Rust 子进程。外部程序自己调用 BabelDOC 排版会加载其 Python 依赖，不能套用 Rust 工作进程的内存数据。使用完毕调用 config.translator.close() 释放连接。历史的内部插件仍保存在 source/，无需随客户端一起安装。
+
+关闭自动提词时，三个高层文档接口不传送停用的术语渠道配置。低层接口仍允许手动调用 `config.get_term_extraction_translator()`，已有的独立术语渠道和限流配置会保留。创建配置不会主动试译，也不会开启文档自动提词。
 
 桌面、命令行和三个高层翻译接口不走此兼容分支。跨语言调用协议见 [Rust 引擎说明](../../desktop/RustHost/README.md)。
 
