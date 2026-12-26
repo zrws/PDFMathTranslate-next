@@ -240,24 +240,27 @@ fn merge(lower: &mut Value, higher: &Value) {
     }
 }
 
-fn overlay(mut lower: Value, higher: &Value) -> Value {
-    // Provider selection is independent for the main and term engines. If
-    // an old TOML contains several true flags, keep the first one in the
-    // original metadata order, exactly as ConfigManager.merge_settings did.
+fn engine_flags(schema: &Fields) -> [Vec<String>; 2] {
     let services = settings::services();
-    for prefix in ["", "term_"] {
-        let winner = services
+    ["", "term_"].map(|prefix| {
+        services
             .iter()
-            .any(|name| higher[format!("{prefix}{}", name.to_ascii_lowercase())] == true);
-        if winner {
-            for name in &services {
-                let key = format!("{prefix}{}", name.to_ascii_lowercase());
-                if lower.get(&key).is_some() {
-                    lower[&key] = json!(false);
-                }
-            }
-        }
-    }
+            .map(|s| format!("{prefix}{}", s.to_ascii_lowercase()))
+            .filter(|key| schema.contains_key(key))
+            .collect()
+    })
+}
+
+fn overlay(mut lower: Value, higher: &Value, flags: &[Vec<String>; 2]) -> Value {
+    // ConfigManager.merge_settings picks the first true service in the
+    // highest layer that selects one, independently for the two channels.
+    // A full v3 TOML often contains false for every service. Merging those
+    // first would drop a local selection and silently choose the free API.
+    let winners = flags.each_ref().map(|group| {
+        [higher, &lower]
+            .into_iter()
+            .find_map(|layer| group.iter().position(|key| layer[key] == true))
+    });
     for (section, detail) in higher
         .as_object()
         .into_iter()
@@ -301,32 +304,23 @@ fn overlay(mut lower: Value, higher: &Value) -> Value {
         }
     }
     merge(&mut lower, higher);
-    for prefix in ["", "term_"] {
-        let mut winner = false;
-        for name in &services {
-            let key = format!("{prefix}{}", name.to_ascii_lowercase());
-            if lower[&key] == true {
-                if winner {
-                    lower[key] = json!(false);
+    for (group, winner) in flags.iter().zip(winners) {
+        if let Some(selected) = winner {
+            for (i, key) in group.iter().enumerate() {
+                if let Some(v) = lower.get_mut(key) {
+                    *v = Value::Bool(i == selected);
                 }
-                winner = true;
             }
         }
     }
     lower
 }
 
-fn custom_channel(layer: &Value) -> bool {
-    let services = settings::services();
-    layer.as_object().is_some_and(|fields| {
-        fields.keys().any(|key| {
-            let name = key.strip_prefix("term_").unwrap_or(key);
-            key.ends_with("_detail")
-                || services
-                    .iter()
-                    .any(|engine| engine.eq_ignore_ascii_case(name))
-        })
-    })
+fn custom_channel(layer: &Value, flags: &[Vec<String>; 2]) -> bool {
+    flags.iter().flatten().any(|key| layer[key] == true)
+        || layer
+            .as_object()
+            .is_some_and(|obj| obj.keys().any(|key| key.ends_with("_detail")))
 }
 
 pub(super) struct Options {
@@ -494,6 +488,19 @@ pub(super) fn parse(
         );
         cli["basic"]["input_files"] = json!(files);
     }
+    let flags = engine_flags(&schema);
+    let overlay = |low, high: &Value| overlay(low, high, &flags);
+    // The Rust CLI additionally accepts --service=false. Inspect the
+    // effective selection before disabling a channel, including when its
+    // lower-priority true value came from an environment variable.
+    let disabled: Vec<_> = flags
+        .iter()
+        .flatten()
+        .filter(|key| cli[*key] == false)
+        .collect();
+    for key in &disabled {
+        cli.as_object_mut().unwrap().remove(*key);
+    }
     let vars = environment(vars);
     let mut from_env = json!({});
     for (key, field) in &schema {
@@ -524,7 +531,7 @@ pub(super) fn parse(
     let config_file = supplied["config_file"]
         .as_str()
         .map(|path| expand(home, path));
-    let active = config_file.is_none() && !custom_channel(&supplied);
+    let active = config_file.is_none() && !custom_channel(&supplied, &flags);
     // The initial session and the locked migration must use the same root.
     // Otherwise a settings save on first launch could replace the imported
     // active channel with defaults from the pre-migration configuration.
@@ -562,6 +569,28 @@ pub(super) fn parse(
         base = overlay(base, &supplied_file);
     }
     let mut config = overlay(base, &supplied);
+    if !disabled.is_empty() {
+        let [body, terms] = flags.each_ref().map(|group| {
+            group
+                .iter()
+                .find(|key| config[*key] == true)
+                .map(String::as_str)
+        });
+        let body = body.unwrap_or("siliconflowfree");
+        ensure!(
+            !disabled.iter().any(|key| key.as_str() == body),
+            "不能只关闭当前正文渠道，请同时明确选择其他翻译渠道。"
+        );
+        let follows = format!("term_{body}");
+        let term = terms.unwrap_or(&follows);
+        if disabled.iter().any(|key| key.as_str() == term) {
+            ensure!(
+                config["translation"]["no_auto_extract_glossary"] == true,
+                "不能只关闭当前提词渠道，请同时选择其他提词渠道或使用 --no-auto-extract-glossary。"
+            );
+            config[term] = Value::Bool(false);
+        }
+    }
     // A TOML key must never redirect the GUI's write target. Only a locally
     // supplied argument or environment variable may select an alternate file.
     config["config_file"] = json!(config_file.as_ref().map(std::path::absolute).transpose()?);
@@ -711,6 +740,92 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         parse(home, args.iter().map(|v| v.to_string()).collect(), &vars)?.context("unexpected help")
+    }
+
+    #[test]
+    fn legacy_false_flags_preserve_both_channels_until_a_true_replacement() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let dir = home.join(".config/pdf2zh");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("config.v3.toml"),
+            "ollama=true\nterm_ollama=true\n",
+        )?;
+        let extra = home.join("extra.toml");
+        std::fs::write(
+            &extra,
+            "ollama=false\nterm_ollama=false\n[translation]\nqps=2\n",
+        )?;
+        let cli = ["--config-file", extra.to_str().unwrap()];
+        let cfg = options(home, &cli, &[])?.config;
+        let model = settings::model(&cfg)?;
+        for key in [
+            "translate_engine_settings",
+            "term_extraction_engine_settings",
+        ] {
+            assert_eq!(model[key]["translate_engine_type"], "Ollama");
+        }
+        assert_eq!(model["translation"]["qps"], 2);
+        let env = [("PDF2ZH_OLLAMA", "false"), ("PDF2ZH_TERM_OLLAMA", "false")];
+        let cfg = options(home, &[], &env)?.config;
+        assert_eq!(cfg["ollama"], true);
+        assert_eq!(cfg["term_ollama"], true);
+        // Unknown term selectors must not displace an eligible service.
+        std::fs::write(&extra, "google=true\nbing=true\nterm_google=true\n")?;
+        let cfg = options(home, &cli, &env)?.config;
+        assert_eq!(cfg["google"], true);
+        assert_eq!(cfg["bing"], false);
+        assert_eq!(cfg["term_ollama"], true);
+        let cfg = options(
+            home,
+            &cli,
+            &[("PDF2ZH_BING", "true"), ("PDF2ZH_TERM_OPENAI", "true")],
+        )?
+        .config;
+        assert_eq!(cfg["bing"], true);
+        assert_eq!(cfg["google"], false);
+        assert_eq!(cfg["term_openai"], true);
+        assert_eq!(cfg["term_ollama"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_an_active_cli_channel_requires_an_explicit_alternative() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let env = [("PDF2ZH_OLLAMA", "true"), ("PDF2ZH_TERM_OLLAMA", "true")];
+        for flag in ["--ollama=false", "--term-ollama=false"] {
+            assert!(options(home, &[flag], &env).is_err());
+        }
+        assert!(options(home, &["--siliconflow-free=false"], &[]).is_err());
+        let cfg = options(home, &["--bing=false", "--term-openai=false"], &env)?.config;
+        assert_eq!(cfg["ollama"], true);
+        assert_eq!(cfg["term_ollama"], true);
+        let cfg = options(
+            home,
+            &[
+                "--ollama=false",
+                "--google",
+                "--term-ollama=false",
+                "--term-openai",
+            ],
+            &env,
+        )?
+        .config;
+        assert_eq!(cfg["google"], true);
+        assert_eq!(cfg["ollama"], false);
+        assert_eq!(cfg["term_openai"], true);
+        assert_eq!(cfg["term_ollama"], false);
+        let cfg = options(
+            home,
+            &["--term-ollama=false", "--no-auto-extract-glossary"],
+            &env,
+        )?
+        .config;
+        assert_eq!(cfg["term_ollama"], false);
+        assert_eq!(cfg["translation"]["no_auto_extract_glossary"], true);
+        Ok(())
     }
 
     #[test]
