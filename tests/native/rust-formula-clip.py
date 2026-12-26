@@ -4,6 +4,7 @@ Requires PyMuPDF and Pillow. No translation, network access or PDF rewrite.
 For 0302270.pdf translated in full use --minimum 200. A formula can still be
 present in extracted text even when its ink is cut off by a placement clip.
 """
+
 import argparse
 import json
 import re
@@ -15,7 +16,13 @@ from PIL import Image
 # Grafter::stamp_page emits an axis-aligned clip and scale around a Form.
 NUMBER = rb"([\d.\-]+) "
 STAMP = re.compile(
-    rb"q " + NUMBER * 4 + rb"re W n " + NUMBER + rb"0 0 " + NUMBER * 3 + rb"cm /(Fm\d+) Do Q"
+    rb"q "
+    + NUMBER * 4
+    + rb"re W n "
+    + NUMBER
+    + rb"0 0 "
+    + NUMBER * 3
+    + rb"cm /(Fm\d+) Do Q"
 )
 ZOOM = 8
 
@@ -31,7 +38,9 @@ def inspect(doc):
     scratch.set_contents(stream)
     for index in range(count):
         forms = doc[index].get_xobjects()
-        lookup = {(parent, name): (xref, pdf.Rect(box)) for xref, name, parent, box in forms}
+        lookup = {
+            (parent, name): (xref, pdf.Rect(box)) for xref, name, parent, box in forms
+        }
         for parent, _, _, _ in forms:
             for match in STAMP.finditer(doc.xref_stream(parent)):
                 name = match.group(9).decode()
@@ -54,15 +63,21 @@ def inspect(doc):
                     continue
                 if scratch.rect != box:
                     scratch.set_mediabox(box)
-                doc.xref_set_key(scratch.xref, "Resources", f"<< /XObject << /Stamp {child} 0 R >> >>")
+                doc.xref_set_key(
+                    scratch.xref,
+                    "Resources",
+                    f"<< /XObject << /Stamp {child} 0 R >> >>",
+                )
                 pix = scratch.get_pixmap(
                     clip=clip + (-6, -12, 6, 12),
                     matrix=pdf.Matrix(ZOOM, ZOOM),
                     colorspace=pdf.csGRAY,
                 )
-                bbox = Image.frombytes("L", (pix.width, pix.height), pix.samples).point(
-                    lambda p: 255 if p < 200 else 0
-                ).getbbox()
+                bbox = (
+                    Image.frombytes("L", (pix.width, pix.height), pix.samples)
+                    .point(lambda p: 255 if p < 200 else 0)
+                    .getbbox()
+                )
                 if not bbox:
                     continue
                 left, top, right, bottom = [
@@ -71,17 +86,33 @@ def inspect(doc):
                 yield {
                     "page": index + 1,
                     "form": child,
-                    "overflow_pt": [round(max(0, v), 3) for v in (
-                        clip.x0 - left, clip.y0 - top, right - clip.x1, bottom - clip.y1
-                    )],
+                    "overflow_pt": [
+                        round(max(0, v), 3)
+                        for v in (
+                            clip.x0 - left,
+                            clip.y0 - top,
+                            right - clip.x1,
+                            bottom - clip.y1,
+                        )
+                    ],
                 }
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("pdf", type=Path)
-    ap.add_argument("--minimum", type=int, default=1, help="minimum number of inspected private stamps")
-    ap.add_argument("--tolerance", type=float, default=0.15, help="allowed print-point error per side")
+    ap.add_argument(
+        "--minimum",
+        type=int,
+        default=1,
+        help="minimum number of inspected private stamps",
+    )
+    ap.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.15,
+        help="allowed print-point error per side",
+    )
     args = ap.parse_args()
     with pdf.open(args.pdf) as doc:
         stamps = list(inspect(doc))
