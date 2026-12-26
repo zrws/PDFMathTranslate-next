@@ -8,7 +8,7 @@
 - rustc 1.101.0、Node.js 24.22.3，ONNX Runtime CPU 1.32.0。Linux 发布构建使用两路 Cargo 任务、优化等级 2、16 个代码生成单元、关闭 LTO。Windows x64 构建使用仓库发布配置和 LLVM-MinGW，测试宿主使用 Wine 10。
 - 对照环境使用 CPython 3.12.14、BabelDOC 0.6.2、PyMuPDF 1.25.2、psutil 7.2.2、NumPy 2.5.5、SentencePiece 0.2.3 和 Pydantic 2.11.10。两侧使用锁定的同版字体与版面模型。Rust 文字页按需调用版面模型。旧程序启动后的导入成本也计入峰值。
 - [三篇 arXiv 论文及四个模型文件](../../../../tests/native/rust-bench-data.py)通过长度和 SHA-256 核对。论文来自 [math/0209272](https://arxiv.org/abs/math/0209272)、[math/0302270](https://arxiv.org/abs/math/0302270)、[math/9902004](https://arxiv.org/abs/math/9902004)。翻译测试用 [Xenova/opus-mt-en-zh](https://huggingface.co/Xenova/opus-mt-en-zh/tree/046f55aec303cdee3e0318604406d4df20f1e8ea) 的量化编码器、合并解码器与词表。这些文件和论文均不随应用分发。
-- 为了观察 PDF 引擎行为，两侧走同一个回环地址上的兼容接口。`opus` 调用本地模型生成译文，`fixture` 返回固定中文。两者都保留公式占位符。OPUS 适配器会在占位符处切分文字，每次只在本次文档的内存中复用相同片段。段落切分、重试与合并策略不同，请求数允许不同。固定回答只用于隔离排版和验证程序流程。
+- 为了观察 PDF 引擎行为，两侧走同一个回环地址上的兼容接口。`opus` 调用本地模型生成译文，`fixture` 返回固定中文。两者都保留公式占位符。OPUS 适配器会在占位符处切分文字，在每份文档内复用相同片段。解码采用贪心选择，禁止连续四个词元组成的序列在同一片段中再次出现。这是测试模型的解码设置，不会改动真实渠道的请求或译文。段落切分、重试与合并策略不同，请求数允许不同。固定回答只用于隔离排版和验证程序流程。
 
 ## 编译及原版对照环境
 
@@ -60,16 +60,31 @@ do
   "$PY" tests/native/dual-engine-audit.py "$D/papers" "$D/$mode" \
     --worker rust --render "$D/$mode/crops" --check
   "$PY" tests/native/dual-engine-audit.py "$D/papers" "$D/$mode" --worker python
+  "$PY" tests/native/rust-formula-copy.py "$D/papers" "$D/$mode" --worker rust --check
+  "$PY" tests/native/rust-formula-rules.py "$D/papers" "$D/$mode" --preview "$BIN"
+  "$PY" tests/native/rust-formula-ink.py "$D/$mode"/*-rust/dual.pdf
+  i=0
+  for name in 0209272 0302270 9902004; do
+    i=$((i+1))
+    file="$D/$mode/$i-rust/dual.pdf"
+    "$PY" tests/native/rust-formula-clip.py "$file" --minimum 100
+    "$PY" tests/native/rust-navigation.py "$D/papers/$name.pdf" --dual "$file" \
+      --strict-labels --strict-pixels --json "$D/$mode/$name-links.json"
+  done
 done
 "$PY" tests/native/rust-memory-report.py "$D/opus" "$D/fixture" \
   --verify-samples --min-saving 50 --json "$D/comparison.json" --html "$D/comparison.html"
 ~~~
 
-测试进程每轮等待 25 毫秒后读取操作系统内存计数。作业繁忙时实际间隔会更长。每份文档的 `rss.csv` 保留逐次采样和进程高水位。`--verify-samples` 核对 CSV 的 SHA-256、样本数、时间顺序和各峰值，并在 `dual.pdf` 存在时核对成品哈希。`worker_hwm` 是主进程高水位，`worker` 是工作进程树的 RSS 之和，`adapter` 是本地模拟服务或本地翻译模型的 RSS。合计取同一行之和的峰值。共享库页可能重复计入 RSS。两个不同文档的峰值不能相加。早期脚本仅按阶段和半秒间隔输出部分时间点，复核旧汇总时请省略 `--verify-samples`。
+运行上面的复制核验前请安装提供 `pdftotext` 的 Poppler。测试进程每轮等待 25 毫秒后读取操作系统内存计数。作业繁忙时实际间隔会更长。每份文档的 `rss.csv` 保留逐次采样和进程高水位。`--verify-samples` 核对 CSV 的 SHA-256、样本数、时间顺序和各峰值，并在 `dual.pdf` 存在时核对成品哈希。`worker_hwm` 是主进程高水位，`worker` 是工作进程树的 RSS 之和，`adapter` 是本地模拟服务或本地翻译模型的 RSS。合计取同一行之和的峰值。共享库页可能重复计入 RSS。两个不同文档的峰值不能相加。早期脚本仅按阶段和半秒间隔输出部分时间点，复核旧汇总时请省略 `--verify-samples`。
 
 核验脚本在 72 dpi 逐页对照原文与双语 PDF 的原文栏，在译文栏统计中文字号、字符重叠、标题与脚注、原样保留的正文片段和公式字体，并在选定的公式区域比较像素。不同语言、排版或渲染器需要重新核对阈值。
 
-安装 Poppler 后还可用 `"$PY" tests/native/rust-formula-copy.py "$D/papers" "$D/opus" --worker rust` 核对复制和搜索。脚本统计 PDF 绘制指令中实际出现的数学字体字形，并用 `pdftotext -raw` 独立提取译文半页，对照原文使用过的数学符号和希腊字母。传入 `--compare 旧测试目录` 可按页比较 72 和 144 dpi 的完整画面。仅在使用相同确定性译文时比较全页像素。
+`rust-formula-copy.py` 统计 PDF 绘制指令中实际出现的数学字体字形，并用 `pdftotext -raw` 独立提取译文半页，对照原文使用过的数学符号和希腊字母。传入 `--compare 旧测试目录` 可按页比较 72 和 144 dpi 的完整画面。仅在使用相同确定性译文时比较全页像素。
+
+`rust-formula-clip.py` 在内存中以 576 dpi 单独绘制紧凑公式，检查实际着墨范围是否被外层裁切，允许每侧 0.15 点误差。`rust-formula-rules.py` 比较 549 道细线和 19 个指定公式的字体、字形编号、大小与相对位置。第 11 页有一对相同的幂式，必须各自能匹配到独立位置。`rust-formula-ink.py` 另外将译文文字层与其他内容分开渲染，在 216 dpi 检查同一点上两层灰度都低于 157 的像素。该脚本只适用于这批原文在左、中文在右的测试文档。上述方法都无法判断数学含义是否正确。
+
+同时使用 `--verify-samples` 和 `--html` 时，可以展开每个文件的内存变化图。程序把一次运行的用时等分为最多 240 段，保留每段的最大记录。采样间隙留白，不做插值。主进程图表示截至该时刻记录到的最高值，进程树图表示区间内的采样峰值。各自的运行时间可能不同。
 
 可以把两侧拆成两次独立运行，每次只传 `--python` 或 `--rust`，使用不同 `--out`，然后将各目录一并传给 `rust-memory-report.py`。比较工具按输入摘要与供应方式配对，拒绝缓存回放、重复记录、漏页、遗漏文字、占位符泄漏、断开请求或资源策略不一致的数据。`--min-saving` 是这组回归的检查线。实际节省量见[结果](README.md)。
 
@@ -79,14 +94,14 @@ done
 
 ### 跳转链接
 
-下面的检查会核对有效的站内目标、外部网址及原文栏位置，另统计译文中编号和链接矩形的重合情况。`--strict-moved` 要求调整过位置的编号逐一命中。源文件的数字需要有可读编码。保留未选页可以检查跳往未翻译章节的链接。局部生成或同时输出单语的记录不可混入上面的全本双语内存对照。
+下面的检查会核对有效的站内目标、外部网址及原文栏位置，另统计译文中编号和链接矩形的重合情况。`--strict-moved` 要求调整过位置的编号逐一命中。`--strict-labels` 还核对没有移动的点击框，要求所有可辨认的编号、单字母附录标记和网址都命中。单个网址出现多次时逐条检查。不能唯一辨认的竖排或多行标签保留原位置，检查链接目标。保留未选页可以检查跳往未翻译章节的链接。局部生成或同时输出单语的记录不可混入上面的全本双语内存对照。
 
 ~~~bash
 "$PY" tests/native/rust-service-bench.py --rust "$BIN" --home "$H" --out "$D/references" \
-  --provider fixture --pages 2,12,59,63 --also-mono "$D/papers/9902004.pdf"
-"$PY" tests/native/rust-navigation.py "$D/papers/9902004.pdf" --pages 2,12,59,63 \
+  --provider fixture --pages 2,3,12,51,59,63 --also-mono "$D/papers/9902004.pdf"
+"$PY" tests/native/rust-navigation.py "$D/papers/9902004.pdf" --pages 2,3,12,51,59,63 \
   --mono "$D/references/1-rust/mono.pdf" --dual "$D/references/1-rust/dual.pdf" \
-  --strict-pixels --strict-moved --json "$D/navigation.json"
+  --strict-pixels --strict-labels --json "$D/navigation.json"
 ~~~
 
 ## 桌面后台与共享页
