@@ -1,4 +1,4 @@
-//! Internal reference labels (section numbers, equations, citations and
+//! Internal reference labels (sections, appendices, equations, citations and
 //! footnotes) are document data. Carry their original glyphs through the
 //! same protected placement path as formulas. Only report a new location
 //! if every glyph of the label was actually stamped together. Annotation
@@ -103,9 +103,11 @@ impl References {
             }
         }
 
-        static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^[\[(]?(?:[A-Za-z]\.)?[0-9]{1,7}(?:[.-][0-9]{1,7}){0,5}[a-z]?[\])]?$")
-                .unwrap()
+        static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"^[\[(]?(?:[A-Z]|(?:[A-Za-z]\.)?[0-9]{1,7}(?:[.-][0-9]{1,7}){0,5}[a-z]?)[\])]?$",
+            )
+            .unwrap()
         });
         let mut result = Self {
             page: [0., 0., crop[2] - crop[0], crop[3] - crop[1]],
@@ -116,7 +118,7 @@ impl References {
                 continue;
             }
             let label: String = keys.iter().map(|k| k.2).collect();
-            if !NUMBER.is_match(&label) {
+            if !IDENTIFIER.is_match(&label) {
                 continue;
             }
             if keys.iter().any(|k| result.owners.contains_key(k)) {

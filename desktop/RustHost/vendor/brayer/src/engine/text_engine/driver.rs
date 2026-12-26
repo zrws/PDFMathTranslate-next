@@ -950,14 +950,14 @@ mod tests {
     }
 
     #[test]
-    fn only_numeric_internal_labels_are_carried_as_exact_annotation_placements() {
+    fn equation_and_appendix_links_follow_stamped_glyphs_but_prose_and_web_links_do_not() {
         use crate::pdf::{Dictionary, Object};
         let mut doc = Document::new();
         let page = edit::new_page(&mut doc, 240., 130.).unwrap();
         let array = |v: [i64; 4]| Object::Array(v.into_iter().map(Object::Integer).collect());
         // Origin (10,120) in PDF coordinates; 10 pt wide characters.
         doc.get_dictionary_mut(page).unwrap().set("CropBox", array([10, 20, 210, 120]));
-        let link = |x, w, action: &str| {
+        let link = |x: i64, w: i64, action: &str| {
             let mut dict = Dictionary::new();
             dict.set("Subtype", Object::Name(b"Link".to_vec()));
             dict.set("Rect", array([10 + x, 99, 10 + x + w, 111]));
@@ -976,10 +976,10 @@ mod tests {
             link(0, 30, ""), // prose
             link(110, 20, "URI"),
             Object::Reference(internal),
-            link(140, 10, ""),
+            link(140, 10, ""), // Appendix A
         ]));
         doc.get_dictionary_mut(page).unwrap().set("Annots", Object::Reference(entries));
-        let span = make_test_span("See 12 and 23 4", 0., 10., 150., 20., 10., 18., false, 0, false, false);
+        let span = make_test_span("See 12 and 23 A", 0., 10., 150., 20., 10., 18., false, 0, false, false);
         let glyphs = span.at.iter().zip(&span.chars).map(|(&k,&bbox)| {
             (k, GlyphInfo { bbox, origin: (bbox[0], 18.), size: 10. })
         }).collect();
@@ -1009,7 +1009,7 @@ mod tests {
         let mut p = TextParagraph::new(vec![make_test_line(vec![span.clone()], 18.)], span.rect, false);
         rotated.protect(&mut p);
         p.ensure_read();
-        assert_eq!(p.text(), "See 12 and 23 4");
+        assert_eq!(p.text(), "See 12 and 23 A");
         rotated.stamped(&region, stamp);
         assert!(rotated.finish().is_empty());
     }

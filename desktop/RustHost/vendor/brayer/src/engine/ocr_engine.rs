@@ -38,7 +38,7 @@ use crate::{draw, font, geom, interp, metrics, rawdict};
 // ============================================================================
 
 /// Bump whenever identical inputs would produce different OCR output (part of chunk cache key).
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 
 /// Progress stage weights matching `ocr_engine._STAGES`.
 pub const STAGES: &[(&str, f64)] = &[

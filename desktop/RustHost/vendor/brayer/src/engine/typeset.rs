@@ -367,9 +367,18 @@ impl LineBreaks {
     }
 }
 
+/// ASCII boundary also admits a URL next to a translated Han character.
+/// The final class excludes trailing sentence punctuation.
+pub(crate) const WEB_ADDRESS: &str =
+    r"(?i:(?-u:\b)(?:https?://|www\.)[a-z0-9._~!$&'*+,;=:@/?%#-]*[a-z0-9_~/#%+=-])";
+
 /// Computes allowed UAX #14 line-break **character** indices for `chars`,
 /// stripping style marks before segmentation and translating curly quotes to full-width brackets.
 fn compute_breaks(chars: &[char]) -> HashSet<usize> {
+    breaks_for_width(chars, None)
+}
+
+fn breaks_for_width(chars: &[char], available: Option<(&[f32], f32)>) -> HashSet<usize> {
     let segmenter = line_segmenter();
     let mark_close = char::from_u32(MARK).expect("valid MARK scalar");
 
@@ -408,6 +417,27 @@ fn compute_breaks(chars: &[char]) -> HashSet<usize> {
             }
         }
         found.insert(end);
+    }
+
+    // UAX #14 permits a break just after "https://". On its own this
+    // leaves the scheme stranded on the previous line and breaks the PDF
+    // link's hit area. Protect addresses that fit the next full line.
+    // Longer addresses keep their natural opportunities before hard wrap.
+    if bare_translated.contains("://") || bare_translated.contains('.') {
+        static ADDRESS: OnceLock<regex::Regex> = OnceLock::new();
+        let re = ADDRESS.get_or_init(|| regex::Regex::new(WEB_ADDRESS).expect("URL syntax"));
+        for address in re.find_iter(&bare_translated) {
+            let start = kept_char_indices[byte_to_kept_pos[&address.start()]];
+            let end = 1 + kept_char_indices[byte_to_kept_pos[&address.end()] - 1];
+            if let Some((advances, width)) = available
+                && advances[start..end].iter().sum::<f32>() > width
+            {
+                continue;
+            }
+            for i in start + 1..end {
+                found.remove(&i);
+            }
+        }
     }
 
     found
@@ -708,7 +738,7 @@ pub fn wrap(
     }
 
     let widths = advances(text, face, size, boxes, faces);
-    let breaks = compute_breaks(&chars);
+    let breaks = breaks_for_width(&chars, Some((&widths, rest_width)));
     let mut starts: Vec<usize> = Vec::new();
     let mut start = 0usize;
 
@@ -1153,6 +1183,29 @@ mod tests {
         assert!(!breakable("abc", 0));
         assert!(!breakable("abc", 3));
         assert!(!breakable("abc", 100));
+    }
+
+    #[test]
+    fn printed_addresses_fit_as_one_link_or_wrap_normally_in_a_narrow_column() {
+        let face = test_face();
+        let url = "https://example.org/paper";
+        let lead = "测试内容";
+        let s = format!("{lead}{url}");
+        let first = length(&format!("{lead}https://"), &face, 10., None, None);
+        let full = length(url, &face, 10., None, None);
+        assert_eq!(wrap(&s, &face, 10., first, full + 1., None, None), [lead, url]);
+        let open = char::from_u32(MARK + 1).unwrap();
+        let close = char::from_u32(MARK).unwrap();
+        let styled = format!("{lead}{open}https://{close}example.org/paper");
+        assert!(breakable(&styled, 4));
+        assert!(!breakable(&styled, 13));
+        assert!(!breakable(&styled, 14));
+        let narrow = wrap(url, &face, 10., 52., 52., None, None);
+        assert!(narrow.len() > 1);
+        assert_eq!(narrow.concat(), url);
+        for part in narrow {
+            assert!(length(&part, &face, 10., None, None) <= 52.01);
+        }
     }
 
     #[test]

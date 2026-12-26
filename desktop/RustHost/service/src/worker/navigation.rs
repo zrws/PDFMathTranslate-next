@@ -1166,4 +1166,185 @@ mod tests {
         assert_eq!(links[2].get(b"Rect")?.as_array()?[0].as_float()?, 50.);
         Ok(())
     }
+
+    fn web_reference(uri: &str, label: &str, x: i64, y: i64) -> Dictionary {
+        let mut action = Dictionary::new();
+        action.set("S", Object::Name(b"URI".to_vec()));
+        action.set("URI", Object::string_literal(uri.as_bytes()));
+        let mut link = Dictionary::new();
+        link.set("Subtype", Object::Name(b"Link".to_vec()));
+        link.set("A", action);
+        link.set(
+            "Rect",
+            Object::Array(vec![
+                x.into(),
+                (y - 2).into(),
+                (x + 5 * label.len() as i64).into(),
+                (y + 8).into(),
+            ]),
+        );
+        link
+    }
+
+    #[test]
+    fn uri_labels_move_only_on_the_rendered_side_without_changing_actions() -> Result<()> {
+        for (url, printed) in [
+            ("https://example.org/a?q=1", "https://example.org/a?q=1"),
+            ("mailto:user+list@example.org", "user+list@example.org"),
+            ("https://arxiv.org/abs/quant-ph/9612043", "quant-ph/9612043"),
+            ("http://arxiv.org/abs/2401.01234v2", "2401.01234v2"),
+        ] {
+            let mut src = Document::new();
+            let page = reference_page(&mut src, 240., &format!("20 120 Td ({printed}) Tj"))?;
+            let link = web_reference(url, printed, 20, 120);
+            let mut ftp = web_reference("ftp://example.org/ignored", "ignored", 20, 50);
+            ftp.set("Subtype", Object::Name(b"Link".to_vec()));
+            src.get_dictionary_mut(page)?.set(
+                "Annots",
+                Object::Array(vec![ftp.into(), link.clone().into()]),
+            );
+            let mut out = Document::new();
+            let id = reference_page(
+                &mut out,
+                480.,
+                &format!("60 90 Td ({printed}) Tj 220 30 Td ({printed}) Tj"),
+            )?;
+            restore(
+                &src,
+                &[page],
+                &[1],
+                &mut out,
+                Layout {
+                    format: Format::Spread,
+                    translated_first: true,
+                    rendered: &[true],
+                    positions: &Positions::default(),
+                    cancel: &AtomicBool::new(false),
+                },
+            )?;
+            let annots = out.get_dictionary(id)?.get(b"Annots")?.as_array()?;
+            assert_eq!(annots.len(), 2);
+            for (i, entry) in annots.iter().enumerate() {
+                let d = out.dereference(entry)?.1.as_dict()?;
+                assert_eq!(d.get(b"A")?, link.get(b"A")?);
+                assert_eq!(
+                    d.get(b"Rect")?.as_array()?[0].as_float()?,
+                    if i == 0 { 60. } else { 260. }
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_urls_need_equal_counts_one_owner_and_clear_hit_areas() -> Result<()> {
+        let mut doc = Document::new();
+        let src = reference_page(
+            &mut doc,
+            220.,
+            "20 140 Td (math/9812106) Tj 0 -30 Td (math/9812106) Tj",
+        )?;
+        let dst = reference_page(
+            &mut doc,
+            220.,
+            "80 130 Td (math/9812106) Tj 10 -50 Td (math/9812106) Tj",
+        )?;
+        let place = Placement::new(dst, [0., 0., 220., 200.], [0., 0., 220., 200.]).unwrap();
+        let url = "https://arxiv.org/abs/math/9812106";
+        let old = [
+            web_reference(url, "math/9812106", 20, 110),
+            web_reference(url, "math/9812106", 20, 140),
+        ];
+        let mut moved = old.clone();
+        anchors::align(&doc, src, &doc, place, &mut moved, &[]);
+        assert_eq!(moved[0].get(b"Rect")?.as_array()?[0].as_float()?, 90.);
+        assert_eq!(moved[1].get(b"Rect")?.as_array()?[0].as_float()?, 80.);
+        let mut conflict = [
+            old[0].clone(),
+            web_reference("http://arxiv.org/abs/math/9812106", "math/9812106", 20, 140),
+        ];
+        let initial = conflict.clone();
+        anchors::align(&doc, src, &doc, place, &mut conflict, &[]);
+        assert_eq!(conflict, initial);
+        let mut one = old.clone();
+        let single = reference_page(&mut doc, 220., "90 80 Td (math/9812106) Tj")?;
+        anchors::align(
+            &doc,
+            src,
+            &doc,
+            Placement {
+                id: single,
+                ..place
+            },
+            &mut one,
+            &[],
+        );
+        assert_eq!(one, old);
+        let mut blocked = [old[0].clone(), old[1].clone(), reference(dst, 91, 80)];
+        anchors::align(&doc, src, &doc, place, &mut blocked, &[]);
+        assert_eq!(blocked[0], old[0]);
+        assert_eq!(blocked[1], moved[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn uri_substrings_substitutions_and_multiline_labels_stay_put() -> Result<()> {
+        let mut doc = Document::new();
+        for (url, label, text) in [
+            (
+                "https://e.test",
+                "https://e.test",
+                "(https://e.test.evil) Tj",
+            ),
+            ("https://e.test", "https://e.test", "(https://e.test/a) Tj"),
+            ("https://e.test", "https://e.test", "(https://e.test?x) Tj"),
+            (
+                "https://e.test",
+                "https://e.test",
+                "(https://e.test) Tj 0 20 Td (https://e.test) Tj",
+            ),
+            (
+                "https://e.test",
+                "https://e.test",
+                "(https://) Tj 0 -12 Td (e.test) Tj",
+            ),
+            (
+                "https://e.test",
+                "https://e.test",
+                "(https://) Tj 50 0 Td (e.test) Tj",
+            ),
+            (
+                "https://e.test",
+                "https://e.test",
+                "3 Tr (https://e.test) Tj",
+            ),
+            (
+                "https://e.test",
+                "https://e.test",
+                "1 g (https://e.test) Tj",
+            ),
+            ("https://e.test", "click here", "(click here) Tj"),
+            ("mailto:a@b.org", "a@b.org", "(ba@b.org) Tj"),
+            (
+                "https://arxiv.org.bad/abs/math/9812106",
+                "math/9812106",
+                "(math/9812106) Tj",
+            ),
+            (
+                "https://arxiv.org/abs/math/9812106",
+                "math/9812106",
+                "(math/9812106v2) Tj",
+            ),
+            ("ftp://e.test", "ftp://e.test", "(ftp://e.test) Tj"),
+        ] {
+            let src = reference_page(&mut doc, 220., &format!("20 120 Td ({label}) Tj"))?;
+            let dst = reference_page(&mut doc, 220., &format!("80 80 Td {text}"))?;
+            let place = Placement::new(dst, [0., 0., 220., 200.], [0., 0., 220., 200.]).unwrap();
+            let old = [web_reference(url, label, 20, 120)];
+            let mut links = old.clone();
+            anchors::align(&doc, src, &doc, place, &mut links, &[]);
+            assert_eq!(links, old, "{text}");
+        }
+        Ok(())
+    }
 }

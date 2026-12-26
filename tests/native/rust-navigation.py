@@ -5,13 +5,15 @@
 
 Tested with PyMuPDF 1.25.2. --pages accepts either a full output or only the selected pages.
 Check structure, original link areas, URI policy and destinations on every side.
-Report numbered-reference hit rates separately for each output. OCR, unusual font
+Report numbered-reference and visible URI hit rates separately for each output. OCR, unusual font
 encodings and changed wording make a fixed hit-rate threshold unsafe on arbitrary
-papers. --strict-moved and --strict-pixels enable additional checks on fixtures.
+papers. --strict-labels also checks labels whose rectangles never moved.
+Use --strict-pixels to compare the original side of a known fixture.
 """
 
 import argparse
 import hashlib
+import itertools
 import json
 import re
 from collections import Counter, defaultdict
@@ -22,7 +24,9 @@ from pathlib import Path
 import pymupdf as pdf
 
 EPS = 0.01
-REF = re.compile(r"(?:\d+|[A-Z])(?:\.\d+)*")
+REF = re.compile(
+    r"[\[(]?(?:[A-Z]|(?:[A-Za-z]\.)?[0-9]{1,7}(?:[.-][0-9]{1,7}){0,5}[a-z]?)[\])]?"
+)
 DEST = re.compile(r"\[(\d+)\s+\d+\s+R\s*/(XYZ|FitR|FitB?[HV]?)\s*([^\]]*)\]")
 
 
@@ -59,15 +63,18 @@ def text_index(page):
     for span in page.get_texttrace():
         if span["type"] not in (0, 1) or span["opacity"] < 0.5:
             continue
-        for u, _, _, (x0, y0, x1, y1) in span["chars"]:
+        horizontal = near(span["dir"], (1, 0))
+        for u, _, (_, baseline), (x0, y0, x1, y1) in span["chars"]:
             c = chr(u) if 0 <= u <= 0x10FFFF else "?"
             if not c.isspace():
                 x, y = (x0 + x1) / 2, (y0 + y1) / 2
-                rows[int(y)].append((x, y, c))
+                rows[int(y)].append(
+                    (x, y, c, x0, x1, baseline, span["size"], horizontal)
+                )
     return rows
 
 
-def label(rows, box):
+def inside(rows, box):
     found = []
     for line in range(int(box.y0), int(box.y1) + 1):
         found.extend(
@@ -75,7 +82,40 @@ def label(rows, box):
             for g in rows.get(line, ())
             if box.x0 <= g[0] <= box.x1 and box.y0 <= g[1] <= box.y1
         )
-    return "".join(g[2] for g in sorted(found))
+    return sorted(found)
+
+
+def label(rows, box):
+    return "".join(g[2] for g in inside(rows, box))
+
+
+def visible_url(rows, box, uri):
+    # A URL substring alone is not a safe reason to move an external link.
+    glyphs = inside(rows, box)
+    if not glyphs or len(glyphs) > 1024:
+        return ""
+    text = "".join(g[2] for g in glyphs)
+    if not text.isascii() or not text.isprintable():
+        return ""
+    if text != uri:
+        alias = re.fullmatch(
+            r"(?i:mailto:)([a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+)", uri
+        ) or re.fullmatch(
+            r"(?i:https?://arxiv\.org)/abs/((?:[a-zA-Z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})(?:v[1-9][0-9]*)?)",
+            uri,
+        )
+        if not alias or alias[1] != text:
+            return ""
+    base, em = glyphs[0][5:7]
+    if not all(
+        g[7] and abs(g[5] - base) < 0.16 and abs(g[6] - em) < 0.04 * em for g in glyphs
+    ):
+        return ""
+    if not all(
+        -0.14 * em < b[3] - a[4] < 0.18 * em for a, b in itertools.pairwise(glyphs)
+    ):
+        return ""
+    return text
 
 
 def pixels(page, box):
@@ -164,11 +204,10 @@ def anchors(page, names, refs, bounds):
                 continue
             k, raw = get("A/D")
         links.append(Anchor(box, *target(k, raw, names, refs, bounds), ordinal=ordinal))
-    if any(a.target for a in links):
+    if links:
         rows = text_index(page)
         for a in links:
-            if a.target:
-                a.text = label(rows, a.box)
+            a.text = label(rows, a.box) if a.target else visible_url(rows, a.box, a.uri)
     return links, blocked
 
 
@@ -202,6 +241,7 @@ class Output:
             moved_hits=0,
         )
         self.examples = []
+        self.unmatched = []
         self.by_page = {}
 
     def inspect(self, number, bounds, links, blocked, original_digest):
@@ -211,6 +251,7 @@ class Output:
         c["omitted_target"] = len(links) - len(expected)
         c["internal"] = sum(a.target is not None for a in expected)
         c["uri"] = len(expected) - c["internal"]
+        c["uri_labelled"] = sum(a.uri is not None and bool(a.text) for a in expected)
         spread = self.dual and self.step == 1
         for j in range(self.step):
             page = self.doc[self.index[number] + j]
@@ -224,7 +265,7 @@ class Output:
                 raw == len(actual) == len(expected) * (2 if spread else 1),
                 "link count mismatch",
             )
-            rows = text_index(page) if c["internal"] else {}
+            rows = text_index(page) if expected else {}
             for side in range(2) if spread else [j]:
                 translated = not self.dual or self.first == (side == 0)
                 x = side * w if spread else 0
@@ -240,11 +281,28 @@ class Output:
                     require(near(box, box & area), "link outside page or on wrong side")
                     if a.target is None:
                         require(
-                            found["kind"] == pdf.LINK_URI
-                            and found.get("uri") == a.uri
-                            and near(origin, box),
+                            found["kind"] == pdf.LINK_URI and found.get("uri") == a.uri,
                             "URI changed",
                         )
+                        moved = not near(origin, box)
+                        if not translated:
+                            require(not moved, "source URI area changed")
+                            continue
+                        hit = bool(a.text) and visible_url(rows, box, a.uri) == a.text
+                        c["uri_hits"] += int(hit)
+                        if a.text and not hit and len(self.unmatched) < 10:
+                            self.unmatched.append([number, a.ordinal, "uri"])
+                        c["uri_moved"] += int(moved)
+                        if moved:
+                            require(hit, f"moved URI label mismatch at link {i}")
+                            require(
+                                not any(
+                                    (box & other["from"]).get_area() > EPS
+                                    for other in actual
+                                    if other is not found
+                                ),
+                                f"moved URI overlaps another link at {i}",
+                            )
                         continue
                     target_x = (bounds[a.target][0] * side if spread else 0) + a.point[
                         0
@@ -273,6 +331,8 @@ class Output:
                     got = label(rows, box)
                     hit = a.text == got
                     c["numbered_hits"] += int(hit)
+                    if not hit and len(self.unmatched) < 10:
+                        self.unmatched.append([number, a.ordinal, "reference"])
                     c["empty"] += int(not got)
                     c["moved_numbered"] += int(moved)
                     c["moved_hits"] += int(moved and hit)
@@ -296,6 +356,7 @@ class Output:
             "output_pages": len(self.doc),
             "counts": dict(self.c),
             "moved_miss_examples": self.examples,
+            "unmatched_labels": self.unmatched,
             "per_source_page": self.by_page,
         }
 
@@ -353,6 +414,12 @@ def run(args):
                     out.c["moved_numbered"] == out.c["moved_hits"],
                     "moved numbered label mismatch",
                 )
+            if args.strict_labels:
+                require(
+                    out.c["numbered"] == out.c["numbered_hits"]
+                    and out.c["uri_labelled"] == out.c["uri_hits"],
+                    f"{out.tag} unmatched printed labels at {out.unmatched}",
+                )
             if args.strict_pixels and out.dual:
                 require(
                     out.c["source_pixel_match"] == len(pages),
@@ -380,6 +447,11 @@ if __name__ == "__main__":
         "--strict-moved",
         action="store_true",
         help="require every moved numbered link to match the printed source label",
+    )
+    parser.add_argument(
+        "--strict-labels",
+        action="store_true",
+        help="require every readable number, appendix and URI to remain clickable",
     )
     parser.add_argument(
         "--strict-pixels",

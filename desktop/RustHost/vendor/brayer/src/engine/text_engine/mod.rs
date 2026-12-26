@@ -71,7 +71,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 41;
+pub const VERSION: u32 = 42;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[
@@ -304,18 +304,18 @@ fn identifier_re() -> &'static Regex {
     // in proportional prose. A general translator can normalize or repeat
     // their numbers. Do not include sentence punctuation in a URL.
     RE.get_or_init(|| {
-        Regex::new(concat!(
+        Regex::new(&[
             // Marker-looking source text is data, even when its number
             // happens to be the index of a generated formula or style.
             r"\{\s*v\s*\d+\s*\}|\{\{\s*\d+\s*\}\}",
             r"|<\s*/?\s*s\s*\d+\s*>",
             r#"|<\s*style\s+id\s*=\s*['"]\s*\d+\s*['"]\s*>|<\s*/\s*style\s*>"#,
-            r"|(?i:\b(?:https?://|www\.)[a-z0-9._~!$&'*+,;=:@/?%#-]*[a-z0-9_~/#%+=-])",
+            "|", typeset::WEB_ADDRESS,
             r"|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
             r"|\([0-9]{1,4}(?:\.[0-9]{1,4}){0,3}[a-z]?\)",
             r"|\[[0-9]{1,5}(?:\s*[,;–—-]\s*[0-9]{1,5})*\]",
             r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b",
-        ))
+        ].concat())
         .expect("identifier regex")
     })
 }
