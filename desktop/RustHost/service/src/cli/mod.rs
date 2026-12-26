@@ -174,8 +174,7 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
         return control::web(home, &root, raw).await;
     }
     let inputs = collect(home, &basic["input_files"])?;
-    let model = settings::model(raw)?;
-    drop(options.config);
+    let model = command_line_model(options.config, env::var_os("OPENAI_BASE_URL").as_deref())?;
     dispatch_model(
         home,
         inputs,
@@ -186,6 +185,26 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
         cancel,
     )
     .await
+}
+
+/// Match the Python SDK's base_url=None fallback only for direct CLI jobs.
+/// Run after CLI / PDF2ZH_* / TOML / profile selection and before validation
+/// and cache scoping. A web profile or a JSON caller owns its own endpoints.
+fn command_line_model(mut raw: Value, openai_base: Option<&std::ffi::OsStr>) -> Result<Value> {
+    if let Some(base) = openai_base {
+        for prefix in ["", "term_"] {
+            let section = format!("{prefix}openai_detail");
+            let key = format!("{prefix}openai_base_url");
+            if raw[format!("{prefix}openai")] == true && raw[&section][&key].is_null() {
+                let endpoint = base
+                    .to_str()
+                    .filter(|value| !value.is_empty() && value.trim() == *value)
+                    .context("OPENAI_BASE_URL 不是有效的 HTTP(S) 地址。")?;
+                raw[section][key] = json!(endpoint);
+            }
+        }
+    }
+    settings::model(&raw)
 }
 
 /// An explicit desktop budget limits both channels. Without one, Python's
@@ -652,6 +671,47 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn openai_sdk_default_only_fills_omitted_cli_endpoints() -> Result<()> {
+        let raw = json!({
+            "openai":true, "openai_detail":{"openai_api_key":"dummy-main"},
+            "term_openai":true,"term_openai_detail":{"term_openai_api_key":"dummy-terms",
+                "term_openai_base_url":"https://explicit.invalid/v1"}
+        });
+        let main = "translate_engine_settings";
+        let terms = "term_extraction_engine_settings";
+        let url = "openai_base_url";
+        let gateway = "http://127.0.0.1:9876/v1";
+        let model = command_line_model(raw.clone(), Some(gateway.as_ref()))?;
+        assert_eq!(model[main][url], gateway);
+        assert_eq!(model[terms][url], "https://explicit.invalid/v1");
+        assert_eq!(
+            command_line_model(raw.clone(), None)?[main][url],
+            "https://api.openai.com/v1"
+        );
+        for invalid in [
+            "",
+            "  ",
+            "file:///tmp",
+            "https://user:secret@bad.invalid/v1",
+        ] {
+            let err = command_line_model(raw.clone(), Some(invalid.as_ref())).unwrap_err();
+            assert!(!format!("{err:#}").contains("secret"));
+        }
+        let mut terms_only = raw;
+        terms_only["openai_detail"]["openai_base_url"] = json!("https://configured.invalid/v1");
+        terms_only["term_openai_detail"]["term_openai_base_url"] = Value::Null;
+        let model = command_line_model(terms_only, Some(gateway.as_ref()))?;
+        assert_eq!(model[main][url], "https://configured.invalid/v1");
+        assert_eq!(model[terms][url], gateway);
+        let other = json!({"deepseek":true,"deepseek_detail":{"deepseek_api_key":"dummy-other"}});
+        assert_eq!(
+            command_line_model(other.clone(), Some("invalid".as_ref()))?,
+            settings::model(&other)?
+        );
+        Ok(())
+    }
+
     #[test]
     fn larger_term_budgets_do_not_raise_body_parallelism() -> Result<()> {
         let model = json!({"translation":{"qps":3,"term_qps":12,"term_pool_max_workers":24}});

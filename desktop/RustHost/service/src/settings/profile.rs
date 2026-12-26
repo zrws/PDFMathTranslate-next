@@ -63,6 +63,32 @@ pub(super) fn base_url(e: &Engine, raw: &str) -> Result<String> {
         ensure!(raw.is_empty(), MSG);
         return Ok(e.default_url.to_owned());
     }
+    // ollama.Client accepts a bare host, bracketed IPv6 or :port. Only
+    // scheme-less addresses default to port 11434. Keep explicit :80 and
+    // paths intact and pass the result through the normal URL checks.
+    let expanded;
+    if e.name == "Ollama" && !base.contains("://") {
+        let (authority, path) = base.split_at(base.find('/').unwrap_or(base.len()));
+        ensure!(!authority.is_empty(), MSG);
+        let host = if authority.starts_with(':') {
+            "127.0.0.1"
+        } else {
+            ""
+        };
+        let port = if !authority.contains(':') || authority.ends_with(']') {
+            ":11434"
+        } else {
+            ensure!(
+                authority
+                    .rsplit_once(':')
+                    .is_some_and(|(_, port)| { port.parse::<u16>().is_ok_and(|n| n > 0) }),
+                MSG
+            );
+            ""
+        };
+        expanded = format!("http://{host}{authority}{port}{path}");
+        base = &expanded;
+    }
     let url = http_endpoint(base)?;
     let normalized = url.as_str().trim_end_matches('/');
     ensure!(

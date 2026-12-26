@@ -63,6 +63,22 @@ enum Protocol {
     Dify,
 }
 
+impl Protocol {
+    fn timeout_seconds(&self, configured: Option<f64>) -> f64 {
+        configured.unwrap_or(match self {
+            // Match the OpenAI SDK default. Local CPU inference on Ollama
+            // can also take minutes and still needs a cancellable deadline.
+            Self::Chat {
+                xinference: false, ..
+            }
+            | Self::QwenMt { .. }
+            | Self::Ollama { .. } => 600.0,
+            Self::Free { .. } => 100.0,
+            _ => 60.0,
+        })
+    }
+}
+
 fn field<'a>(detail: &'a Value, key: &str, default: &'a str) -> &'a str {
     detail[key]
         .as_str()
@@ -133,7 +149,7 @@ impl Network {
         let to = language::map(service, target, true)?;
         let mut models = vec![String::new()];
         let mut key = String::new();
-        let mut timeout = 60.0;
+        let mut timeout = None;
         let (url, protocol) =
             if let Some(provider) = PROVIDERS.iter().find(|p| p.provider_type == service) {
                 let engine = resolve(
@@ -153,7 +169,7 @@ impl Network {
                 let session = (url.host_str() == Some("opencode.ai"))
                     .then(|| format!("pdfmathtranslate-{}", Uuid::new_v4().simple()));
                 key = engine.api_key;
-                timeout = engine.timeout.unwrap_or(600.0);
+                timeout = engine.timeout;
                 ensure!(!engine.model.is_empty(), "请选择翻译模型。");
                 models[0] = engine.model;
                 let mut options = Value::Object(engine.extra_body);
@@ -355,7 +371,7 @@ impl Network {
                 && (key.len() < 8 || !m.contains(&key))),
             "请检查模型名称。"
         );
-        let client = client(&url, timeout)?;
+        let client = client(&url, protocol.timeout_seconds(timeout))?;
         Ok((
             Self {
                 client,

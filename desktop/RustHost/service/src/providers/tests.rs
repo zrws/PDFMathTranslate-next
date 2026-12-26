@@ -736,6 +736,70 @@ fn plain_machine_segments_reuse_only_matching_models_and_options() {
 }
 
 #[test]
+fn ollama_sdk_bare_hosts_are_validated_before_cache_and_dispatch() {
+    let detail = |host: &str| {
+        settings(json!({
+            "translate_engine_type":"Ollama", "ollama_host":host, "ollama_model":"local"
+        }))
+    };
+    for (raw, expected) in [
+        ("localhost", "http://localhost:11434"),
+        (
+            "model.internal/gateway/",
+            "http://model.internal:11434/gateway",
+        ),
+        ("127.0.0.1:80", "http://127.0.0.1"),
+        (":5111", "http://127.0.0.1:5111"),
+        ("[::1]", "http://[::1]:11434"),
+        ("[::1]:5111/proxy", "http://[::1]:5111/proxy"),
+        ("https://model.invalid", "https://model.invalid"),
+    ] {
+        let mut config = detail(raw);
+        crate::settings::validate_model(&mut config).unwrap();
+        assert_eq!(config["translate_engine_settings"]["ollama_host"], expected);
+    }
+    for raw in [
+        "/missing-host",
+        "//other.invalid",
+        "key@host",
+        "host:1?key=test",
+        "host#fragment",
+        "host:0",
+        "host:",
+        "host:65536",
+        "file:///tmp",
+        "bad host",
+        "http:/host",
+    ] {
+        assert!(
+            crate::settings::validate_model(&mut detail(raw)).is_err(),
+            "{raw}"
+        );
+    }
+    let mut other = settings(json!({
+        "translate_engine_type":"OpenAI","openai_api_key":"test","openai_base_url":"host:11434"
+    }));
+    assert!(crate::settings::validate_model(&mut other).is_err());
+    let first = Mock::answer(r#"{"message":{"content":"第一台"},"done":true}"#);
+    let second = Mock::answer(r#"{"message":{"content":"第二台"},"done":true}"#);
+    let home = TempDir::new().unwrap();
+    for (host, expected) in [
+        (first.base.trim_start_matches("http://"), "第一台"),
+        (first.base.as_str(), "第一台"),
+        (second.base.trim_start_matches("http://"), "第二台"),
+    ] {
+        let mut config = detail(host);
+        config["translation"]["ignore_cache"] = json!(false);
+        crate::settings::validate_model(&mut config).unwrap();
+        let (adapter, _) = backend_at(&config, &Value::Null, home.path());
+        assert_eq!(adapter.translate("example", false).unwrap(), expected);
+    }
+    assert_eq!(first.next().uri.path(), "/api/chat");
+    assert_eq!(second.next().uri.path(), "/api/chat");
+    assert_eq!(first.seen.try_iter().count(), 0);
+}
+
+#[test]
 fn ollama_cache_distinguishes_different_effective_completion_limits() {
     let server = Mock::answer(r#"{"message":{"content":"译文"},"done":true}"#);
     let home = TempDir::new().unwrap();
@@ -756,6 +820,58 @@ fn ollama_cache_distinguishes_different_effective_completion_limits() {
     assert_eq!(text["options"]["num_predict"], 40);
     assert_eq!(raw["options"]["num_predict"], prompt.chars().count() * 5);
     assert_eq!(server.seen.try_iter().count(), 0);
+}
+
+#[test]
+fn truncated_or_refused_completions_report_usage_without_caching_text() {
+    let server = Mock::new(|i, _| {
+        let mut value: Value = serde_json::from_str(&completion("ok")).unwrap();
+        let choice = &mut value["choices"][0];
+        match i {
+            0 => choice["finish_reason"] = json!("length"),
+            1 => choice["message"]["refusal"] = json!("refused"),
+            2 => choice["message"]["content"] = Value::Null,
+            3 => choice["message"]["content"] = json!("<think>unfinished"),
+            _ => {}
+        }
+        response(200, value.to_string())
+    });
+    let home = TempDir::new().unwrap();
+    let mut config = server.openai();
+    config["translation"]["ignore_cache"] = json!(false);
+    let (adapter, events) = backend_at(&config, &Value::Null, home.path());
+    for i in 1..=4 {
+        assert!(adapter.translate("same source", false).is_err());
+        let event = events.try_recv().unwrap();
+        assert_eq!(event["status"], "error");
+        assert_eq!(event["code"], "invalid_response");
+        assert_eq!(event["input_tokens"], 7);
+        assert_eq!(event["output_tokens"], 3);
+        assert_eq!(adapter.token_usage().total, i * 10);
+    }
+    for _ in 0..2 {
+        assert_eq!(adapter.translate("same source", false).unwrap(), "ok");
+    }
+    assert_eq!(server.seen.try_iter().count(), 5);
+    let usage = adapter.token_usage();
+    assert_eq!(
+        (usage.prompt, usage.completion, usage.total, usage.cached),
+        (35, 15, 50, 10)
+    );
+
+    let terms = Mock::answer(
+        r#"{"message":{"content":"[]"},"done_reason":"length","prompt_eval_count":8,"eval_count":1}"#,
+    );
+    config["translation"]["no_auto_extract_glossary"] = json!(false);
+    config["term_extraction_engine_settings"] = json!({"translate_engine_type":"Ollama","ollama_host":terms.base,"ollama_model":"term-model"});
+    let (adapter, events) = backend_at(&config, &Value::Null, home.path());
+    assert!(adapter.llm_translate_terms("extract", false).is_err());
+    let event = events.try_recv().unwrap();
+    assert_eq!(event["kind"], "terminology");
+    assert_eq!(event["status"], "error");
+    assert_eq!(event["input_tokens"], 8);
+    assert_eq!(event["output_tokens"], 1);
+    assert_eq!(adapter.token_usage().total, 9);
 }
 
 #[test]

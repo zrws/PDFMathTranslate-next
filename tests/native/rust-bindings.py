@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -215,6 +216,28 @@ def check_profiles():
     print("Checked all 24 providers before and after Python validation.")
 
 
+def check_openai_sdk_endpoint_cache(api, server):
+    """Same service, language, model and prompt, two loopback gateway paths."""
+    from pdf2zh_next._protocol import native_settings
+
+    calls = len(server.calls)
+    for name in ("body", "body", "terms"):
+        gateway = f"http://127.0.0.1:{server.server_port}/{name}/v1"
+        settings = api.SettingsModel(
+            translate_engine_settings=api.OpenAISettings(openai_api_key="test-" + name)
+        )
+        with patch.dict(os.environ, OPENAI_BASE_URL=gateway):
+            engine = native_settings(settings)["translate_engine_settings"]
+            assert engine["openai_base_url"] == gateway
+            with api.NativeTranslator(settings) as tr:
+                result = tr.translate("same source for two gateway paths")
+                if name == "body":
+                    assert result == "这是译文。"
+                else:
+                    assert json.loads(result)[0]["tgt"] == "边界条件"
+    assert [name for name, _ in server.calls[calls:]] == ["body", "terms"]
+
+
 def exercise(server, tmp, legacy):
     import pdf2zh_next as api
 
@@ -291,6 +314,7 @@ def exercise(server, tmp, legacy):
                 server.release.set()
     assert "babeldoc" not in sys.modules
     check_translator_factories(api, settings, server)
+    check_openai_sdk_endpoint_cache(api, server)
     if legacy:
         import pymupdf
         from babeldoc.format.pdf.translation_config import (

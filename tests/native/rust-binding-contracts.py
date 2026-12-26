@@ -160,6 +160,48 @@ class Contracts(unittest.TestCase):
         body = request["settings"]["translate_engine_settings"]
         self.assertEqual(body["openai_base_url"], main.openai_base_url)
 
+    def test_openai_sdk_default_only_applies_to_unspecified_openai_settings(self):
+        gateway = "http://127.0.0.1:9876/custom/v1"
+        explicit = "https://explicit.invalid/v1"
+        default = api.OpenAISettings(openai_api_key="dummy-key")
+        other = api.OpenAISettings(
+            openai_api_key="dummy-other", openai_base_url=explicit
+        )
+
+        def endpoints(main, terms):
+            settings = api.SettingsModel(
+                translate_engine_settings=main, term_extraction_engine_settings=terms
+            )
+            data = api.create_native_request(settings, self.file)["settings"]
+            return (
+                data["translate_engine_settings"]["openai_base_url"],
+                data["term_extraction_engine_settings"]["openai_base_url"],
+            )
+
+        with patch.dict(os.environ, OPENAI_BASE_URL=gateway):
+            self.assertEqual(endpoints(default, other), (gateway, explicit))
+            self.assertEqual(endpoints(other, default), (explicit, gateway))
+            self.assertIsNone(default.openai_base_url)
+            data = api.create_native_request(self.settings, self.file)["settings"]
+            self.assertNotIn(gateway, str(data))
+            self.assertEqual(
+                data["translate_engine_settings"]["translate_engine_type"], "DeepSeek"
+            )
+            del os.environ["OPENAI_BASE_URL"]
+            self.assertEqual(endpoints(default, other), (None, explicit))
+        for value in (
+            "",
+            " ",
+            "file:///tmp",
+            "https://key:secret@host/v1",
+            "https://host?key=secret",
+        ):
+            with patch.dict(os.environ, OPENAI_BASE_URL=value):
+                self.assertEqual(endpoints(other, other), (explicit, explicit))
+                with self.assertRaisesRegex(ValueError, "OPENAI_BASE_URL") as caught:
+                    endpoints(other, default)
+                self.assertNotIn("secret", str(caught.exception))
+
     def test_reader_drops_large_frames_while_waiting_and_idle(self):
         self.mode.write_text("memory")
         value = "x" * 2**21

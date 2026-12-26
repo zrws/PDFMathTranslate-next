@@ -1,8 +1,10 @@
 """Bounded JSON requests shared by the two native subprocess interfaces."""
 
 import json
+import os
+from urllib.parse import urlsplit
 
-from .config.translate_engine_model import DeepSeekSettings
+from .config.translate_engine_model import DeepSeekSettings, OpenAISettings
 
 MAX_FRAME = 16 * 1024 * 1024
 
@@ -14,6 +16,31 @@ def encoded(value):
     return data + b"\n"
 
 
+def _openai_endpoint():
+    """Resolve the old SDK default before Rust selects a cache namespace."""
+    value = os.environ.get("OPENAI_BASE_URL")
+    if value is None:
+        return None
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in {"http", "https"}
+            and url.hostname
+            and url.username is None
+            and url.password is None
+            and url.port != 0
+            and not any(c in value for c in "\\?#")
+            and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+        ):
+            return value
+    except ValueError:
+        pass
+    # Never log a rejected URL or silently send a proxy key to the default host.
+    raise ValueError(
+        "Invalid OPENAI_BASE_URL. Use an HTTP(S) endpoint without credentials."
+    )
+
+
 def native_settings(settings):
     # Batch callers may configure thousands of files. Each request carries
     # exactly one path outside the model, and text requests carry none.
@@ -23,6 +50,10 @@ def native_settings(settings):
         engine = getattr(settings, key)
         extra = getattr(engine, "_openai_extra_body", None)
         if not extra:
+            # Like openai.OpenAI(base_url=None), only for a native OpenAI
+            # profile. Never override an explicit gateway or another provider.
+            if isinstance(engine, OpenAISettings) and engine.openai_base_url is None:
+                model[key]["openai_base_url"] = _openai_endpoint()
             continue
         # SettingsModel.validate_settings transforms DeepSeek into OpenAI,
         # whose Pydantic private thinking flags disappear from model_dump.

@@ -105,7 +105,7 @@ impl Program {
         if self.claude {
             return claude_response(text);
         }
-        Reply::text(text)
+        Ok(Reply::text(text))
     }
 
     async fn run(&self, args: &[String], input: &[u8]) -> Result<Vec<u8>, Failure> {
@@ -188,7 +188,9 @@ fn claude_response(text: &str) -> Result<Reply, Failure> {
                 }
             }
             Some("text") => translated.push_str(chunk["text"].as_str().unwrap_or("")),
-            Some("result") if chunk["is_error"] == true => return Err(Failure::Command),
+            Some("result") if chunk["is_error"] == true => {
+                return Ok(Reply::observed(Err(Failure::Command), &chunk));
+            }
             Some("result") => result = chunk,
             _ => {}
         }
@@ -196,5 +198,5 @@ fn claude_response(text: &str) -> Result<Reply, Failure> {
     if translated.trim().is_empty() {
         translated = result["result"].as_str().unwrap_or_default().to_owned();
     }
-    Ok(Reply::text(&translated)?.with_usage(&result))
+    Ok(Reply::observed(Ok(&translated), &result))
 }

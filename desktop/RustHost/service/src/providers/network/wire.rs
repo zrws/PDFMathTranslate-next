@@ -86,28 +86,30 @@ fn text(value: &Value) -> Result<&str, Failure> {
     value.as_str().ok_or(Failure::Invalid)
 }
 
-fn model_reply(content: &str, data: &Value) -> Result<Reply, Failure> {
-    let clean = match content.trim_start().strip_prefix("<think>") {
-        Some(after) => after.split_once("</think>").ok_or(Failure::Invalid)?.1,
-        None => content,
-    };
-    Ok(Reply::text(clean)?.with_usage(data))
+fn visible(content: &str) -> Result<&str, Failure> {
+    match content.trim_start().strip_prefix("<think>") {
+        Some(after) => after
+            .split_once("</think>")
+            .map(|(_, text)| text)
+            .ok_or(Failure::Invalid),
+        None => Ok(content),
+    }
 }
 
-fn choice(data: &Value, xinference: bool) -> Result<Reply, Failure> {
+fn choice(data: &Value, xinference: bool) -> Reply {
     let choice = &data["choices"][0];
     if matches!(
         choice["finish_reason"].as_str(),
         Some("length" | "content_filter" | "tool_calls" | "function_call")
     ) || !choice["message"]["refusal"].is_null()
     {
-        return Err(Failure::Invalid);
+        return Reply::observed(Err(Failure::Invalid), data);
     }
-    let content = text(&choice["message"]["content"])?;
-    if xinference {
-        return model_reply(&content.replace("<end_of_turn>", ""), data);
+    let content = text(&choice["message"]["content"]);
+    if xinference && let Ok(content) = content {
+        return Reply::observed(visible(&content.replace("<end_of_turn>", "")), data);
     }
-    model_reply(content, data)
+    Reply::observed(content.and_then(visible), data)
 }
 
 impl Input {
@@ -156,11 +158,16 @@ impl Network {
         model: &str,
         input: &Input,
     ) -> Result<Reply, Failure> {
-        let reply = self.send(model, input).await?;
+        let mut reply = self.send(model, input).await?;
         // A misconfigured reverse proxy may return a reflected request as
         // its answer. Never write a credential into a PDF or the cache.
-        if self.key.len() >= 8 && reply.text.contains(self.key.as_str()) {
-            return Err(Failure::Invalid);
+        if self.key.len() >= 8
+            && reply
+                .text
+                .as_ref()
+                .is_ok_and(|text| text.contains(self.key.as_str()))
+        {
+            reply.text = Err(Failure::Invalid);
         }
         Ok(reply)
     }
@@ -204,7 +211,7 @@ impl Network {
                 if let Some(id) = session {
                     req = req.header("x-opencode-session", id);
                 }
-                choice(&request(req.json(&body)).await?, *xinference)
+                Ok(choice(&request(req.json(&body)).await?, *xinference))
             }
             Protocol::Ollama { .. } => {
                 let size = input.num_predict.ok_or(Failure::Invalid)?;
@@ -213,10 +220,12 @@ impl Network {
                     "options":{"temperature":0,"num_predict":size},
                 });
                 let data = request(post().json(&body)).await?;
-                if data["done_reason"] == "length" || data["done"] == false {
-                    return Err(Failure::Invalid);
-                }
-                model_reply(text(&data["message"]["content"])?, &data)
+                let content = if data["done_reason"] == "length" || data["done"] == false {
+                    Err(Failure::Invalid)
+                } else {
+                    text(&data["message"]["content"]).and_then(visible)
+                };
+                Ok(Reply::observed(content, &data))
             }
             Protocol::Free {
                 json_mode,
@@ -229,14 +238,17 @@ impl Network {
                     body["requestJsonMode"] = json!(true);
                 }
                 let data = request(self.client.post(endpoint.url.clone()).json(&body)).await?;
-                model_reply(text(&data["content"])?, &data)
+                Ok(Reply::observed(
+                    text(&data["content"]).and_then(visible),
+                    &data,
+                ))
             }
             Protocol::QwenMt { domains } => {
                 let data = request(post().bearer_auth(&self.key).json(&json!({
                     "messages":input.messages(), "model":model,"temperature":0,
                     "translation_options":{"source_lang":self.from,"target_lang":self.to,"domains":domains},
                 }))).await?;
-                choice(&data, false)
+                Ok(choice(&data, false))
             }
             Protocol::Azure => {
                 let mut req = post()
@@ -247,7 +259,7 @@ impl Network {
                     req = req.query(&[("from", &self.from)]);
                 }
                 let data = request(req.json(&json!([{"Text":user}]))).await?;
-                Reply::text(text(&data[0]["translations"][0]["text"])?)
+                Ok(Reply::text(text(&data[0]["translations"][0]["text"])?))
             }
             Protocol::DeepL => {
                 let mut body = json!({"text":[user],"target_lang":self.to});
@@ -264,14 +276,14 @@ impl Network {
                     Failure::Http(456, _) => Failure::Http(402, None),
                     other => other,
                 })?;
-                Reply::text(text(&data["translations"][0]["text"])?)
+                Ok(Reply::text(text(&data["translations"][0]["text"])?))
             }
             Protocol::Tencent { id } => {
                 let body =
                     json!({"SourceText":user,"Source":self.from,"Target":self.to,"ProjectId":0});
                 let data =
                     request(tencent::request(post(), id, &self.key, body.to_string())).await?;
-                Reply::text(text(&data["Response"]["TargetText"])?)
+                Ok(Reply::text(text(&data["Response"]["TargetText"])?))
             }
             Protocol::AnythingLlm => {
                 let body = json!({"message":input.messages(), "mode":"chat","sessionId":"translation_expert"});
@@ -282,13 +294,13 @@ impl Network {
                         .json(&body),
                 )
                 .await?;
-                Reply::text(text(&data["textResponse"])?)
+                Ok(Reply::text(text(&data["textResponse"])?))
             }
             Protocol::Dify => {
                 let body = json!({"inputs":{"lang_out":self.to,"lang_in":self.from,"text":user},
                     "response_mode":"blocking","user":"translator-service"});
                 let data = request(post().bearer_auth(&self.key).json(&body)).await?;
-                Reply::text(text(&data["data"]["outputs"]["text"])?)
+                Ok(Reply::text(text(&data["data"]["outputs"]["text"])?))
             }
             Protocol::Google => self.google(user).await,
             Protocol::Bing => self.bing(user).await,
@@ -317,7 +329,7 @@ impl Network {
             .as_str();
         let decoded = html_escape::decode_html_entities(content);
         let control = CONTROL.get_or_init(|| Regex::new(r"\p{C}").unwrap());
-        Reply::text(&control.replace_all(&decoded, ""))
+        Ok(Reply::text(&control.replace_all(&decoded, "")))
     }
 
     async fn bing(&self, user: &str) -> Result<Reply, Failure> {
@@ -366,7 +378,7 @@ impl Network {
                 ]),
         )
         .await?;
-        Reply::text(text(&response[0]["translations"][0]["text"])?)
+        Ok(Reply::text(text(&response[0]["translations"][0]["text"])?))
     }
 }
 

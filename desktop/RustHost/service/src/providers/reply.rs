@@ -7,7 +7,10 @@ use serde_json::Value;
 
 #[derive(Debug)]
 pub(super) struct Reply {
-    pub text: String,
+    // A model can bill for a completion even when it refuses the request
+    // or reaches a length limit. Account for that receipt before propagating
+    // the content error. No rejected text is ever returned to the cache.
+    pub text: Result<String, Failure>,
     pub input: Option<u64>,
     pub output: Option<u64>,
     cached: u64,
@@ -19,35 +22,43 @@ fn count(value: &Value) -> Option<u64> {
 }
 
 impl Reply {
-    pub fn text(value: &str) -> Result<Self, Failure> {
-        let text = value.trim();
-        if text.is_empty() {
-            return Err(Failure::Invalid);
-        }
-        Ok(Self {
-            text: text.to_owned(),
+    fn new(value: Result<&str, Failure>) -> Self {
+        Self {
+            text: value.and_then(|s| {
+                let text = s.trim();
+                if text.is_empty() {
+                    Err(Failure::Invalid)
+                } else {
+                    Ok(text.to_owned())
+                }
+            }),
             input: None,
             output: None,
             cached: 0,
             total: None,
-        })
+        }
     }
 
-    pub fn with_usage(mut self, data: &Value) -> Self {
+    pub fn text(value: &str) -> Self {
+        Self::new(Ok(value))
+    }
+
+    pub fn observed(value: Result<&str, Failure>, data: &Value) -> Self {
+        let mut reply = Self::new(value);
         let usage = &data["usage"];
-        self.input = count(&usage["prompt_tokens"])
+        reply.input = count(&usage["prompt_tokens"])
             .or_else(|| count(&usage["input_tokens"]))
             .or_else(|| count(&data["prompt_eval_count"]));
-        self.output = count(&usage["completion_tokens"])
+        reply.output = count(&usage["completion_tokens"])
             .or_else(|| count(&usage["output_tokens"]))
             .or_else(|| count(&data["eval_count"]));
-        self.cached = count(&usage["prompt_cache_hit_tokens"])
+        reply.cached = count(&usage["prompt_cache_hit_tokens"])
             .or_else(|| count(&usage["prompt_tokens_details"]["cached_tokens"]))
             .or_else(|| count(&usage["input_tokens_details"]["cached_tokens"]))
             .or_else(|| count(&usage["cache_read_input_tokens"]))
             .unwrap_or(0);
-        self.total = count(&usage["total_tokens"]);
-        self
+        reply.total = count(&usage["total_tokens"]);
+        reply
     }
 
     pub fn record(&self, usage: &mut TokenUsage) {

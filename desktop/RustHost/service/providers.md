@@ -26,7 +26,7 @@
 | AzureOpenAI | `/openai/deployments/{部署名}/chat/completions`。按路径段编码部署名，通过 `api-key` 头和 `api-version` 参数鉴权及指定版本。 |
 | SiliconFlow | 可选 `enable_thinking` 参数。按原适配器约定，打开渠道 JSON 开关就发送 `response_format`，包括普通文本请求。 |
 | SiliconFlowFree | 首次需要服务时并行检查两个 `chatproxy` 节点。读取 `/config` 的速率和并发上限。发送 `text` 及可选 `requestJsonMode`，读取 `content`。 |
-| Ollama | `/api/chat`，关闭流式返回，读取 `message.content`。输出上限取 `num_predict` 和输入 Unicode 字符数的 5 倍中的较大值，兼容负数设置。 |
+| Ollama | `/api/chat`，关闭流式返回，读取 `message.content`。兼容 `localhost`、`127.0.0.1:11434`、`[::1]` 和 `:11434`。裸主机默认使用 HTTP 和端口 11434，带协议地址沿用指定协议的端口。输出上限取 `num_predict` 和输入 Unicode 字符数的 5 倍中的较大值，兼容负数设置。 |
 | Xinference | `/v1/chat/completions`，模型名可用英文分号分隔。支持候选模型回退，清除响应里的 `<end_of_turn>`。 |
 
 ### 只接收文本的 10 个渠道
@@ -55,9 +55,13 @@
 
 ## 并发、缓存和错误处理
 
+直接运行原生命令行或调用 Python 绑定时，OpenAI 正文和术语渠道分别解析地址。只有 `openai_base_url` 未指定时才读取旧 SDK 的 `OPENAI_BASE_URL`。命令行参数、`PDF2ZH_*`、TOML 和已有渠道中指定的地址优先。环境地址无效会报错，不会回退到官方服务。此兼容逻辑不改写用户配置，不影响其他渠道、桌面或原始 JSON 协议。最终地址参与缓存键计算。
+
 正文和术语都有速率和并发限制，同时受全局资源档位限制。重试也需重新取得配额。初始化渠道不会试译一段文字。普通 HTTP 429 遵循 `Retry-After` 或指数退避。连接失败、408、5xx 最多尝试 5 次。发送后超时不会由 HTTP 层自动重发。认证失败、权限不足、明确欠费或单模型渠道返回 404 会阻止同一任务继续向该渠道发送请求。独立术语渠道停用后仍可处理正常的正文请求。
 
-常规网络响应上限为 4 MiB。HTTP 客户端不自动跟随重定向。错误输出使用固定分类，避免回显密钥、完整请求地址、响应体和本地命令的标准错误。模型调用记录包含渠道用途、模型名、时长、状态及可用的 token 数量。
+渠道配置的超时优先，例如 AliyunDashScope 默认配置为 500 秒。未另设时，使用 OpenAI SDK 协议的前九个渠道及 AzureOpenAI、SiliconFlow、QwenMt 的单次 HTTP 请求上限为 600 秒。Ollama 同样使用 600 秒，给 CPU 推理留出时间。SiliconFlowFree 翻译上限为 100 秒，节点检查和读取配置各限 5 秒。其余 HTTP 渠道为 60 秒。连接阶段另限 15 秒，等待期间可取消。
+
+常规网络响应上限为 4 MiB。HTTP 客户端不自动跟随重定向。错误输出使用固定分类，避免回显密钥、完整请求地址、响应体和本地命令的标准错误。模型调用记录包含渠道用途、模型名、时长、状态及可用的 token 数量。即使模型拒答、截断或返回空译文，也会计入响应中已报告的用量。此类译文不会进入缓存。超时或断线时无法推算供应商的实际计费。
 
 [缓存](src/providers/cache.rs) 在应用数据目录下使用 `.cache/pdf2zh/translations.v1.db`。默认上限为 10 万条和 256 MiB。缓存键包含渠道、地址、语言对、模型参数、提示内容及其中命中的术语、正文或提词用途及 JSON 模式，使用摘要作键，独立密钥字段不参与。自动提词结果恢复为 CSV 后，只要实际发送的提示及模型参数不变，仍可复用正文缓存。命中的术语译法变更会生成新的缓存键。**缓存中的译文可直接读取**，敏感文档可设置 `translation.ignore_cache=true` 关闭读写和同文请求合并。
 

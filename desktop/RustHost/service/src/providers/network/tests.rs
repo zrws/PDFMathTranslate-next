@@ -18,6 +18,33 @@ impl Network {
 }
 
 #[test]
+fn service_deadlines_match_the_original_clients_and_respect_overrides() {
+    let detail = json!({
+        "openai_api_key":"test", "openai_model":"local",
+        "azure_openai_base_url":"http://127.0.0.1:1", "azure_openai_api_key":"test",
+        "siliconflow_api_key":"test", "qwenmt_api_key":"test",
+        "xinference_host":"http://127.0.0.1:1",
+    });
+    for (service, expected) in [
+        ("OpenAI", 600.0),
+        ("AzureOpenAI", 600.0),
+        ("SiliconFlow", 600.0),
+        ("QwenMt", 600.0),
+        ("Ollama", 600.0),
+        ("SiliconFlowFree", 100.0),
+        ("Xinference", 60.0),
+        ("Google", 60.0),
+    ] {
+        let (net, _) = Network::new(service, &detail, "en", "zh-CN").unwrap();
+        assert_eq!(net.protocol.timeout_seconds(None), expected, "{service}");
+        assert_eq!(net.protocol.timeout_seconds(Some(0.25)), 0.25, "{service}");
+    }
+    let invalid =
+        json!({"openai_api_key":"test", "openai_model":"local", "openai_timeout":"86401"});
+    assert!(Network::new("OpenAI", &invalid, "en", "zh-CN").is_err());
+}
+
+#[test]
 fn malformed_endpoints_fail_closed_without_printing_secrets() {
     for address in [
         "",

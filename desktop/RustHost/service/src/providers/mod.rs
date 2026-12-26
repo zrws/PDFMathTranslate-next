@@ -420,6 +420,13 @@ impl Backend {
                 async move { active.translate(index, &payload).await },
             );
             let elapsed = start.elapsed().as_millis() as u64;
+            let (input_tokens, output_tokens) = if let Ok(reply) = &result {
+                reply.record(&mut self.usage.lock().unwrap()[kind as usize]);
+                (reply.input, reply.output)
+            } else {
+                (None, None)
+            };
+            let result = result.and_then(|reply| reply.text);
             let error = result.as_ref().err().copied();
             // A bad credential or missing deployment is permanent for this
             // immutable channel. Stop queued calls, including Brayer's
@@ -434,9 +441,6 @@ impl Backend {
                 self.budget.pause(kind, wait);
             }
             drop(permit);
-            if let Ok(reply) = &result {
-                reply.record(&mut self.usage.lock().unwrap()[kind as usize]);
-            }
             let status = match error {
                 None => "ok",
                 Some(Failure::Cancelled) => "cancelled",
@@ -446,8 +450,8 @@ impl Backend {
                 "type":"model_call", "kind":kind.name(), "model":channel.models[index],
                 "status":status, "code":error.map(Failure::code).unwrap_or_default(),
                 "started":started, "duration":elapsed,
-                "input_tokens":result.as_ref().ok().and_then(|r|r.input),
-                "output_tokens":result.as_ref().ok().and_then(|r|r.output),
+                "input_tokens":input_tokens,
+                "output_tokens":output_tokens,
             }));
             let hook = self.hook.read().unwrap().clone();
             if matches!(kind, Kind::Body)
@@ -460,7 +464,7 @@ impl Backend {
                 }
             }
             match result {
-                Ok(reply) => return Ok(reply.text),
+                Ok(text) => return Ok(text),
                 // Only Xinference has an ordered list of alternate models.
                 Err(Failure::Http(400 | 404 | 422 | 500..=599, _) | Failure::Invalid)
                     if index + 1 < channel.models.len() =>
