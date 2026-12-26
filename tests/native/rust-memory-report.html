@@ -31,10 +31,17 @@ strong{color:var(--rust);font-size:1.08rem;font-variant-numeric:tabular-nums}
 .bar i b{display:block;height:15px;border-radius:3px;background:var(--python)}
 .bar i b.rust{background:var(--rust)}
 .bar output{text-align:right;font-variant-numeric:tabular-nums}
+details{margin-top:10px;font-size:.86rem}
+summary{cursor:pointer;color:#0e5979;padding:6px 0;width:fit-content}
+summary:focus-visible{outline:2px solid #0e8dcb;outline-offset:2px}
+figure{margin:13px 0 5px}
+figcaption{margin-bottom:5px;font-variant-numeric:tabular-nums}
+svg{display:block;width:100%;height:88px;background:linear-gradient(#f1f5f7 49%,#d2dce2 49% 50%,#f1f5f7 50%);fill:var(--python)}
+.rust svg{fill:var(--rust)}
 footer{margin:28px 0;border-top:1px solid var(--line);padding-top:15px}
 footer h2{font-size:1rem}
 @media(max-width:570px){body{padding:24px 14px}article{padding:18px 14px}.bar{gap:6px;font-size:.88rem;grid-template-columns:48px 1fr 82px}label{padding:7px 12px}.case>div:first-child{margin-bottom:8px}}
-@media print{body{background:white;padding:0;font-size:11pt}.select{display:none}main section{display:block!important}section+section{break-before:page}article{padding:12px 18px}.case{margin-top:9px;padding-top:7px}.bar i b{print-color-adjust:exact}footer{break-inside:avoid}}
+@media print{details{display:none}body{background:white;padding:0;font-size:11pt}.select{display:none}main section{display:block!important}section+section{break-before:page}article{padding:12px 18px}.case{margin-top:9px;padding-top:7px}.bar i b{print-color-adjust:exact}footer{break-inside:avoid}}
 </style>
 <header><b>Σ</b>PDFMathTranslate · 本机测试</header>
 <h1>同一份论文，翻译需要多少内存？</h1>
@@ -50,7 +57,7 @@ footer h2{font-size:1rem}
 </main>
 <footer>
 <h2>读数说明</h2>
-<p>单位为 MiB，1 MiB 等于 1,048,576 字节。每个统计范围内的柱长按同一比例绘制。降幅按同一输入的原版实测值计算。各范围存在重叠，不能相加。</p>
+<p>单位为 MiB，1 MiB 等于 1,048,576 字节。每个统计范围内的横条按同一比例绘制。展开后的变化图使用单份文档的共同纵轴。降幅按同一输入的原版实测值计算。各范围存在重叠，不能相加。</p>
 <p>论文测试为每份文档新建工作进程和本地翻译服务。测试关闭引擎缓存和跨文档译文回放，核对输入摘要、资源档位、页数、中文覆盖、占位符及接口异常。分段与模型请求数量可能不同。</p>
 <p>这些读数不包含桌面窗口、WebView2 或其他应用。实际用量取决于页内图片、OCR、字体、模型和运行环境。语义质量与公式还原需单独核对。</p>
 </footer>

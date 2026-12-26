@@ -20,13 +20,23 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def verify_samples(folder, summary):
+METRICS = ("worker_high_water_rss", "worker_peak_rss", "worker_plus_adapter_peak_rss")
+
+
+def verify_samples(folder, summary, charts=None):
     if summary != json.loads((folder / "measurement.json").read_bytes()):
         raise ValueError(f"Inconsistent run summary in {folder}")
     path = folder / "rss.csv"
     if digest(path) != summary["sample_sha256"]:
         raise ValueError(f"Sample digest differs for {path}")
     count = worker = combined = high_water = 0
+    elapsed = float(summary["elapsed_seconds"])
+    if not math.isfinite(elapsed) or elapsed <= 0:
+        raise ValueError(f"Invalid duration for {path}")
+    # Store bounded peak buckets rather than every observation. Retain narrow
+    # peaks even when most of a long translation is spent waiting for answers.
+    width = min(240, positive(summary, "sample_count"))
+    series = {key: [None] * width for key in METRICS}
     last = 0
     with path.open(newline="", encoding="utf-8") as f:
         for item in csv.DictReader(f):
@@ -34,13 +44,25 @@ def verify_samples(folder, summary):
             adapter = int(item["adapter"])
             hwm = int(item["worker_hwm"])
             when = float(item["seconds"])
-            if not math.isfinite(when) or when < last or min(rss, hwm, adapter) < 0:
+            if (
+                not math.isfinite(when)
+                or when < last
+                or when > elapsed + 0.001
+                or min(rss, hwm, adapter) < 0
+            ):
                 raise ValueError(f"Invalid sample at {path} row {count + 2}")
             last = when
             count += 1
             worker = max(worker, rss)
             combined = max(combined, rss + adapter)
             high_water = max(high_water, hwm)
+            if charts is not None:
+                i = min(width - 1, int(min(1, when / elapsed) * width))
+                for metric, value in zip(
+                    METRICS, (high_water, rss, rss + adapter), strict=True
+                ):
+                    bins = series[metric]
+                    bins[i] = max(bins[i] or 0, value)
     for field, value in (
         ("sample_count", count),
         ("worker_peak_rss", worker),
@@ -49,15 +71,18 @@ def verify_samples(folder, summary):
     ):
         if positive(summary, field) != value:
             raise ValueError(f"Cannot reproduce {field} from {path}")
-    if last > float(summary["elapsed_seconds"]) + 0.001:
-        raise ValueError(f"Samples outlast measurement at {path}")
     # The evidence bundle may omit third-party papers, including translations.
     pdf = folder / "dual.pdf"
     if pdf.exists() and digest(pdf) != summary["output_sha256"]:
         raise ValueError(f"PDF digest differs for {pdf}")
+    if charts is not None:
+        charts[summary["provider"], summary["sha256"], summary["worker"]] = (
+            count,
+            series,
+        )
 
 
-def rows(paths, verify=False):
+def rows(paths, verify=False, charts=None):
     for path in paths:
         if path.is_dir():
             path = path / "results.json"
@@ -69,7 +94,7 @@ def rows(paths, verify=False):
             if verify:
                 worker = row["worker"]
                 indices[worker] += 1
-                verify_samples(path.parent / f"{indices[worker]}-{worker}", row)
+                verify_samples(path.parent / f"{indices[worker]}-{worker}", row, charts)
             yield row
 
 
@@ -182,7 +207,45 @@ def show(report):
         )
 
 
-def bar_pair(title, subhead, record, ceiling):
+def history(row, metric, charts):
+    """An offline rendering of peaks in equal-duration intervals of each run."""
+    if not charts:
+        return ""
+    peak = max(row[metric][k] for k in ("python_bytes", "rust_bytes"))
+    pieces = [
+        "<details><summary>查看任务期间的内存变化</summary>",
+        (
+            "<p>两次运行按各自耗时等分。每段取最高记录，空白表示未采到数据。"
+            f"图中纵轴从 0 到 {mib(peak)} MiB，横轴从启动到退出。两次运行的耗时不同。</p>"
+        ),
+    ]
+    if metric == "worker_high_water_rss":
+        pieces.append(
+            "<p>高水位表示截至该时间点观察到的历史峰值，释放内存后仍保留。</p>"
+        )
+    for engine in ("Python", "Rust"):
+        count, series = charts[row["provider"], row["sha256"], engine.lower()]
+        bins = series[metric]
+        top = bins.index(max(v for v in bins if v is not None))
+        if bins[top] != row[metric][engine.lower() + "_bytes"]:
+            raise ValueError("Chart peak disagrees with the report")
+        segments = "".join(
+            f"M{i} 100V{100 * (1 - value / peak):.2f}h1V100Z"
+            for i, value in enumerate(bins)
+            if value is not None
+        )
+        pieces.append(
+            f'<figure class="{engine.lower()}"><figcaption>{engine} · {count:,} 次采样'
+            f" · 最高 {mib(bins[top])} MiB</figcaption>"
+            f'<svg viewBox="0 0 {len(bins)} 100" role="img" preserveAspectRatio="none" '
+            f'aria-label="{engine} 内存变化，首次达到峰值在任务耗时的第 {top + 1} 段，共 {len(bins)} 段">'
+            f'<path d="{segments}"/></svg></figure>'
+        )
+    pieces.append("</details>")
+    return "".join(pieces)
+
+
+def bar_pair(title, subhead, record, ceiling, timeline=""):
     change = record["saving_percent"]
     direction = "降低" if change > 0 else "增加" if change < 0 else "变化"
     lines = [
@@ -198,7 +261,7 @@ def bar_pair(title, subhead, record, ceiling):
             f'<div class="bar">{name}<i aria-hidden="true"><b class="{name.lower()}" '
             f'style="width:{width:.4f}%"></b></i><output>{mib(value)} MiB</output></div>'
         )
-    return "".join(lines) + "</div>"
+    return "".join(lines) + timeline + "</div>"
 
 
 def desktop_section(flow):
@@ -254,8 +317,8 @@ def desktop_section(flow):
     )
 
 
-def html_report(report, flow=None):
-    """Render inert, offline HTML. Escaped filenames are the only input strings."""
+def html_report(report, flow=None, charts=None):
+    """Render an inert, offline comparison from numeric data and escaped filenames."""
     sections = []
     metrics = [
         (
@@ -297,7 +360,13 @@ def html_report(report, flow=None):
             sections.append(f"<article><h3>{heading}</h3><p>{detail}</p>")
             for row in group:
                 sections.append(
-                    bar_pair(row["input"], f"{row['pages']} 页", row[field], ceiling)
+                    bar_pair(
+                        row["input"],
+                        f"{row['pages']} 页",
+                        row[field],
+                        ceiling,
+                        history(row, field, charts),
+                    )
                 )
             sections.append("</article>")
         sections.append("</section>")
@@ -332,7 +401,8 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.desktop_flow and not args.html:
         cli.error("--desktop-flow requires --html")
-    report = compare(rows(args.runs, args.verify_samples))
+    charts = {} if args.verify_samples and args.html else None
+    report = compare(rows(args.runs, args.verify_samples, charts))
     show(report)
     if args.json:
         with args.json.open("x", encoding="utf8") as f:
@@ -340,7 +410,7 @@ if __name__ == "__main__":
             f.write("\n")
     if args.html:
         flow = json.loads(args.desktop_flow.read_bytes()) if args.desktop_flow else None
-        html = html_report(report, flow)
+        html = html_report(report, flow, charts)
         with args.html.open("x", encoding="utf-8") as f:
             f.write(html)
     if args.min_saving is not None:
