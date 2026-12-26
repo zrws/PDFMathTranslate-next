@@ -280,6 +280,78 @@ fn copy_once(source: &Path, target: &Path, progress: &mut Progress) -> Result<Va
     Ok(expected)
 }
 
+const MARKER: &str = "config/history-migration-v1.json";
+pub(super) const PENDING: &str = "pending_history_v1";
+const IN_USE: &str = "工作区已使用、已清空或已开始迁移，不能再次导入。请保留原件并将 PDF2ZH_HOME 指向全新的数据目录。";
+
+fn empty_workspace(home: &Path) -> Result<bool> {
+    if files::owned(home, &home.join("config/legacy-history-backup.json"))?.try_exists()? {
+        return Ok(false);
+    }
+    for name in ["work/uploads", "work/outputs", "work/glossary-snapshots"] {
+        let dir = files::owned(home, &home.join(name))?;
+        if dir.try_exists()? && fs::read_dir(dir)?.next().is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn may_offer_import(home: &Path, legacy: &Path) -> Result<bool> {
+    Ok(!legacy.try_exists()?
+        && !files::owned(home, &home.join(".config/pdf2zh/config.v3.toml"))?.try_exists()?
+        && empty_workspace(home)?)
+}
+
+/// This local CLI action is the sole exception to "import on first launch".
+/// Never open or merge either side's settings. Inspect the history before
+/// Store::open can recover jobs, expire keys or rewrite an occupied workspace.
+pub(crate) fn import_legacy_history(home: &Path, root: &str) -> Result<(usize, usize)> {
+    let root = files::directory(root).context("旧目录必须为可信的绝对路径。")?;
+    let source = files::owned(&root, &root.join("pdf2zh_files/tasks.json"))?;
+    open_regular(&source).context("无法打开旧目录中的 pdf2zh_files/tasks.json。")?;
+    // The preflight walks the complete JSON without retaining task contents.
+    // A typo or malformed JSON must not consume the user's one import.
+    #[derive(serde::Deserialize)]
+    struct Source {
+        #[serde(rename = "tasks")]
+        _tasks: Vec<serde::de::IgnoredAny>,
+    }
+    files::read_json_as::<Source>(&source)
+        .context("tasks.json 需要有效的 JSON 和 tasks 数组。请核对旧版目录。")?;
+    ensure!(
+        !home.starts_with(root.join("pdf2zh_files")),
+        "请使用旧版 pdf2zh_files 目录以外的数据目录。"
+    );
+    let _lock = super::server::own(home)?;
+    let marker = files::owned(home, &home.join(MARKER))?;
+    let state = files::owned(home, &home.join("config/desktop-state.json"))?;
+    ensure!(empty_workspace(home)?, IN_USE);
+    if marker.try_exists()? || state.try_exists()? {
+        ensure!(
+            marker.try_exists()?
+                && state.try_exists()?
+                && files::read_json(&marker)?[PENDING] == true,
+            IN_USE
+        );
+        let current = files::read_json_as::<super::history_reader::History>(&state)?.0;
+        ensure!(
+            current[PENDING] == true
+                && ["tasks", "keys", "receipts", "exports"]
+                    .iter()
+                    .all(|k| { current[*k].as_object().is_some_and(|v| v.is_empty()) }),
+            IN_USE
+        );
+    } else {
+        // A crash must never let a later ordinary launch pick a different
+        // source for a partially copied history.
+        files::atomic_json(&marker, &json!({"version":1,"import_started":true}))?;
+    }
+    let mut store = Store::open(home, &home.join("downloads"))?;
+    copy_history(&mut store, &root, &mut Progress::default(), &marker, true)
+        .context("旧历史导入中断，原件已保留。请检查目录权限及旧记录，并使用新的数据目录重试。")
+}
+
 pub(super) fn history(store: &mut Store, legacy_root: &Path) -> Result<()> {
     history_with_progress(store, legacy_root, &mut Progress::default())
 }
@@ -290,16 +362,29 @@ pub(super) fn history_with_progress(
     progress: &mut Progress,
 ) -> Result<()> {
     let home = &store.home;
-    let marker = files::owned(home, &home.join("config/history-migration-v1.json"))?;
+    let marker = files::owned(home, &home.join(MARKER))?;
     if marker.try_exists()? {
         return backfill(store, legacy_root, progress);
     }
+    copy_history(store, legacy_root, progress, &marker, false).map(|_| ())
+}
+
+fn copy_history(
+    store: &mut Store,
+    legacy_root: &Path,
+    progress: &mut Progress,
+    marker: &Path,
+    explicit: bool,
+) -> Result<(usize, usize)> {
+    let home = &store.home;
     let legacy = legacy_root.join("pdf2zh_files");
     let source = legacy.join("tasks.json");
     let mut imported = 0usize;
     let mut missing = 0usize;
     let mut copied = HashMap::new();
-    if store.state["tasks"].as_object().unwrap().is_empty() && source.is_file() {
+    let available = store.state["tasks"].as_object().unwrap().is_empty() && source.is_file();
+    ensure!(!explicit || available, IN_USE);
+    if available {
         let source = files::owned(legacy_root, &source)?;
         let backup = files::owned(home, &home.join("config/legacy-history-backup.json"))?;
         copy_once(&source, &backup, progress)?;
@@ -365,19 +450,157 @@ pub(super) fn history_with_progress(
             store.state["tasks"][id] = task;
             imported += 1;
         }
+        store.state.as_object_mut().unwrap().remove(PENDING);
         store.persist()?;
     }
-    files::atomic_json(
-        &marker,
-        &json!({
-            "version":1,"imported":imported,"missing_outputs":missing,"originals_retained":true
-        }),
-    )
+    let mut record = json!({
+        "version":1,"imported":imported,"missing_outputs":missing,"originals_retained":true
+    });
+    // An unreadable optional location can never grant this exception.
+    // It must not prevent ordinary startup, either.
+    if store.first_open && !available && may_offer_import(home, &legacy).unwrap_or(false) {
+        // Two independent records must agree. Existing zero-count markers,
+        // restored state without a matching marker and cleared homes stay closed.
+        record[PENDING] = json!(true);
+        store.state[PENDING] = json!(true);
+        // App::new persists this alongside the initial channel and prefs.
+    }
+    files::atomic_json(marker, &record)?;
+    Ok((imported, missing))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn idle(home: &Path, root: &Path) -> Result<Store> {
+        let mut store = Store::open(home, home)?;
+        history(&mut store, root)?;
+        assert_eq!(store.state[PENDING], true);
+        store.persist()?;
+        Ok(store)
+    }
+
+    #[test]
+    fn deferred_history_is_explicit_and_never_replaces_channels() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("new");
+        let old = temp.path().join("old");
+        let mut store = idle(&home, &old)?;
+        let profile = home.join(".config/pdf2zh/config.v3.toml");
+        fs::create_dir_all(profile.parent().unwrap())?;
+        fs::write(&profile, "google = true\n")?;
+        store.state["channels"] = json!({"profiles":[{"id":"current","secret":"existing"}]});
+        store.persist()?;
+        let source = old.join("pdf2zh_files/tasks.json");
+        files::atomic_json(
+            &source,
+            &json!({"tasks":[{"id":"history","status":"done"}]}),
+        )?;
+        let root = old.to_str().unwrap();
+        history(&mut store, &old)?;
+        assert!(store.state["tasks"]["history"].is_null());
+        let lock = super::super::server::own(&home)?;
+        assert!(import_legacy_history(&home, root).is_err());
+        drop(lock);
+        assert_eq!(import_legacy_history(&home, root)?, (1, 0));
+        let mut next = Store::open(&home, &home)?;
+        assert_eq!(next.state["tasks"]["history"]["legacy_web"], true);
+        assert_eq!(next.state["channels"], store.state["channels"]);
+        assert_eq!(fs::read_to_string(profile)?, "google = true\n");
+        next.clear()?;
+        assert!(import_legacy_history(&home, root).is_err());
+        assert_eq!(Store::open(&home, &home)?.state["tasks"], json!({}));
+        Ok(())
+    }
+
+    #[test]
+    fn never_reopen_used_or_interrupted_workspaces() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let old = temp.path().join("old");
+        let root = old.to_str().unwrap();
+        let source = old.join("pdf2zh_files/tasks.json");
+        files::atomic_json(
+            &source,
+            &json!({"tasks":[{"id":"history","status":"done"}]}),
+        )?;
+        for kind in [
+            "clear", "create", "prior", "snapshot", "backup", "receipt", "orphan",
+        ] {
+            let home = temp.path().join(kind);
+            let mut store = idle(&home, &temp.path().join("absent"))?;
+            match kind {
+                "clear" => store.clear()?,
+                "create" => {
+                    let row = store.create(
+                        "id",
+                        &json!({"sha256":"present"}),
+                        json!({}),
+                        None,
+                        "hash".into(),
+                    )?;
+                    assert!(store.state.get(PENDING).is_none());
+                    store.update(text(&row["id"]), json!({"status":"done"}), true)?;
+                    store.clear()?;
+                    store.state["keys"] = json!({});
+                    store.persist()?;
+                }
+                "prior" => {
+                    files::atomic_json(&home.join(MARKER), &json!({"version":1,"imported":0}))?
+                }
+                "snapshot" => {
+                    files::atomic_json(&home.join("work/glossary-snapshots/a.csv"), &json!([]))?
+                }
+                "backup" => fs::write(home.join("config/legacy-history-backup.json"), b"partial")?,
+                "receipt" => {
+                    store.state["receipts"]["old"] = json!({"task_id":"history"});
+                    store.persist()?;
+                }
+                "orphan" => fs::remove_file(home.join(MARKER))?,
+                _ => unreachable!(),
+            }
+            let state = home.join("config/desktop-state.json");
+            let before = fs::read(&state)?;
+            assert!(import_legacy_history(&home, root).is_err(), "{kind}");
+            assert_eq!(fs::read(&state)?, before, "{kind}");
+        }
+        let fresh = temp.path().join("fresh");
+        assert_eq!(import_legacy_history(&fresh, root)?, (1, 0));
+        assert!(import_legacy_history(&fresh, root).is_err());
+        let broken = temp.path().join("broken");
+        for wrong in ["{", "{}", r#"{"tasks":{}}"#, r#"{"tasks":[1,}"#] {
+            fs::write(&source, wrong)?;
+            assert!(import_legacy_history(&broken, root).is_err());
+            assert!(!broken.join(MARKER).exists());
+        }
+        files::atomic_json(&source, &json!({"tasks":[{"id":"other","status":"done"}]}))?;
+        assert_eq!(import_legacy_history(&broken, root)?, (1, 0));
+        let interrupted = temp.path().join("interrupted");
+        files::atomic_json(
+            &interrupted.join(MARKER),
+            &json!({"version":1,"import_started":true}),
+        )?;
+        let mut next = Store::open(&interrupted, &interrupted)?;
+        history(&mut next, &old)?;
+        assert_eq!(next.state["tasks"], json!({}));
+        assert!(import_legacy_history(&interrupted, root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_optional_files_do_not_block_normal_startup() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("new");
+        let old = temp.path().join("absent");
+        let mut store = Store::open(&home, &home)?;
+        fs::create_dir_all(home.join("work"))?;
+        // A non-directory here makes the optional read_dir check fail.
+        fs::write(home.join("work/glossary-snapshots"), b"blocked")?;
+        history(&mut store, &old)?;
+        assert!(store.state[PENDING].is_null());
+        assert!(files::read_json(&home.join(MARKER))?[PENDING].is_null());
+        Ok(())
+    }
 
     #[test]
     fn only_large_migrations_report_once() {

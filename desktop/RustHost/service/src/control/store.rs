@@ -22,6 +22,7 @@ const EVENT_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Store {
     pub home: PathBuf,
+    pub(super) first_open: bool,
     pub state: Value,
     /// Per-session GUI overrides and credentials. Never serialized.
     pub session: Option<Value>,
@@ -82,7 +83,8 @@ impl Store {
     ) -> Result<Self> {
         let path = files::owned(home, &home.join("config/desktop-state.json"))?;
         fs::create_dir_all(home.join("config"))?;
-        let mut state = if path.try_exists()? {
+        let first_open = !path.try_exists()?;
+        let mut state = if !first_open {
             files::read_json_as::<super::history_reader::History>(&path)?.0
         } else {
             json!({"tasks":{}, "keys":{}, "receipts":{}, "exports":{}, "prefs":{
@@ -139,6 +141,7 @@ impl Store {
         super::relocate::history(home, &mut state, progress);
         let result = Self {
             home: home.to_owned(),
+            first_open,
             state,
             session: None,
             instance_id: Uuid::new_v4().simple().to_string(),
@@ -173,7 +176,17 @@ impl Store {
             .into_iter()
             .map(|change| self.change(change))
             .collect();
+        // Revoke a deferred first import atomically with the first accepted
+        // task or clear, even when clear has no rows or replay keys expire.
+        let pending = self
+            .state
+            .as_object_mut()
+            .unwrap()
+            .remove(super::migration::PENDING);
         if let Err(err) = self.persist() {
+            if let Some(value) = pending {
+                self.state[super::migration::PENDING] = value;
+            }
             for change in original.into_iter().rev() {
                 self.change(change);
             }

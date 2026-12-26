@@ -16,6 +16,7 @@ use server::{ApiError, ApiResult, App, blocking, child};
 mod calls;
 mod history_reader;
 mod migration;
+pub(crate) use migration::import_legacy_history;
 mod paper;
 mod relocate;
 mod store;

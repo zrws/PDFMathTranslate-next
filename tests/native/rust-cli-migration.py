@@ -190,6 +190,68 @@ async def verify_packaged(binary, root, env, legacy):
     print("Implicit first launch, saved channel, fixed source ZIP and fallback passed")
 
 
+async def verify_history_only(binary, root, env):
+    home = root / "空启动"
+    missing = dict(env, PDF2ZH_HOME=str(home), PDF2ZH_LEGACY_ROOT=str(root / "没有旧版"))
+    legacy = env["PDF2ZH_LEGACY_ROOT"]
+    command = "--import-legacy-history"
+    data = home / "config/desktop-state.json"
+
+    def run(*args):
+        result = subprocess.run(
+            [binary, *args], cwd=root, env=missing, capture_output=True, timeout=30, check=False
+        )
+        assert KEY.encode() not in result.stdout + result.stderr
+        return result
+
+    # The first desktop startup uses the same migration code as local Web.
+    await start(binary, root, missing, inspect_package=lambda _: None)
+    profile = (home / CONFIG).read_bytes()
+    channels = json.loads(data.read_bytes())["channels"]
+    # Neither the existing environment variable nor an invented configuration
+    # field can opt the user into this explicit, single-action import.
+    alternate = dict(
+        missing,
+        PDF2ZH_LEGACY_ROOT=legacy,
+        PDF2ZH_IMPORT_LEGACY_HISTORY=legacy,
+    )
+    await start(binary, root, alternate, inspect_package=lambda _: None)
+    assert json.loads(data.read_bytes())["tasks"] == {}
+    for args in (
+        (command,),
+        (command, "relative"),
+        (command, legacy, "--share"),
+        (command, legacy, "--gui"),
+        ("--gui", command, legacy),
+    ):
+        assert run(*args).returncode, args
+
+    result = run(command, legacy)
+    assert result.returncode == 0, result.stderr.decode()
+    assert (home / CONFIG).read_bytes() == profile
+    state = json.loads(data.read_bytes())
+    assert state["channels"] == channels
+    assert set(state["tasks"]) == {"translated", "queued"}
+    assert (home / "work/outputs/translated/paper.pdf").read_bytes() == DOCUMENT
+    assert (home / "work/uploads" / UPLOAD).read_bytes() == pdf()
+    assert run(command, legacy).returncode
+
+    def clear(base):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(base, timeout=30) as page:
+            csrf = re.search(rb'name="pdf2zh-csrf" content="([^"]+)"', page.read()).group(1)
+        request = urllib.request.Request(
+            base + "api/tasks", method="DELETE", headers={"X-PDF2ZH-CSRF": csrf.decode()}
+        )
+        with opener.open(request, timeout=30) as reply:
+            assert json.load(reply)["cleared"]
+
+    await start(binary, root, alternate, inspect_package=clear)
+    assert run(command, legacy).returncode
+    assert json.loads(data.read_bytes())["tasks"] == {}
+    print("Explicit history-only import, channel preservation and post-clear protection passed")
+
+
 async def verify(binary, root):
     home = root / "新 data"
     legacy = root / "旧版 app"
@@ -263,6 +325,8 @@ async def verify(binary, root):
         return {path: path.read_bytes() for path in legacy.rglob("*") if path.is_file()}
 
     before = originals()
+    await verify_history_only(binary, root, env)
+    assert originals() == before
     await start(binary, root, env, "--lang-out=de", language="de")
     assert originals() == before
     marker = json.loads((home / "config/migration-v1.json").read_bytes())

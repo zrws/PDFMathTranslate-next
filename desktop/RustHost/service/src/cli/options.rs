@@ -74,6 +74,7 @@ fn help(schema: &Fields) -> Result<()> {
       pdf2zh --warmup [--ocr]
       pdf2zh --generate-offline-assets 目录
       pdf2zh --restore-offline-assets 压缩包.zip
+      pdf2zh --import-legacy-history 旧版绝对目录   退出所有版本后，向未使用的工作区单独导入历史
 
 示例  pdf2zh paper.pdf --pages 1,3-5 --lang-in en --lang-out zh-CN --no-mono
       pdf2zh --config-file config.v3.toml --watermark-output-mode both paper.pdf

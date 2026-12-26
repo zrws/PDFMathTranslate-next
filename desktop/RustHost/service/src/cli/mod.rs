@@ -80,6 +80,18 @@ fn run_inner() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("请使用 Unicode 路径。"))
         })
         .collect::<Result<Vec<_>>>()?;
+    // A separate local action. Neither a profile nor an environment variable
+    // may request a second history import or combine it with a shared server.
+    if args.first().is_some_and(|v| v == "--import-legacy-history") {
+        ensure!(
+            args.len() == 2,
+            "单独运行 pdf2zh --import-legacy-history 旧版绝对目录，不能与其他选项同时使用。"
+        );
+        let (count, missing) = control::import_legacy_history(&home, &args[1])?;
+        return output(format_args!(
+            "已导入 {count} 条历史，{missing} 份旧产物不可用。未导入渠道或密钥，旧文件已保留。"
+        ));
+    }
     let vars = env::vars_os()
         .filter_map(|(k, v)| {
             let k = k.into_string().ok()?;
