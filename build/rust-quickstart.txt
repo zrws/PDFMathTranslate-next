@@ -1,6 +1,15 @@
 PDFMathTranslate-next · Rust 版
 ===============================
 
+从旧版升级
+  先退出所有版本并备份原有数据。建议在独立目录解压或安装预览版。
+  如要同时导入旧 Web 配置和历史，请先阅读配套源码中的《使用说明.md》。
+  新版首次空启动后，如尚未创建任务或清空历史，可在退出程序后单独补导旧 Web 历史。
+  在本目录打开 PowerShell，按实际路径运行下列命令。参数指向包含 pdf2zh_files 的目录。
+  .\pdf2zh.exe --import-legacy-history 'D:\PDF资料\旧应用'
+  Linux 使用 ./pdf2zh --import-legacy-history "$HOME/pdf2zh-old"
+  补导不会替换当前配置和密钥。需要导入完整配置时请另选全新数据目录。
+
 Windows x64
   解压整个便携包，双击 PDFMathTranslate.exe。
   桌面窗口需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。
@@ -12,6 +21,7 @@ Windows x64
   .\pdf2zh.exe --gui --server-port 0 --ui-lang zh
 
 Linux x64
+  需要 glibc 2.35 或更新版本、libstdc++、OpenSSL 3 和系统根证书。
   将完整 tar.gz 解压到自己的可写目录，在含 pdf2zh 的目录打开终端。
   ./pdf2zh --gui --server-port 0 --ui-lang zh
 
@@ -51,7 +61,7 @@ English
   PDFMathTranslate.exe requires Microsoft Edge WebView2 Runtime 123.0.2420.47 or later.
   The browser interface works without WebView2. Both interfaces use the Microsoft
   Visual C++ x64 runtime for local page layout and OCR. Install it if it is not bundled.
-  To use the browser interface, run pdf2zh.exe --gui --server-port 0 on
+  To use the browser interface, run .\pdf2zh.exe --gui --server-port 0 on
   Windows or ./pdf2zh --gui --server-port 0 on Linux. Open the printed local
   URL and stop the server with Ctrl+C. Configure a translation provider and
   check assets before translating. Online providers receive document text.

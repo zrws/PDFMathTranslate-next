@@ -31,6 +31,9 @@
 #endif
 #ifdef RustPreview
   #define RustNative 1
+  #define AppShortcut "PDFMathTranslate Rust 预览版"
+#else
+  #define AppShortcut "PDFMathTranslate"
 #endif
 
 [Setup]
@@ -61,7 +64,9 @@ AppVersion={#AppVersion}
 AppPublisher=PDFMathTranslate-next
 AppPublisherURL=https://github.com/zrws/PDFMathTranslate-next
 AppSupportURL=https://github.com/zrws/PDFMathTranslate-next/issues
+#ifndef RustPreview
 AppUpdatesURL=https://github.com/zrws/PDFMathTranslate-next/releases/latest
+#endif
 DefaultGroupName={#AppGroup}
 UninstallDisplayIcon={app}\PDFMathTranslate.exe
 PrivilegesRequired=lowest
@@ -141,12 +146,12 @@ Source: "{#PayloadRoot}\owned-files.tsv"; Flags: dontcopy
 Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall sortfilesbyextension
 
 [Icons]
-Name: "{group}\PDFMathTranslate"; Filename: "{app}\PDFMathTranslate.exe"; Tasks: startmenu
-Name: "{group}\卸载 PDFMathTranslate"; Filename: "{uninstallexe}"; Tasks: startmenu
+Name: "{group}\{#AppShortcut}"; Filename: "{app}\PDFMathTranslate.exe"; Tasks: startmenu
+Name: "{group}\卸载 {#AppShortcut}"; Filename: "{uninstallexe}"; Tasks: startmenu
 Name: "{autodesktop}\{#AppGroup}"; Filename: "{app}\PDFMathTranslate.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\PDFMathTranslate.exe"; Description: "{cm:LaunchProgram,PDFMathTranslate}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PDFMathTranslate.exe"; Description: "{cm:LaunchProgram,{#AppShortcut}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var PreviousFiles: TArrayOfString;

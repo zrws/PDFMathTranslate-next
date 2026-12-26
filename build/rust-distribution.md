@@ -164,12 +164,12 @@ python3 -B tests/native/rust-distribution.py -k source
 
 ## 命令行兼容与配置验证
 
-执行 `pdf2zh --help` 可查看本次构建实际支持的翻译引擎及参数。下面以 Linux 为例，Windows 运行同目录下的 `pdf2zh.exe` 即可。
+在打包好的程序目录中执行 `./pdf2zh --help` 可查看本次构建实际支持的翻译引擎及参数。下面以 Linux 为例，Windows PowerShell 使用 `.\pdf2zh.exe`。请先确认版本输出有 `(Rust)`。直接输入 `pdf2zh` 可能启动系统 PATH 中的旧 Python 程序。
 
 ~~~bash
-pdf2zh --version
-pdf2zh --config-file ~/paper.toml --pages 1,3-5 --lang-out zh --no-dual paper.pdf
-pdf2zh --gui --server-port 0 --disable-config-auto-save
+./pdf2zh --version
+./pdf2zh --config-file ~/paper.toml --pages 1,3-5 --lang-out zh --no-dual paper.pdf
+./pdf2zh --gui --server-port 0 --disable-config-auto-save
 ~~~
 
 如要保留旧版的 `pdf2zh2` 和 `pdf2zh_next` 命令，可在终端为 `pdf2zh` 设置别名，或单独安装兼容 wheel。安装包和便携包只包含原生入口。有关旧版默认值、渠道和提词配置、凭据迁移、回退与资源限制，请参阅[从 Python 配置迁移到 Rust](../desktop/RustHost/service/settings.md)。

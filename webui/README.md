@@ -1,12 +1,12 @@
 # PDFMathTranslate-next 本地 Web 界面
 
-运行 `pdf2zh --gui` 或 `pdf2zh --webui`，在浏览器中打开终端打印的本机地址。默认端口为 7860。指定 `--server-port 0` 可让系统分配空闲端口。按 Ctrl+C 退出并回收正在运行的翻译进程。
+从新版程序目录运行 `./pdf2zh --gui` 或 `./pdf2zh --webui`。Windows PowerShell 把下文的 `./pdf2zh` 换成 `.\pdf2zh.exe`。请先确认 `--version` 输出带 `(Rust)`。启动后，在浏览器中打开终端打印的本机地址。默认端口为 7860。指定 `--server-port 0` 可让系统分配空闲端口。按 Ctrl+C 退出并回收正在运行的翻译进程。
 
 ```sh
-pdf2zh --webui --server-port 0
-pdf2zh --webui --ui-lang zh-TW
-pdf2zh --gui --auth-file accounts.csv --enabled-services OpenAICompatible,DeepL
-pdf2zh --gui --disable-gui-sensitive-input --disable-config-auto-save
+./pdf2zh --webui --server-port 0
+./pdf2zh --webui --ui-lang zh-TW
+./pdf2zh --gui --auth-file accounts.csv --enabled-services OpenAICompatible,DeepL
+./pdf2zh --gui --disable-gui-sensitive-input --disable-config-auto-save
 ```
 
 Rust 可执行文件内嵌 `index.html`、`app.js`、`i18n.js`、`styles.css` 和 `ui.css`。修改这些文件后需要重新构建。服务端位于 [desktop/RustHost/service/src/control](../desktop/RustHost/service/src/control/)。它与桌面端共用配置、上传目录、历史记录、任务队列和工作进程。每个数据目录同时只允许一个写入进程。可用 `PDF2ZH_HOME` 指定独立的绝对路径。
@@ -54,13 +54,13 @@ Rust 可执行文件内嵌 `index.html`、`app.js`、`i18n.js`、`styles.css` �
 **自有 HTTPS 反向代理**。将自有域名的 HTTPS 根路径反向代理到同一台机器的 `http://127.0.0.1:7860`，保留完整的 Host 和 Origin，并由代理覆盖写入单一的 `X-Forwarded-Proto: https`。只允许 HTTPS 访问。将下方占位域名替换为实际域名，域名可带非默认端口。
 
 ```sh
-PDF2ZH_SHARE_ORIGIN=https://translate.example.org pdf2zh --gui --share --auth-file accounts.csv --server-port 7860
+PDF2ZH_SHARE_ORIGIN=https://translate.example.org ./pdf2zh --gui --share --auth-file accounts.csv --server-port 7860
 ```
 
 **已安装的 cloudflared**。指定可信程序的绝对路径，由程序创建临时 HTTPS 隧道。共享域名由第三方提供，流量和认证请求通过该服务。此方式依赖可访问的 Cloudflare Quick Tunnels，服务提供方可能限制文件大小、并发或可用时长。程序不会下载安装 cloudflared。
 
 ```sh
-PDF2ZH_CLOUDFLARED=/usr/local/bin/cloudflared pdf2zh --webui --share --auth-file accounts.csv --server-port 0
+PDF2ZH_CLOUDFLARED=/usr/local/bin/cloudflared ./pdf2zh --webui --share --auth-file accounts.csv --server-port 0
 ```
 
 在 Windows PowerShell 中，可先运行 `$env:PDF2ZH_SHARE_ORIGIN = "https://translate.example.org"` 或 `$env:PDF2ZH_CLOUDFLARED = "C:\Tools\cloudflared.exe"`，再单独运行相应的 `pdf2zh` 命令。两项环境变量不能同时设置。

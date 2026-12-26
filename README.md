@@ -4,9 +4,15 @@
 
 当前开发分支为 [codex/rust-easyui-desktop](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop)。本次重写从 [800c09e](https://github.com/zrws/PDFMathTranslate-next/commit/800c09e3c4d4e1eb3575c664082d8006030860c6) 开始。该提交仍通过 Python 排版。核对新版时请检查程序的版本输出是否带 `(Rust)`。
 
+## 选择下载包
+
+使用本次交付的预览文件。Windows x64 可选 `…-windows-x64-preview.zip` 便携包或 `PDFMathTranslate-Setup-…-rust-preview.exe` 安装程序，Linux x64 选 `…-linux-x64-preview.tar.gz`。核对交付的 SHA-256 后再解压或安装。预览程序不会从正式版更新源升级。随包源码位于 `licenses/source.zip`，仅克隆分支不包含编译好的程序。
+
+**旧版用户请先[备份并选择迁移方式](使用说明.md#从旧版升级)。** 旧 Python 版也有名为 `pdf2zh` 的命令。请在新版程序目录中使用 `.\pdf2zh.exe` 或 `./pdf2zh`，先核对 `--version` 带有 `(Rust)`。使用新版无需安装原来的 Python 包。
+
 ## 快速使用
 
-**Windows x64**　解压完整便携包到可写目录，保留文件之间的相对位置，双击 `PDFMathTranslate.exe`。需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。缺少运行时时也可用 `pdf2zh.exe --gui` 打开本机浏览器界面。未附带 VC 运行库的包还需要 [VC++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+**Windows x64**　解压完整便携包到可写目录，保留文件之间的相对位置，双击 `PDFMathTranslate.exe`。需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。缺少运行时时也可用 `.\pdf2zh.exe --gui` 打开本机浏览器界面。未附带 VC 运行库的包还需要 [VC++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
 **Linux x64**　本次附带的构建需要 glibc 2.35 或更新版本、libstdc++、OpenSSL 3 和系统根证书。解压 tar.gz，进入含 `pdf2zh` 的目录，运行 `./pdf2zh --gui --server-port 0`，用浏览器打开终端显示的本机链接。按 Ctrl+C 关闭。
 
