@@ -526,6 +526,19 @@ impl Output {
     }
 }
 
+fn finish_update<T>(
+    instance: OwnedHandle,
+    pending: Option<T>,
+    launch: impl FnOnce(T) -> Result<()>,
+) -> Result<()> {
+    // Inno Setup checks AppMutex immediately, even in silent mode.
+    drop(instance);
+    if let Some(update) = pending {
+        launch(update)?;
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<()> {
     let root = std::env::current_exe()?.parent().unwrap().to_owned();
     ensure!(resource(ENTRY).is_some(), "构建时缺少 EasyUI 资源。");
@@ -537,7 +550,7 @@ pub fn run() -> Result<()> {
             w!("Global\\PDFMathTranslateNextSingleInstance"),
         )?;
         let existed = GetLastError() == ERROR_ALREADY_EXISTS;
-        let _mutex = OwnedHandle::from_raw_handle(mutex.0);
+        let mutex = OwnedHandle::from_raw_handle(mutex.0);
         ensure!(!existed, "PDFMathTranslate 已在运行，请切换到已有窗口。");
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -590,10 +603,11 @@ pub fn run() -> Result<()> {
                 .enable_all()
                 .build()
                 .unwrap();
-            runtime.block_on(crate::run(root, home, tx, rx, output, stop));
+            let pending = runtime.block_on(crate::run(root, home, tx, rx, output, stop));
             if initialized {
                 CoUninitialize();
             }
+            pending
         });
         let _ = ShowWindow(window, SW_SHOW);
         let mut msg = MSG::default();
@@ -641,15 +655,42 @@ pub fn run() -> Result<()> {
         let _ = shutdown.send(());
         CONTROLLER.set(None);
         let _ = controller.Close();
-        if worker.join().is_err() {
+        let Ok(pending) = worker.join() else {
             bail!("翻译服务异常退出。");
-        }
+        };
+        finish_update(mutex, pending, crate::update::PendingUpdate::launch)?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installer_sees_instance_mutex_released_after_shutdown() -> anyhow::Result<()> {
+        use super::*;
+        let name = HSTRING::from(format!(
+            "Local\\PDFMathTranslate-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let acquire = || -> anyhow::Result<(OwnedHandle, bool)> {
+            unsafe {
+                let handle = CreateMutexW(None, false, &name)?;
+                let existed = GetLastError() == ERROR_ALREADY_EXISTS;
+                Ok((OwnedHandle::from_raw_handle(handle.0), existed))
+            }
+        };
+        let (instance, _) = acquire()?;
+        assert!(acquire()?.1);
+        let mut launched = false;
+        finish_update(instance, Some(()), |()| {
+            assert!(!acquire()?.1);
+            launched = true;
+            Ok(())
+        })?;
+        assert!(launched);
+        finish_update(acquire()?.0, None::<()>, |()| panic!("unexpected install"))
+    }
+
     #[test]
     fn state_queue_is_bounded_by_outstanding_replies() {
         let sender = super::Output::new(0);

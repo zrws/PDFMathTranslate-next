@@ -209,9 +209,26 @@ impl Package {
         tokio::fs::rename(partial, &target).await?;
         Ok(target)
     }
-    pub async fn launch(&self, path: &Path) -> Result<()> {
-        let _locked = self.verify(path).await?;
-        std::process::Command::new(path).arg("/SILENT").spawn()?;
+    pub async fn prepare_install(&self, path: &Path) -> Result<PendingUpdate> {
+        Ok(PendingUpdate {
+            path: path.to_owned(),
+            _locked: self.verify(path).await?.into_std().await,
+        })
+    }
+}
+
+// Retain the read-only Windows handle across dispatcher shutdown. Neither a
+// write nor a replacement of the verified installer may race CreateProcess.
+pub struct PendingUpdate {
+    path: PathBuf,
+    _locked: std::fs::File,
+}
+impl PendingUpdate {
+    pub fn launch(self) -> Result<()> {
+        std::process::Command::new(&self.path)
+            .arg("/SILENT")
+            .spawn()
+            .context("无法启动更新安装程序，请重新打开软件后重试。")?;
         Ok(())
     }
 }
@@ -260,9 +277,12 @@ mod tests {
             size: 4,
         };
         std::fs::write(&file, b"good")?;
-        pkg.verify(&file).await?;
+        let pending = pkg.prepare_install(&file).await?;
+        assert!(std::fs::write(&file, b"bad!").is_err());
+        assert!(std::fs::remove_file(&file).is_err());
+        drop(pending);
         std::fs::write(&file, b"bad!")?;
-        assert!(pkg.verify(&file).await.is_err());
+        assert!(pkg.prepare_install(&file).await.is_err());
         std::fs::remove_file(file)?;
         Ok(())
     }

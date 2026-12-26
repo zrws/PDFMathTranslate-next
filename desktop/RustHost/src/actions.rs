@@ -304,11 +304,14 @@ impl App {
                 );
                 let pkg = self.package.as_ref().context("未发现更新。")?;
                 let path = self.download.as_ref().context("请先下载更新。")?;
-                if let Err(e) = pkg.launch(path).await {
-                    self.state["canInstallUpdate"] = json!(false);
-                    self.state["canDownloadUpdate"] = json!(true);
-                    self.download = None;
-                    bail!("更新未启动，请重新下载。{e}");
+                match pkg.prepare_install(path).await {
+                    Ok(update) => self.pending_update = Some(update),
+                    Err(e) => {
+                        self.state["canInstallUpdate"] = json!(false);
+                        self.state["canDownloadUpdate"] = json!(true);
+                        self.download = None;
+                        bail!("更新未启动，请重新下载。{e}");
+                    }
                 }
                 self.output.emit(json!({"type":"quit"}));
             }

@@ -84,6 +84,7 @@ struct App {
     probe: Option<Pending>,
     package: Option<Package>,
     download: Option<PathBuf>,
+    pending_update: Option<update::PendingUpdate>,
     updating: bool,
     tx: Sender<Message>,
     output: Output,
@@ -111,6 +112,7 @@ impl App {
             probe: None,
             package: None,
             download: None,
+            pending_update: None,
             updating: false,
             tx,
             output,
@@ -375,7 +377,7 @@ async fn run(
     mut rx: Receiver<Message>,
     output: Output,
     stop: oneshot::Receiver<()>,
-) {
+) -> Option<update::PendingUpdate> {
     let mut app = App::new(root, home, tx.clone(), output);
     tokio::select! {
         _=stop=>{},
@@ -390,7 +392,10 @@ async fn run(
                         let tx=tx.clone();
                         tokio::spawn(async move{sleep(Duration::from_secs(8)).await;let _=tx.send(Message::AutoCheck).await;});
                     }
-                }else{app.handle(msg).await;}
+                }else{
+                    app.handle(msg).await;
+                    if app.pending_update.is_some() { break; }
+                }
             }
         }=>{}
     }
@@ -400,4 +405,5 @@ async fn run(
     if let Some(server) = app.server.take() {
         server.stop().await;
     }
+    app.pending_update
 }
