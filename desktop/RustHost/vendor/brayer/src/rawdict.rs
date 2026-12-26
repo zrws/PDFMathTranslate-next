@@ -286,6 +286,69 @@ pub fn page_with_options(
     height: f32,
     accurate_ink: bool,
 ) -> Vec<Block> {
+    assemble(glyphs, rules, metatext, width, height, accurate_ink, None)
+}
+
+/// Index by the untouched content-stream glyph order. The rewriter counts
+/// invisible and clipping glyphs as well, even if none can be translated.
+pub fn translation_visibility(trace: &Trace) -> Vec<bool> {
+    visible_text(trace, false)
+}
+
+fn visible_text(trace: &Trace, allow_ocr: bool) -> Vec<bool> {
+    let page = [0.0, 0.0, trace.size.0 as f32, trace.size.1 as f32];
+    let mut shown: Vec<_> = trace.glyphs.iter().map(|g| {
+        if g.in_text_clip || g.in_decoration {
+            return false;
+        }
+        let paints = match g.render {
+            0..=2 => (g.color as u32 >> 24) != 0,
+            // Only a matching raster OCR detection may query an invisible
+            // search layer. This branch never runs for document text or terms.
+            3 => allow_ocr,
+            // Tr 4..7 participate in clipping. Removing any such glyph
+            // would change the appearance of later graphics on this page.
+            _ => false,
+        };
+        let [a, b, c, d, x, y] = g.matrix;
+        let determinant = a * d - b * c;
+        paints && x.is_finite() && y.is_finite() && determinant.is_finite()
+            && determinant != 0.0 && !glyph_outside_page(g, page)
+    }).collect();
+    crate::occlusion::exclude_covered(trace, &mut shown);
+    shown
+}
+
+pub(crate) fn translation_page(trace: &Trace, accurate_ink: bool) -> Vec<Block> {
+    translation_layer(trace, &translation_visibility(trace), accurate_ink)
+}
+
+/// Only for correcting an existing raster OCR hit at the same location.
+pub(crate) fn ocr_search_layer(trace: &Trace) -> Vec<Block> {
+    translation_layer(trace, &visible_text(trace, true), false)
+}
+
+pub(crate) fn translation_layer(trace: &Trace, shown: &[bool], accurate_ink: bool) -> Vec<Block> {
+    // Use the characters painted by the font, including ToUnicode ligatures.
+    // ActualText is an accessibility replacement, possibly for a whole span.
+    // It can contain unrelated hidden words or collapse many glyphs to one.
+    // Substituting it here would change what is sent to the provider AND
+    // leave unmatched source glyphs behind after exact-index redaction.
+    assemble(
+        &trace.glyphs, &trace.rules, &[], trace.size.0 as f32, trace.size.1 as f32,
+        accurate_ink, Some(shown),
+    )
+}
+
+fn assemble(
+    glyphs: &[Glyph],
+    rules: &[Rule],
+    metatext: &[MetaTextSpan],
+    width: f32,
+    height: f32,
+    accurate_ink: bool,
+    visible: Option<&[bool]>,
+) -> Vec<Block> {
     let mut lines: Vec<Vec<(Point, Vec<Raw>)>> = Vec::new();
     let mediabox: Rect = [0.0, 0.0, width, height];
     // Track how many characters of each MetaTextSpan have been consumed across its glyphs.
@@ -294,7 +357,12 @@ pub fn page_with_options(
         .map(|span| (span.text.chars().map(u32::from).collect(), 0usize))
         .collect();
     // what the clips and the page edge leave out is not seen by the extraction at all
-    let shown: Vec<(usize, &Glyph)> = glyphs.iter().enumerate().filter(|(_, g)| !glyph_outside_page(g, mediabox)).collect();
+    let shown: Vec<(usize, &Glyph)> = glyphs.iter().enumerate().filter(|&(number, g)| {
+        match visible {
+            Some(mask) => mask.get(number) == Some(&true),
+            None => !glyph_outside_page(g, mediabox),
+        }
+    }).collect();
     let places = stext::segment(&shown.iter().map(|(_, g)| *g).collect::<Vec<_>>());
     let mut pen = (0.0f32, 0.0f32);
     let mut last_c = 0u32;

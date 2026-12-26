@@ -536,13 +536,63 @@ fn parse_postscript(doc: &Document, dict: &Dictionary, stream: &Stream) -> Optio
     }
 
     let bytes = stream.decompressed_content().ok()?;
-    let procs = parse_ps_program(&bytes)?;
+    let mut procs = parse_ps_program(&bytes)?;
+    if let [code] = procs.as_mut_slice() {
+        simplify_stack_ops(code, domain.len());
+    }
 
     Some(PdfFunction::PostScript(PostScriptFunction {
         domain,
         range,
         procs,
     }))
+}
+
+/// A straight-line calculator can run thousands of times per color map.
+/// Fold redundant operand moves once, in place, before sampling. Only
+/// simplify a single procedure whose original program cannot run out of
+/// steps. Keep the original tail starting at the first dynamic stack
+/// effect or invalid move, so underflow and overflow still stop execution
+/// at exactly the same stack contents.
+fn simplify_stack_ops(ops: &mut Vec<PsOp>, mut height: usize) {
+    use PsOp::*;
+    if ops.len() > MAX_PS_STEPS || height > MAX_PS_STACK {
+        return;
+    }
+    let mut written = 0usize;
+    for read in 0..ops.len() {
+        let op = ops[read];
+        let (required, produced) = match op {
+            PushBool(_) | PushInt(_) | PushReal(_) => (0, 1),
+            Dup => (1, 2),
+            Pop => (1, 0),
+            Exch => (2, 2),
+            Abs | Ceiling | Cos | Cvi | Cvr | Floor | Ln | Log | Neg | Not | Round
+                | Sin | Sqrt | Truncate => (1, 1),
+            Add | And | Atan | Bitshift | Div | Eq | Exp | Ge | Gt | Idiv | Le | Lt
+                | Mod | Mul | Ne | Or | Sub | Xor => (2, 1),
+            Copy | Roll | Index | PushProc(_) | If | IfElse => (MAX_PS_STACK + 1, 0),
+        };
+        if height < required || height - required + produced > MAX_PS_STACK {
+            ops.copy_within(read.., written);
+            written += ops.len() - read;
+            break;
+        }
+        height = height - required + produced;
+        match (ops[..written].last(), op) {
+            (Some(Dup | PushInt(_) | PushReal(_) | PushBool(_)), Pop)
+                | (Some(Exch), Exch) => written -= 1,
+            (Some(Dup), Exch) => (), // The top two operands are identical.
+            _ => {
+                ops[written] = op;
+                written += 1;
+            }
+        }
+    }
+    ops.truncate(written);
+    if written < ops.capacity() / 2 {
+        ops.shrink_to_fit();
+    }
 }
 
 fn parse_ps_program(src: &[u8]) -> Option<Vec<Vec<PsOp>>> {
@@ -1863,6 +1913,41 @@ mod tests {
         cyc.set("Encode", nums(&[0.0, 1.0]));
         doc.set_object(cycle_id, cyc);
         assert!(PdfFunction::parse(&doc, &Object::Reference(cycle_id)).is_none());
+    }
+
+    #[test]
+    fn stack_simplification_preserves_limits_and_partial_failures() {
+        use PsOp::*;
+        let run = |ops: &[PsOp], height: usize| {
+            let f = PostScriptFunction {
+                domain: vec![], range: vec![], procs: vec![ops.to_vec()],
+            };
+            let mut stack = (0..height).map(|i| PsVal::Int(i as i32)).collect();
+            let result = f.exec_proc(0, &mut stack, &mut 0, 0);
+            (result, format!("{stack:?}"))
+        };
+        let check = |program: &[PsOp], height: usize| {
+            let mut reduced = program.to_vec();
+            simplify_stack_ops(&mut reduced, height);
+            assert_eq!(run(program, height), run(&reduced, height),
+                "height {height}: {program:?} => {reduced:?}");
+            reduced.len()
+        };
+        assert_eq!(check(&[Exch, Exch, PushInt(1), Pop, Add, Dup, Exch, Pop], 2), 1);
+        assert_eq!(check(&[Dup, Pop], MAX_PS_STACK), 2);
+        assert_eq!(check(&[Exch, Exch], 1), 2);
+        let long = [Dup, Pop].repeat(MAX_PS_STEPS / 2 + 1);
+        assert_eq!(check(&long, 1), long.len());
+        let kinds = [Dup, Pop, Exch, PushInt(2), PushBool(true), Add, Index, Copy, Abs];
+        for height in [0, 1, 2, 3] {
+            for &a in &kinds {
+                for &b in &kinds {
+                    for &c in &kinds {
+                        check(&[a, b, c, Pop, Exch, PushInt(3), Mul], height);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

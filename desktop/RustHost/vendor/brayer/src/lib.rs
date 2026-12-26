@@ -15,6 +15,7 @@ pub mod extract;
 pub mod font;
 pub mod geom;
 pub mod interp;
+mod occlusion;
 pub mod metrics;
 pub mod outline;
 pub mod pdf;

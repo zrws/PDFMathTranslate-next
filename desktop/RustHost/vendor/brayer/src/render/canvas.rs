@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod scan;
+
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, Path, PathBuilder,
     Pattern, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, StrokeDash, Transform,
@@ -29,7 +31,7 @@ use crate::render::glyph::{RenderFontCache, ResolvedGlyph};
 use crate::render::image::{decode_image_xobject, decode_inline_image};
 use crate::render::shade::paint_shading_in_bounds;
 use crate::render::{
-    MAX_IMAGE_PIXELS, MAX_RENDER_DEPTH, MAX_RENDER_OPS, MAX_RENDER_PIXELS, RenderError,
+    MAX_RENDER_DEPTH, MAX_RENDER_OPS, MAX_RENDER_PIXELS, RenderError,
 };
 
 // ============================================================================
@@ -48,8 +50,10 @@ const MAX_ANNOTATIONS: usize = 4096;
 /// Maximum marked-content stack depth (`BMC`/`BDC`/`EMC`).
 const MAX_MC_DEPTH: usize = 512;
 
-/// Maximum cumulative decoded image pixels cached per page (~256 MiB RGBA8888).
-const MAX_IMAGE_CACHE_PIXELS: usize = 64_000_000;
+/// A scan or a tiled page may consist solely of one-use images. Allow
+/// 32 MiB of repeated logos and tiles per surface, including the first entry.
+/// Larger images are still drawn at the same resolution, then dropped.
+const MAX_IMAGE_CACHE_PIXELS: usize = 8 * 1024 * 1024;
 
 /// Maximum cached failed/empty image entries per page.
 const MAX_IMAGE_CACHE_ENTRIES: usize = 4096;
@@ -375,6 +379,18 @@ impl GraphicsState {
                 ]
             }
         }
+    }
+
+    /// The device can be a crop of a much larger page (e.g. a figure for
+    /// OCR). Even with no explicit PDF clip, do not decode unrelated tiles.
+    fn image_visible(&self, surface: &Pixmap) -> bool {
+        if self.is_clipped_out() || !self.ctm.is_finite() {
+            return false;
+        }
+        let rect = transform_rect_bounds([0.0, 0.0, 1.0, 1.0], self.ctm);
+        self.rect_clip_status(rect) != ClipStatus::Outside
+            && rect[2] > 0.0 && rect[3] > 0.0
+            && rect[0] < surface.width() as f32 && rect[1] < surface.height() as f32
     }
 
     fn rect_clip_status(&self, dev_bbox: [f32; 4]) -> ClipStatus {
@@ -1273,8 +1289,7 @@ impl<'a> PageRenderer<'a> {
                 }
                 "BI" => {
                     if self.oc_hidden_depth == 0
-                        && !state.is_clipped_out()
-                        && state.ctm.is_finite()
+                        && state.image_visible(pixmap)
                         && let Some((dict, raw_data)) = parse_inline_image(&content[op.span.clone()])
                     {
                         // Never let a single corrupt/oversized inline image fail the entire page.
@@ -2537,11 +2552,14 @@ impl<'a> PageRenderer<'a> {
 
         match subtype {
             Some(b"Image") => {
-                if self.oc_hidden_depth > 0 || state.is_clipped_out() || !state.ctm.is_finite() {
+                if self.oc_hidden_depth > 0 || !state.image_visible(pixmap) {
                     return Ok(());
                 }
-                let unit_bbox = transform_rect_bounds([0.0, 0.0, 1.0, 1.0], state.ctm);
-                if state.rect_clip_status(unit_bbox) == ClipStatus::Outside {
+                if state.clip_mask.is_none() && state.soft_mask.is_none()
+                    && !state.clip_rect_pending && state.fill_alpha == 1.0
+                    && state.blend_mode == BlendMode::SourceOver
+                    && scan::paint(doc, stream, state.ctm, pixmap).is_some()
+                {
                     return Ok(());
                 }
                 if let Some(img_pix) =
@@ -2687,8 +2705,7 @@ impl<'a> PageRenderer<'a> {
             match &decoded {
                 Some(arc_pm) => {
                     let px = (arc_pm.width() as usize).saturating_mul(arc_pm.height() as usize);
-                    let fits = (self.image_cache_pixels == 0 && px <= MAX_IMAGE_PIXELS as usize)
-                        || self.image_cache_pixels.saturating_add(px) <= MAX_IMAGE_CACHE_PIXELS;
+                    let fits = self.image_cache_pixels.saturating_add(px) <= MAX_IMAGE_CACHE_PIXELS;
                     if fits && self.image_cache.len() < MAX_IMAGE_CACHE_ENTRIES {
                         self.image_cache_pixels = self.image_cache_pixels.saturating_add(px);
                         self.image_cache.insert(key, Some(Arc::clone(arc_pm)));
@@ -2974,52 +2991,7 @@ impl<'a> PageRenderer<'a> {
     // ------------------------------------------------------------------------
 
     fn is_oc_hidden(&self, id: Option<ObjectId>, obj: &Object) -> bool {
-        let Object::Dictionary(dict) = obj else {
-            return false;
-        };
-        match dict.get(b"Type").and_then(Object::as_name).ok() {
-            Some(b"OCG") => {
-                let Some(id) = id else { return false };
-                if self.oc_base_off {
-                    !self.oc_on.contains(&id.0)
-                } else {
-                    self.oc_off.contains(&id.0)
-                }
-            }
-            Some(b"OCMD") => {
-                let policy = dict.get(b"P").and_then(Object::as_name).unwrap_or(b"AnyOn");
-                let ocgs: Vec<u32> = match dict
-                    .get(b"OCGs")
-                    .ok()
-                    .and_then(|o| self.doc.dereference(o).ok())
-                {
-                    Some((Some(single), Object::Dictionary(_))) => vec![single.0],
-                    Some((_, Object::Array(arr))) => arr
-                        .iter()
-                        .filter_map(|o| o.as_reference().ok().map(|r| r.0))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                if ocgs.is_empty() {
-                    return false;
-                }
-                let is_on = |num: u32| {
-                    if self.oc_base_off {
-                        self.oc_on.contains(&num)
-                    } else {
-                        !self.oc_off.contains(&num)
-                    }
-                };
-                let visible = match policy {
-                    b"AllOn" => ocgs.iter().all(|&n| is_on(n)),
-                    b"AnyOff" => ocgs.iter().any(|&n| !is_on(n)),
-                    b"AllOff" => ocgs.iter().all(|&n| !is_on(n)),
-                    _ => ocgs.iter().any(|&n| is_on(n)),
-                };
-                !visible
-            }
-            _ => false,
-        }
+        crate::interp::optional_content::hidden(self.doc, id, obj, self.oc_base_off, &self.oc_off, &self.oc_on)
     }
 
     fn decode_stream_cached(&mut self, id: Option<ObjectId>, stream: &Stream) -> Option<Rc<Vec<u8>>> {
@@ -4590,6 +4562,14 @@ mod tests {
         let base_ctm = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, 100.0);
         let mut renderer = PageRenderer::new(&doc);
         let state = renderer.default_state(base_ctm);
+        // Negative scale, rotation and translations fully outside this
+        // surface must not allocate image cache entries. The same image
+        // enters the viewport in the following stream.
+        renderer.exec_stream(
+            b"q -20 0 0 10 -1 50 cm /Img1 Do Q q 0 10 -20 0 120 50 cm /Img1 Do Q",
+            &[&res], state.clone(), base_ctm, 0, &mut pix,
+        ).unwrap();
+        assert!(renderer.image_cache.is_empty());
         let content = b"/Pattern cs /PShade scn 10 10 20 20 re f \
                         q 10 0 0 10 50 50 cm /Img1 Do Q \
                         q 10 0 0 10 70 50 cm /Img1 Do Q";

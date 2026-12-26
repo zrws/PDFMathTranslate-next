@@ -306,8 +306,10 @@ fn expand_filter_name(name: &[u8]) -> &[u8] {
 // Filter Pipeline & Codec Decoders
 // ============================================================================
 
-struct DecodedStream {
-    data: Vec<u8>,
+struct DecodedStream<'a> {
+    // Keep unfiltered images inside the snapshot's visit. Even a short
+    // duplicate of an RGB scan can be hundreds of MiB. Filters return owned data.
+    data: Cow<'a, [u8]>,
     width: u32,
     height: u32,
     /// Set by self-describing codecs (DCT/JPX = 8, CCITT/JBIG2 = 1).
@@ -320,26 +322,14 @@ struct DecodedStream {
     jpx_alpha: Option<Vec<u8>>,
 }
 
-fn run_filter_pipeline(
+fn run_filter_pipeline<'a>(
     doc: &Document,
     dict: &Dictionary,
-    raw_data: &[u8],
+    raw_data: &'a [u8],
     pdf_w: u32,
     pdf_h: u32,
-) -> Result<DecodedStream, RenderError> {
+) -> Result<DecodedStream<'a>, RenderError> {
     let stages = collect_filter_stages(doc, dict)?;
-    if stages.is_empty() {
-        return Ok(DecodedStream {
-            data: raw_data.to_vec(),
-            width: pdf_w,
-            height: pdf_h,
-            forced_bpc: None,
-            decoded_channels: None,
-            inferred_cs: None,
-            jpx_alpha: None,
-        });
-    }
-
     let mut current: Cow<'_, [u8]> = Cow::Borrowed(raw_data);
     let mut width = pdf_w;
     let mut height = pdf_h;
@@ -407,7 +397,7 @@ fn run_filter_pipeline(
     }
 
     Ok(DecodedStream {
-        data: current.into_owned(),
+        data: current,
         width,
         height,
         forced_bpc,
@@ -493,6 +483,46 @@ struct DctResult {
     height: u32,
     channels: usize,
     inferred_cs: &'static [u8],
+}
+
+/// The scanline path accepts just JPEGs whose header, colorspace and
+/// dimensions match the dictionary. Adobe RGB with transform zero needs
+/// the full decoder's APP14 handling below.
+pub(super) fn scan_jpeg_decoder(
+    raw: &[u8], w: usize, h: usize, channels: usize,
+) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
+    let jpeg = find_jpeg_soi(raw).unwrap_or(raw);
+    let layout = match channels {
+        1 => JpegColorSpace::Luma,
+        3 if !matches!(inspect_jpeg_app14(jpeg), Some((_, 0))) => JpegColorSpace::RGB,
+        _ => return None,
+    };
+    let opts = JpegDecoderOptions::new_fast()
+        .set_max_width(65535)
+        .set_max_height(65535)
+        .jpeg_set_out_colorspace(layout);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), opts);
+    decoder.decode_headers().ok()?;
+    let info = decoder.info()?;
+    if usize::from(info.width) != w || usize::from(info.height) != h
+        || usize::from(info.components) != channels
+    {
+        return None;
+    }
+    validate_dct_budget(w as u32, h as u32, channels).ok()?;
+    Some(decoder)
+}
+
+/// Use the same JPEG metadata and color conversion as the full decoder.
+/// Only dispense with the second full-size buffer when dictionary, JPEG
+/// header, and the decoded sample layout agree.
+pub(super) fn scan_jpeg(
+    doc: &Document, raw: &[u8], w: usize, h: usize, channels: usize,
+) -> Option<Vec<u8>> {
+    let image = decode_dct(raw, None, doc).ok()?;
+    (image.width as usize == w && image.height as usize == h
+        && image.channels == channels && image.data.len() == w * h * channels)
+        .then_some(image.data)
 }
 
 fn decode_dct(
@@ -1035,7 +1065,7 @@ impl hayro_jbig2::Decoder for Jbig2BitSink {
 fn decode_stencil_mask(
     doc: &Document,
     dict: &Dictionary,
-    decoded: &DecodedStream,
+    decoded: &DecodedStream<'_>,
     fill_rgb: [f32; 3],
     fill_alpha: f32,
     step: u32,
@@ -1163,7 +1193,17 @@ fn decode_soft_mask(
         return Ok(None);
     };
 
-    let decoded = stream.content.visit(|data| run_filter_pipeline(doc, &stream.dict, data, sm_w, sm_h))?;
+    stream.content.visit(|data| {
+        let decoded = run_filter_pipeline(doc, &stream.dict, data, sm_w, sm_h)?;
+        soft_mask_samples(doc, stream, &decoded)
+    })
+}
+
+fn soft_mask_samples(
+    doc: &Document,
+    stream: &Stream,
+    decoded: &DecodedStream<'_>,
+) -> Result<Option<SoftMaskData>, RenderError> {
     let width = decoded.width;
     let height = decoded.height;
     validate_hard_dimensions(width, height)?;
@@ -1172,7 +1212,7 @@ fn decode_soft_mask(
     let out_h = height.div_ceil(step);
     validate_pixel_budget(out_w, out_h)?;
 
-    let bpc = resolve_bpc(doc, &stream.dict, &decoded)?;
+    let bpc = resolve_bpc(doc, &stream.dict, decoded)?;
     let (d0, d1) = parse_two_element_decode(doc, &stream.dict).unwrap_or((0.0, 1.0));
     let n_ch = decoded.decoded_channels.unwrap_or(1).max(1);
 
@@ -1241,7 +1281,17 @@ fn decode_explicit_mask(
         return Ok(None);
     };
 
-    let decoded = stream.content.visit(|data| run_filter_pipeline(doc, &stream.dict, data, mw, mh))?;
+    stream.content.visit(|data| {
+        let decoded = run_filter_pipeline(doc, &stream.dict, data, mw, mh)?;
+        explicit_mask_samples(doc, stream, &decoded)
+    })
+}
+
+fn explicit_mask_samples(
+    doc: &Document,
+    stream: &Stream,
+    decoded: &DecodedStream<'_>,
+) -> Result<Option<ExplicitMaskData>, RenderError> {
     let width = decoded.width;
     let height = decoded.height;
     validate_hard_dimensions(width, height)?;
@@ -1751,7 +1801,7 @@ fn resolve_color_space(
     doc: &Document,
     dict: &Dictionary,
     resources: &[&Dictionary],
-    decoded: &DecodedStream,
+    decoded: &DecodedStream<'_>,
 ) -> (PdfColorSpace, usize) {
     let parsed = dict
         .get(b"ColorSpace")
@@ -1803,7 +1853,7 @@ fn default_cs_for_channels(
 fn resolve_bpc(
     doc: &Document,
     dict: &Dictionary,
-    decoded: &DecodedStream,
+    decoded: &DecodedStream<'_>,
 ) -> Result<u8, RenderError> {
     if let Some(forced) = decoded.forced_bpc {
         return Ok(forced);
@@ -2066,6 +2116,18 @@ mod tests {
         // EOI
         out.extend_from_slice(&[0xFF, 0xD9]);
         out
+    }
+
+    #[test]
+    fn unfiltered_samples_borrow_the_original_pixels() {
+        let doc = Document::new();
+        let mut dict = Dictionary::new();
+        let pixels = [1, 3, 5, 7, 9, 11];
+        let result = run_filter_pipeline(&doc, &dict, &pixels, 2, 1).unwrap();
+        assert!(matches!(result.data, Cow::Borrowed(s) if s.as_ptr() == pixels.as_ptr()));
+        dict.set("Filter", Object::Name(b"ASCIIHexDecode".to_vec()));
+        let result = run_filter_pipeline(&doc, &dict, b"01030507090B>", 2, 1).unwrap();
+        assert!(matches!(result.data, Cow::Owned(ref buf) if buf.as_slice() == pixels));
     }
 
     #[test]

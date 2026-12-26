@@ -3,7 +3,7 @@
 //! [OUTPUT]: provides `RenderError`, `RenderedImage`, `RenderedPng`, `render_page_rgb`,
 //!           `render_page_rgb_with_cache`, `render_page_png`, `render_page_png_with_cache`, `encode_rgb_png`, and OOM/recursion safety constants
 //! [POS]: pure-Rust PDF page rasterizer (Phase B2) replacing all remaining PyMuPDF `get_pixmap`
-//!        calls (preview PNG, 150 DPI layout/OCR full-page RGB, and clipped figure/region RGB)
+//!        calls. Reuses the opaque RGBA canvas for preview, layout and OCR RGB output.
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
 pub mod canvas;
@@ -102,17 +102,7 @@ pub fn render_page_rgb_with_cache(
         canvas::render_page_to_pixmap_with_cache(doc, page_index, dpi, clip, font_cache)?;
     let width = pixmap.width();
     let height = pixmap.height();
-    let rgba = pixmap.data();
-    let px_count = (width as usize)
-        .checked_mul(height as usize)
-        .ok_or_else(|| RenderError("rendered pixmap dimensions overflow".to_string()))?;
-    let mut rgb = vec![0u8; px_count * 3];
-    // Pixmap background is opaque white (alpha = 255), so premultiplied RGB equals straight RGB.
-    for (dst, src) in rgb.chunks_exact_mut(3).zip(rgba.chunks_exact(4)) {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
-    }
+    let rgb = canvas_into_rgb(pixmap);
     Ok(RenderedImage {
         rgb,
         width,
@@ -120,6 +110,38 @@ pub fn render_page_rgb_with_cache(
         origin_x,
         origin_y,
     })
+}
+
+/// The renderer clears the canvas to opaque white. Its premultiplied
+/// colors are already RGB. Pack them into the same allocation from left
+/// to right, never overwriting a later pixel. This avoids holding both a
+/// 4-byte canvas and a 3-byte OCR input image at the same time.
+fn canvas_into_rgb(pixmap: tiny_skia::Pixmap) -> Vec<u8> {
+    let mut bytes = pixmap.take();
+    let pixels = bytes.len() / 4;
+    for i in 1..pixels {
+        let start = 4 * i;
+        bytes.copy_within(start..start + 3, 3 * i);
+    }
+    bytes.truncate(3 * pixels);
+    bytes.shrink_to_fit();
+    bytes
+}
+
+#[cfg(test)]
+#[test]
+fn opaque_canvas_packs_complete_rows_in_order() {
+    for (w, h) in [(1, 1), (1, 257), (351, 9), (993, 101)] {
+        let mut canvas = tiny_skia::Pixmap::new(w, h).unwrap();
+        let mut expected = Vec::new();
+        for (i, pixel) in canvas.data_mut().chunks_exact_mut(4).enumerate() {
+            let color = [i as u8, (i >> 8) as u8, 255 - (i % 251) as u8];
+            expected.extend_from_slice(&color);
+            pixel[..3].copy_from_slice(&color);
+            pixel[3] = 255;
+        }
+        assert_eq!(canvas_into_rgb(canvas), expected);
+    }
 }
 
 /// Renders 0-based `page_index` of `doc` at `dpi` and encodes it as an RGB PNG for the preview UI.

@@ -1,5 +1,5 @@
 //! [INPUT]: depends on object, lexer, filter, xref, crypt, and writer submodules under src/pdf/
-//! [OUTPUT]: exports Document, Object, ObjectId, Dictionary, Stream, StringFormat, PdfError, and parse_pdf_float
+//! [OUTPUT]: PDF objects, Document and transient layer and page-transform provenance
 //! [POS]: public facade and 7-step loader for pdf2zh's own Rust PDF layer, replacing lopdf across engine-native
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
@@ -9,6 +9,7 @@ pub mod filter;
 pub mod lexer;
 pub mod object;
 pub mod redact;
+mod page_contents;
 mod reuse;
 mod stream_bytes;
 pub use stream_bytes::StreamBytes;
@@ -21,6 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 const MAX_DEREF_DEPTH: usize = 32;
 const MAX_TREE_DEPTH: usize = 128;
@@ -43,6 +45,12 @@ pub struct Document {
     epoch: u64,
     /// Document-global monotonic counter for unique instanced Form XObject names.
     next_form_serial: u64,
+    /// Non-serialized identity for the catalog's ordered /OCGs list. Page
+    /// chunks and their source can share one layer switch per original group.
+    layer_origin: Arc<()>,
+    /// Only rotated pages need a transform for links targeting their original
+    /// coordinates. Never read this from, or write it to, a PDF dictionary.
+    destination_matrices: HashMap<u32, [f32; 6]>,
 }
 
 impl Document {
@@ -71,6 +79,8 @@ impl Document {
             max_id: 2,
             epoch: 0,
             next_form_serial: 0,
+            layer_origin: Arc::new(()),
+            destination_matrices: HashMap::new(),
         }
     }
 
@@ -263,6 +273,8 @@ impl Document {
             max_id,
             epoch: 0,
             next_form_serial: 0,
+            layer_origin: Arc::new(()),
+            destination_matrices: HashMap::new(),
         })
     }
 
@@ -540,75 +552,6 @@ impl Document {
             }
         }
         Ok((direct, indirect))
-    }
-
-    /// Returns the concatenated decompressed content stream bytes of `page_id`, with `\n` appended
-    /// after each stream (including the final one, matching `lopdf` and keeping `erase` byte spans exact).
-    /// Caches decoded streams by object number and caps cumulative output at `filter::MAX_DECODED_BYTES`.
-    pub fn get_page_content(&self, page_id: ObjectId) -> Vec<u8> {
-        let Ok(dict) = self.get_dictionary(page_id) else {
-            return Vec::new();
-        };
-        let Ok(contents) = dict.get(b"Contents") else {
-            return Vec::new();
-        };
-        let Ok((_, resolved)) = self.dereference(contents) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let append_capped = |out: &mut Vec<u8>, bytes: &[u8]| -> bool {
-            let remaining = filter::MAX_DECODED_BYTES.saturating_sub(out.len());
-            if remaining == 0 {
-                return false;
-            }
-            if bytes.len() + 1 <= remaining {
-                out.extend_from_slice(bytes);
-                out.push(b'\n');
-                true
-            } else {
-                out.extend_from_slice(&bytes[..remaining]);
-                false
-            }
-        };
-        match resolved {
-            Object::Stream(stream) => {
-                if let Ok(bytes) = stream.decompressed_content() {
-                    let _ = append_capped(&mut out, &bytes);
-                }
-            }
-            Object::Array(items) => {
-                let mut cache: HashMap<u32, Vec<u8>> = HashMap::new();
-                for item in items {
-                    if out.len() >= filter::MAX_DECODED_BYTES {
-                        break;
-                    }
-                    let Ok((ref_id, Object::Stream(stream))) = self.dereference(item) else {
-                        continue;
-                    };
-                    if let Some(id) = ref_id {
-                        if let Some(cached) = cache.get(&id.0) {
-                            if !append_capped(&mut out, cached) {
-                                break;
-                            }
-                            continue;
-                        }
-                        if let Ok(bytes) = stream.decompressed_content() {
-                            let cont = append_capped(&mut out, &bytes);
-                            cache.insert(id.0, bytes);
-                            if !cont {
-                                break;
-                            }
-                        }
-                    } else if let Ok(bytes) = stream.decompressed_content() {
-                        if !append_capped(&mut out, &bytes) {
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        out
     }
 
     /// Reserves a fresh indirect object id without inserting its value yet (useful for cycle-safe grafting).

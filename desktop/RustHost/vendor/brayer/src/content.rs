@@ -134,7 +134,11 @@ impl<'a> Reader<'a> {
     }
 
     /// parses an inline dictionary after its opening `<<`
-    fn dictionary(&mut self, depth: usize) -> Vec<(Vec<u8>, Arg)> {
+    fn dictionary(
+        &mut self,
+        depth: usize,
+        mut actual_text: Option<&mut Vec<Range<usize>>>,
+    ) -> Vec<(Vec<u8>, Arg)> {
         if depth >= 32 {
             // Skip unbalanced or deeply nested dictionaries safely.
             let mut nest = 1;
@@ -160,6 +164,7 @@ impl<'a> Reader<'a> {
                 break;
             }
             if self.data[self.at] == b'/' {
+                let start = self.at;
                 self.at += 1;
                 let key = self.name();
                 self.skip_space();
@@ -172,6 +177,9 @@ impl<'a> Reader<'a> {
                     Ok(v) => v,
                     Err(_) => Arg::Other,
                 };
+                if key == b"ActualText" && let Some(ranges) = actual_text.as_deref_mut() {
+                    ranges.push(start..self.at);
+                }
                 entries.push((key, val));
             } else {
                 // Skip stray token inside malformed inline dictionary
@@ -218,7 +226,7 @@ impl<'a> Reader<'a> {
             }
             b'<' if self.data.get(self.at + 1) == Some(&b'<') => {
                 self.at += 2;
-                Ok(Arg::Dict(self.dictionary(depth)))
+                Ok(Arg::Dict(self.dictionary(depth, None)))
             }
             b'<' => {
                 self.at += 1;
@@ -276,6 +284,43 @@ fn content_float(text: &str) -> Option<f32> {
 
 /// Hard cap on parsed content-stream operators to prevent OOM on adversarial inputs.
 const MAX_CONTENT_OPS: usize = 5_000_000;
+
+/// Strip the replacement text of one edited BDC span. Other inline properties
+/// (including MCID), escapes and numeric precision stay byte-for-byte intact.
+/// A named property dictionary may be shared by other sequences or pages, so
+/// replace only this reference with a tag and its local structure identifier.
+pub(crate) fn without_actual_text(data: &[u8], mcid: Option<i64>) -> Option<Vec<u8>> {
+    if !data.starts_with(b"/") {
+        return None;
+    }
+    let mut reader = Reader { data, at: 0 };
+    let Arg::Name(tag) = reader.arg().ok()? else {
+        return None;
+    };
+    let tag_end = reader.at;
+    reader.skip_space();
+    if data.get(reader.at..)?.starts_with(b"<<") {
+        reader.at += 2;
+        let mut ranges = Vec::new();
+        reader.dictionary(0, Some(&mut ranges));
+        if ranges.is_empty() {
+            return None;
+        }
+        let edits = ranges.into_iter().map(|r| (r, Vec::new())).collect();
+        return Some(apply(data, edits));
+    }
+    // Never disconnect an optional-content group from the catalog.
+    if tag == b"OC" || data.get(reader.at) != Some(&b'/') {
+        return None;
+    }
+    let mut replacement = data[..tag_end].to_vec();
+    if let Some(id) = mcid {
+        replacement.extend_from_slice(format!(" << /MCID {id} >> BDC").as_bytes());
+    } else {
+        replacement.extend_from_slice(b" BMC");
+    }
+    Some(replacement)
+}
 
 /// The operators of a content stream, leniently: what does not parse is skipped.
 pub fn parse(data: &[u8]) -> Vec<Op> {

@@ -1,5 +1,5 @@
 //! [INPUT]: depends on crate::interp::page_box and crate::pdf::{filter, Dictionary, Document, Object, ObjectId, PdfError, Stream}
-//! [OUTPUT]: provides page creation/tree helpers, strict-whitelist Grafter, merge_pages, merge_pages_with_cache, rotation baking, Form XObject stamping, and save_dual
+//! [OUTPUT]: page creation, layer-aware Grafter, merging, rotation baking and destination matrices, Form XObject stamping, and save_dual
 //! [POS]: structural PDF editing layer of src/pdf/; replaces PyMuPDF insert_pdf, remove_rotation, show_pdf_page, merge_pages, and save_dual
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use crate::interp::page_box;
 use crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError, Stream, filter};
+
+mod optional_content;
 
 /// Default blank page width (A4 portrait in PDF points, matching PyMuPDF `new_page()`).
 pub const DEFAULT_PAGE_WIDTH: f32 = 595.0;
@@ -194,6 +196,7 @@ pub struct Grafter {
     map: HashMap<u32, ObjectId>,
     source_epoch: u64,
     form_cache: HashMap<u32, ObjectId>,
+    layers_ready: bool,
 }
 
 impl Grafter {
@@ -203,6 +206,7 @@ impl Grafter {
             map: HashMap::new(),
             source_epoch: src.epoch(),
             form_cache: HashMap::new(),
+            layers_ready: false,
         }
     }
 
@@ -229,6 +233,7 @@ impl Grafter {
     /// Stream payloads are cloned via `Arc::clone` in O(1) without copying raw image/font bytes.
     pub fn graft_object(&mut self, src: &Document, dst: &mut Document, obj: &Object) -> Result<Object, PdfError> {
         self.check_epoch(src)?;
+        self.prepare_layers(src, dst)?;
         self.graft_object_depth(src, dst, obj, 0)
     }
 
@@ -316,6 +321,7 @@ impl Grafter {
     ) -> Result<ObjectId, PdfError> {
         self.check_epoch(src)?;
         let src_dict = src.get_dictionary(src_page_id)?;
+        self.prepare_layers(src, dst)?;
 
         let mut new_page = Dictionary::new();
         new_page.set("Type", Object::Name(b"Page".to_vec()));
@@ -431,6 +437,7 @@ impl Grafter {
         if raw_content.is_empty() {
             return Ok(None);
         }
+        self.prepare_layers(src, dst)?;
         let compressed = filter::encode_flate(&raw_content)?;
 
         let mut form_dict = Dictionary::new();
@@ -1063,8 +1070,22 @@ pub fn bake_rotation(doc: &mut Document, page_id: ObjectId, extra_turn: i64) -> 
 
     // Transform every `/Annots` entry's `/Rect` by the same affine matrix.
     transform_page_annots(doc, page_id, &cm)?;
+    doc.destination_matrices
+        .entry(page_id.0)
+        .and_modify(|m| *m = crate::interp::then(m, &cm))
+        .or_insert(cm);
     doc.bump_epoch();
     Ok(true)
+}
+
+/// Original PDF destination coordinates to current page coordinates. A link's
+/// own rectangle was already transformed by bake_rotation. Its target may be
+/// on another page, shared with a named destination, or part of an outline.
+pub fn destination_matrix(doc: &Document, page_id: ObjectId) -> [f32; 6] {
+    doc.destination_matrices
+        .get(&page_id.0)
+        .copied()
+        .unwrap_or([1., 0., 0., 1., 0., 0.])
 }
 
 fn transform_page_annots(doc: &mut Document, page_id: ObjectId, cm: &[f32; 6]) -> Result<(), PdfError> {

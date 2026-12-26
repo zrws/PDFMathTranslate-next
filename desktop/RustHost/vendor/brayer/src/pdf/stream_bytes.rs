@@ -125,11 +125,31 @@ impl StreamBytes {
         self.data.visit(self.range.clone(), read)
     }
 
-    pub(super) fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Visit just a band of an uncompressed image. The exposed bytes stay
+    /// within the stream, even when the stream itself is a snapshot slice.
+    pub(crate) fn visit_range<T>(&self, range: Range<usize>, read: impl FnOnce(&[u8]) -> T) -> T {
+        assert!(range.start <= range.end && range.end <= self.range.len());
+        let start = self.range.start;
+        self.data
+            .visit(start + range.start..start + range.end, read)
+    }
+
+    fn windows(n: usize) -> impl Iterator<Item = Range<usize>> {
         const WINDOW: usize = 2 * 1024 * 1024;
-        for start in self.range.clone().step_by(WINDOW) {
-            let end = start.saturating_add(WINDOW).min(self.range.end);
-            self.data.visit(start..end, |bytes| out.write_all(bytes))?;
+        (0..n)
+            .step_by(WINDOW)
+            .map(move |start| start..start.saturating_add(WINDOW).min(n))
+    }
+
+    pub(super) fn append_prefix(&self, out: &mut Vec<u8>, n: usize) {
+        for range in Self::windows(n) {
+            self.visit_range(range, |bytes| out.extend_from_slice(bytes));
+        }
+    }
+
+    pub(super) fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
+        for range in Self::windows(self.range.len()) {
+            self.visit_range(range, |bytes| out.write_all(bytes))?;
         }
         Ok(())
     }
@@ -165,8 +185,16 @@ impl AsRef<[u8]> for StreamBytes {
 
 impl PartialEq for StreamBytes {
     fn eq(&self, other: &Self) -> bool {
-        (Arc::ptr_eq(&self.data, &other.data) && self.range == other.range)
-            || (self.range.len() == other.range.len() && self.visit(|a| other.visit(|b| a == b)))
+        if self.range.len() != other.range.len() {
+            return false;
+        }
+        if Arc::ptr_eq(&self.data, &other.data) && self.range == other.range {
+            return true;
+        }
+        // Equal full-page scans can occupy different stream objects in
+        // the input. Compare *all* bytes but map only two windows at once.
+        Self::windows(self.range.len())
+            .all(|range| self.visit_range(range.clone(), |a| other.visit_range(range, |b| a == b)))
     }
 }
 
@@ -207,7 +235,15 @@ mod tests {
         assert_eq!(out, expected);
         assert_eq!(stream.as_ref(), expected);
         stream.visit(|payload| assert_eq!(payload, expected));
-        assert_eq!(stream, StreamBytes::from(out));
+        assert_eq!(stream, StreamBytes::from(out.clone()));
+        for i in [0, 2 * 1024 * 1024, out.len() - 1] {
+            let mut changed = out.clone();
+            changed[i] ^= 1;
+            assert_ne!(stream, StreamBytes::from(changed));
+        }
+        let mut prefix = vec![1, 2, 3];
+        stream.append_prefix(&mut prefix, expected.len() - 31);
+        assert_eq!(&prefix[3..], &expected[..expected.len() - 31]);
         Ok(())
     }
 

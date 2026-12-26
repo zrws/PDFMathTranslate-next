@@ -3,6 +3,10 @@
 //! [POS]: unified PDF content-stream interpreter emitting glyphs, rules, ActualText/MCID metadata, seqno-aligned DeviceEvents, and single-pass content rewrites
 //! [PROTOCOL]: Update this header on change, then check ../README.md
 
+pub(crate) mod optional_content;
+#[cfg(test)]
+mod visibility_tests;
+
 use crate::color::{self, Space};
 use crate::content::{self, Arg};
 use crate::device::{DeviceEvent, MetaTextSpan, StrokeState, TextEventKind, decode_pdf_text};
@@ -49,6 +53,12 @@ struct State {
     ctm: Matrix,
     /// the area clipping paths leave (MuPDF's device scissor)
     scissor: Rect,
+    /// False inside complex clips, masks or blend groups where a colored
+    /// rectangle need not obscure all earlier text.
+    simple_fill: bool,
+    /// A glyph-outline clipping path applied by ET. Like other graphics
+    /// state, this survives BT/ET and is restored by Q or a Form return.
+    in_text_clip: bool,
     font: Option<Rc<Font>>,
     font_id: Option<ObjectId>,
     size: f32,
@@ -138,6 +148,10 @@ pub struct Glyph {
     pub vertical_advance: Option<f32>,
     /// text rendering mode (`Tr`) it is drawn in
     pub render: i64,
+    /// A previous text object's glyph outlines currently clip this paint.
+    pub in_text_clip: bool,
+    /// Annotation and tiling pattern glyphs are not page body text.
+    pub in_decoration: bool,
     /// its colour as an ARGB integer: the fill's, or the stroke's when only stroked, 0 when not drawn
     pub color: i32,
     /// the first glyph of a text object: MuPDF cuts one at each operator that changes how text is drawn
@@ -159,6 +173,8 @@ pub struct Trace {
     pub rules: Vec<Rule>,
     /// unified painting events (paths, shades, images, text objects) with central `seqno`
     pub events: Vec<DeviceEvent>,
+    /// At each opaque fill, how many earlier glyphs could it have covered?
+    pub opaque_fills: Vec<(usize, Rect)>,
     /// `/ActualText` marked-content spans encountered while running the page
     pub metatext: Vec<MetaTextSpan>,
     /// the page's width and height
@@ -307,6 +323,9 @@ pub struct Tracer<'a> {
     stream_cache: HashMap<ObjectId, Rc<Vec<u8>>>,
     /// unified single-pass content-stream rewrite plan
     plan: RewritePlan,
+    /// Monotone across Form calls so a marked span around a Do operator is
+    /// invalidated when that particular form instance lost source glyphs.
+    erased_text: usize,
     /// the copies made so far in the stream being run, innermost last
     scopes: Vec<Vec<Instance>>,
     /// next serial number for instanced Form XObject names (`PdfGlyphForm<N>`)
@@ -346,6 +365,7 @@ pub struct Tracer<'a> {
     want_gids: bool,
     /// when true, apply the page's `/Rotate` transform (otherwise unrotated, matching PyMuPDF reads)
     bake_rotation: bool,
+    include_annotations: bool,
 }
 
 type Resources<'a> = Vec<&'a Dictionary>;
@@ -364,6 +384,7 @@ impl<'a> Tracer<'a> {
             sub_runs: 0,
             stream_cache: HashMap::new(),
             plan: RewritePlan::default(),
+            erased_text: 0,
             scopes: vec![Vec::new()],
             next_serial: 1,
             object_open: false,
@@ -384,7 +405,14 @@ impl<'a> Tracer<'a> {
             want_ink: false,
             want_gids: false,
             bake_rotation: false,
+            include_annotations: true,
         }
+    }
+
+    /// Appearance streams are separate from a page's editable text.
+    /// Skipping them here also matches the redaction trace exactly.
+    pub(crate) fn for_translation(doc: &'a Document) -> Self {
+        Self { include_annotations: false, ..Self::new(doc) }
     }
 
     pub fn dropping(mut self, drop: HashSet<usize>) -> Self {
@@ -515,6 +543,8 @@ impl<'a> Tracer<'a> {
         let state = State {
             ctm: to_page,
             scissor: geom::INFINITE,
+            simple_fill: true,
+            in_text_clip: false,
             font: None,
             font_id: None,
             size: 0.0,
@@ -530,7 +560,7 @@ impl<'a> Tracer<'a> {
         };
         let edits = self.run(&content, &resources, state);
         self.flush_text();
-        if !self.plan.is_active() {
+        if self.include_annotations && !self.plan.is_active() {
             self.run_annotations(id, &resources, &to_page);
             self.flush_text();
         }
@@ -636,6 +666,8 @@ impl<'a> Tracer<'a> {
             let ap_state = State {
                 ctm,
                 scissor,
+                simple_fill: false,
+                in_text_clip: false,
                 font: None,
                 font_id: None,
                 size: 0.0,
@@ -777,12 +809,17 @@ impl<'a> Tracer<'a> {
     fn run(&mut self, content: &[u8], resources: &Resources<'a>, start: State) -> Vec<Edit> {
         let operations = content::parse(content);
         let mut edits: Vec<Edit> = Vec::new();
+        // Offsets belong to this content stream. Never reuse the parent's
+        // byte ranges while descending into a Form or pattern.
+        let mut replacements = Vec::new();
+        let mut pending_text_clip = false;
         let mut state = start;
         let mut stack: Vec<State> = Vec::new();
         let mut overflow_q: usize = 0;
         let mut tm = IDENTITY;
         let mut tlm = IDENTITY;
         for operation in &operations {
+            let before = self.trace.glyphs.len();
             let args = &operation.args;
             if ends_text_object(&operation.name) {
                 self.flush_text();
@@ -806,6 +843,13 @@ impl<'a> Tracer<'a> {
                 }
                 "BDC" => {
                     let frame = self.begin_marked_content(args, resources);
+                    if let Some(idx) = frame.metatext_idx
+                        && self.can_rewrite()
+                        && !self.trace.metatext[idx].from_tree
+                    {
+                        let mcid = if frame.had_mcid { self.mcid_stack.last().copied() } else { None };
+                        replacements.push((idx, operation, self.erased_text, mcid));
+                    }
                     self.mc_stack.push(frame);
                 }
                 "EMC" => {
@@ -821,6 +865,13 @@ impl<'a> Tracer<'a> {
                         }
                         if let Some(idx) = frame.metatext_idx {
                             self.flush_text();
+                            if replacements.last().is_some_and(|entry| entry.0 == idx)
+                                && let Some((_, begin, before, mcid)) = replacements.pop()
+                                && before != self.erased_text
+                                && let Some(bytes) = content::without_actual_text(&content[begin.span.clone()], mcid)
+                            {
+                                edits.push((begin.span.clone(), bytes));
+                            }
                             if let Some(span) = self.trace.metatext.get_mut(idx) {
                                 span.glyphs.end = self.trace.glyphs.len();
                             }
@@ -858,9 +909,11 @@ impl<'a> Tracer<'a> {
                     state.stroke_state.dash_phase = n(1);
                 }
                 "BT" => {
+                    pending_text_clip = false;
                     tm = IDENTITY;
                     tlm = IDENTITY;
                 }
+                "ET" => state.in_text_clip |= std::mem::take(&mut pending_text_clip),
                 "Tc" => state.char_space = n(0),
                 "Tw" => state.word_space = n(0),
                 "Tz" => state.scale = n(0) / 100.0,
@@ -872,6 +925,9 @@ impl<'a> Tracer<'a> {
                         self.flush_text();
                     }
                     state.render = next_mode;
+                    if (4..=7).contains(&next_mode) {
+                        state.simple_fill = false;
+                    }
                 }
                 "g" => state.fill = Paint { space: Space::Gray, color: vec![n(0)], alpha: state.fill.alpha, pattern: None },
                 "G" => state.stroke = Paint { space: Space::Gray, color: vec![n(0)], alpha: state.stroke.alpha, pattern: None },
@@ -901,6 +957,7 @@ impl<'a> Tracer<'a> {
                 "gs" => {
                     if let Some(Arg::Name(name)) = args.first() {
                         if let Some(Object::Dictionary(graphics)) = color::resource(self.doc, resources, b"ExtGState", name) {
+                            state.simple_fill &= crate::occlusion::simple_state(graphics);
                             let val_f32 = |key: &[u8]| graphics.get(key).ok().and_then(|o| self.doc.dereference(o).ok()).and_then(|(_, o)| o.as_float().ok());
                             if let Some(ca) = val_f32(b"ca") {
                                 state.fill.alpha = ca;
@@ -1042,6 +1099,16 @@ impl<'a> Tracer<'a> {
                         if !hidden {
                             // text of an open text object has not reached the device yet: MuPDF flushes it later
                             let at = if self.object_open { self.object_start } else { self.trace.glyphs.len() };
+                            if do_fill && at > 0 && state.simple_fill
+                                && state.fill.alpha == 1.0 && state.fill.pattern.is_none()
+                                && state.fill.space != Space::Other && self.no_rewrite_depth == 0
+                                && let Some(rect) = crate::occlusion::rectangle(&path, &state.ctm)
+                            {
+                                let visible = geom::intersect(rect, state.scissor);
+                                if !geom::is_empty(visible) {
+                                    self.trace.opaque_fills.push((at, visible));
+                                }
+                            }
                             if let Some((from, to)) = path.rule(&state.ctm) {
                                 self.trace.rules.push(Rule { at, from, to });
                             }
@@ -1116,6 +1183,7 @@ impl<'a> Tracer<'a> {
                         }
                     }
                     if std::mem::take(&mut self.clip_next) {
+                        state.simple_fill &= crate::occlusion::rectangle(&path, &state.ctm).is_some();
                         state.scissor = geom::intersect(state.scissor, path.bound(&state.ctm));
                     }
                 }
@@ -1166,6 +1234,22 @@ impl<'a> Tracer<'a> {
                     }
                 }
                 _ => {}
+            }
+            // All clipping glyphs drawn in this text object contribute to
+            // the same mask. It only becomes effective at the closing ET.
+            if self.trace.glyphs.len() > before && (4..=7).contains(&state.render)
+                && matches!(operation.name.as_str(), "Tj" | "TJ" | "'" | "\"")
+            {
+                pending_text_clip = true;
+            }
+        }
+        // A producer may have omitted a final EMC. Such a BDC can still
+        // supply stale source text to a viewer even after all its Tj are gone.
+        for (_, begin, before, mcid) in replacements {
+            if before != self.erased_text
+                && let Some(bytes) = content::without_actual_text(&content[begin.span.clone()], mcid)
+            {
+                edits.push((begin.span.clone(), bytes));
             }
         }
         edits
@@ -1245,37 +1329,7 @@ impl<'a> Tracer<'a> {
     }
 
     fn is_oc_hidden(&self, id: Option<ObjectId>, obj: &Object) -> bool {
-        let Object::Dictionary(dict) = obj else { return false };
-        match dict.get(b"Type").and_then(Object::as_name).ok() {
-            Some(b"OCG") => {
-                let Some(id) = id else { return false };
-                if self.oc_base_off {
-                    !self.oc_on.contains(&id.0)
-                } else {
-                    self.oc_off.contains(&id.0)
-                }
-            }
-            Some(b"OCMD") => {
-                let policy = dict.get(b"P").and_then(Object::as_name).unwrap_or(b"AnyOn");
-                let ocgs: Vec<u32> = match dict.get(b"OCGs").ok().and_then(|o| self.doc.dereference(o).ok()) {
-                    Some((Some(single), Object::Dictionary(_))) => vec![single.0],
-                    Some((_, Object::Array(arr))) => arr.iter().filter_map(|o| o.as_reference().ok().map(|r| r.0)).collect(),
-                    _ => Vec::new(),
-                };
-                if ocgs.is_empty() {
-                    return false;
-                }
-                let is_on = |num: u32| if self.oc_base_off { self.oc_on.contains(&num) } else { !self.oc_off.contains(&num) };
-                let visible = match policy {
-                    b"AllOn" => ocgs.iter().all(|&n| is_on(n)),
-                    b"AnyOff" => ocgs.iter().any(|&n| !is_on(n)),
-                    b"AllOff" => ocgs.iter().all(|&n| !is_on(n)),
-                    _ => ocgs.iter().any(|&n| is_on(n)), // AnyOn (default)
-                };
-                !visible
-            }
-            _ => false,
-        }
+        crate::interp::optional_content::hidden(self.doc, id, obj, self.oc_base_off, &self.oc_off, &self.oc_on)
     }
 
     fn shading_bbox(&self, resources: &Resources<'a>, name: &[u8], ctm: &Matrix) -> Rect {
@@ -1457,6 +1511,7 @@ impl<'a> Tracer<'a> {
         };
         let mut state = state.clone();
         state.ctm = then(&matrix, &state.ctm);
+        state.simple_fill &= !stream.dict.has(b"Group") && crate::occlusion::aligned(&state.ctm);
         // a form clips to its box
         if let Some(Object::Array(b)) = stream.dict.get(b"BBox").ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o) {
             if b.len() == 4 {
@@ -1589,7 +1644,12 @@ impl<'a> Tracer<'a> {
                     advance,
                     new_object,
                     render: state.render,
+                    in_text_clip: state.in_text_clip,
+                    in_decoration: self.no_rewrite_depth > 0,
                     color: match state.render {
+                        // A transparent fill does not hide the outline in a
+                        // fill-and-stroke run. Use the paint that is visible.
+                        2 | 6 if state.fill.argb() as u32 >> 24 == 0 => state.stroke.argb(),
                         0 | 2 | 4 | 6 => state.fill.argb(),
                         1 | 5 => state.stroke.argb(),
                         _ => 0,
@@ -1628,6 +1688,7 @@ impl<'a> Tracer<'a> {
                     }
                 }
                 if should_drop {
+                    self.erased_text += 1;
                     gone = true;
                     if !kept.is_empty() {
                         items.push(Piece::Text(std::mem::take(&mut kept)));
