@@ -8,6 +8,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Keep the whole banner as one literal. The optional Python launcher looks
+// for it to distinguish this binary from legacy pdf2zh scripts on PATH.
+pub(super) fn version() -> Result<()> {
+    super::output(format_args!(concat!(
+        "pdf2zh-next ",
+        env!("CARGO_PKG_VERSION"),
+        " (Rust)"
+    )))
+}
+
 // A CLI flag with a nullable bool has argparse's store_false action in v3.
 // Explicit --flag=true and --flag=false also work for all legacy switches.
 #[derive(Debug)]
@@ -431,10 +441,7 @@ pub(super) fn parse(
                 return Ok(None);
             }
             "-V" | "--version" => {
-                super::output(format_args!(
-                    "pdf2zh-next {} (Rust)",
-                    env!("CARGO_PKG_VERSION")
-                ))?;
+                version()?;
                 return Ok(None);
             }
             "--" => {
@@ -640,6 +647,11 @@ pub(super) fn parse(
                 web[key] = json!(expand(home, path));
             }
         }
+    } else if supplied["basic"].get("input_files").is_none() {
+        // Python's empty positional argument list shadowed saved inputs.
+        // Reusing settings must never resubmit last session's documents.
+        // Explicit CLI options and PDF2ZH_INPUT_FILES still take precedence.
+        config["basic"]["input_files"] = json!([]);
     }
     Ok(Some(Options {
         config,
@@ -740,6 +752,48 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         parse(home, args.iter().map(|v| v.to_string()).collect(), &vars)?.context("unexpected help")
+    }
+
+    #[test]
+    fn cli_does_not_resubmit_documents_saved_in_toml() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let dir = home.join(".config/pdf2zh");
+        std::fs::create_dir_all(&dir)?;
+        let default = dir.join("config.v3.toml");
+        let custom = home.join("custom.toml");
+        std::fs::write(
+            &default,
+            "[basic]\ninput_files=['old.pdf']\n[translation]\nqps=3\n",
+        )?;
+        std::fs::write(
+            &custom,
+            "[basic]\ninput_files=['saved.pdf']\n[translation]\nqps=6\n",
+        )?;
+        let file = custom.to_str().unwrap();
+        let cli = ["--config-file", file];
+        let cfg = options(home, &[], &[])?.config;
+        assert_eq!(cfg["basic"]["input_files"], json!([]));
+        assert_eq!(cfg["translation"]["qps"], 3);
+        let cfg = options(home, &cli, &[])?.config;
+        assert_eq!(cfg["basic"]["input_files"], json!([]));
+        assert_eq!(cfg["translation"]["qps"], 6);
+        let cfg = options(home, &[], &[("PDF2ZH_CONFIG_FILE", file)])?.config;
+        assert_eq!(cfg["basic"]["input_files"], json!([]));
+        assert_eq!(cfg["translation"]["qps"], 6);
+
+        let env = [("PDF2ZH_INPUT_FILES", "env.pdf")];
+        let inputs = |args: &[&str]| -> Result<Value> {
+            Ok(options(home, args, &env)?.config["basic"]["input_files"].clone())
+        };
+        assert_eq!(inputs(&[])?, json!(["env.pdf"]));
+        assert_eq!(inputs(&cli)?, json!(["env.pdf"]));
+        assert_eq!(inputs(&["a.pdf", "b.pdf"])?, json!(["a.pdf", "b.pdf"]));
+        assert_eq!(
+            inputs(&["--config-file", file, "--input-files", r#"["new.pdf"]"#])?,
+            json!(["new.pdf"])
+        );
+        Ok(())
     }
 
     #[test]

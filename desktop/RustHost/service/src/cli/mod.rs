@@ -103,10 +103,7 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
     let raw = &options.config;
     let basic = &raw["basic"];
     if basic["version"] == true {
-        output(format_args!(
-            "pdf2zh-next {} (Rust)",
-            env!("CARGO_PKG_VERSION")
-        ))?;
+        options::version()?;
         return Ok(());
     }
     let cancel = CancellationToken::new();

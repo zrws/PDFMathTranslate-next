@@ -32,7 +32,7 @@
 - `--config-file` 或 `PDF2ZH_CONFIG_FILE` 才能选择其他配置文件。TOML 中的 `config_file` 不会把保存操作重定向至其他文件。
 - 旧版 TOML 的顶层引擎开关、`[basic]`、`[gui_settings]`、`[translation]`、`[pdf]` 和 `[服务名_detail]` 都保留。`report_interval` 是顶层字段。命令行使用连字符，环境变量使用 `PDF2ZH_` 加大写字段名和下划线。环境变量不带节名。
 - 布尔选项可用 `=true` 或 `=false` 明确赋值。帮助中带 `(=false)` 的裸开关沿用旧版关闭语义，例如 `--translate-table-text` 会关闭表格翻译。要启用时请写 `--translate-table-text=true`。
-- 输入可以用位置参数传递，也可用 `PDF2ZH_INPUT_FILES` 提供单一路径、JSON 字符串数组或原版带引号的 Python 列表、集合字面量。路径中的逗号应放在引号内。解析器不会执行这些字符串。
+- 命令行翻译只处理本次指定的输入。默认 TOML 和自定义 TOML 中 `[basic]` 节里的 `input_files` 都会被忽略，避免更换设置后意外重传旧文档。位置参数和 `--input-files` 二选一，两者都优先于环境变量 `PDF2ZH_INPUT_FILES`。选项和环境变量接受单一路径、JSON 字符串数组或带引号的 Python 列表、集合字面量。解析器不会执行这些字符串。`translate-json` 仍使用请求中指定的文件。
 
 ## 配置示例
 
@@ -160,6 +160,8 @@ Windows 使用当前用户的 DPAPI。Linux 使用 XChaCha20-Poly1305 和 `confi
 以 `--gui --config-file` 指向独立 TOML 时，界面保存会更新所选文件。文件在会话中被外部修改或是符号链接时，保存会中止。首次迁移明文凭据会先写入 `config/legacy-backup/cli-<原始文件 SHA256>.json`，原文件的 `_pdf2zh_local_v1` 字段随后存放受保护的凭据和服务来源。保存时会重新生成 TOML，注释、排版和字段顺序可能改变。旧 Python 版本无法自动解密新凭据，回退时请恢复迁移前的独立备份或重新输入密钥。
 
 ## 手动词表
+
+如果脚本依赖自动提词生成的 CSV，请加 `--save-auto-extracted-glossary`，或在 `[translation]` 中设置 `save_auto_extracted_glossary = true`。旧版 Python 配置默认关闭保存，调用 BabelDOC 时漏传了该值，实际有提取结果就会生成文件。Rust 执行配置中的开关，默认不另存 CSV。只有启用自动提词并成功提取到术语时，才有内容可供导出。
 
 使用 `--glossaries` 或 `[translation]` 下的 `glossaries` 指定文件，多个路径用英文逗号或分号分隔，文件名不能含这些分隔符。手动词表支持 UTF-8 和带字节序标记（BOM）的 UTF-16LE、UTF-16BE。CSV 支持引号内换行、`source,target[,tgt_lng]` 表头和老版无表头两列文件。界面导入时原文件和生成的 UTF-8 副本各限 20 MiB，新上传的原文和译文各最多 8192 个 UTF-8 字节。旧文件及附加元数据列沿用原行为。编辑外部词表时会生成本地副本，保留原件。
 
