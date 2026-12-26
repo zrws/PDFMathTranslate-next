@@ -86,6 +86,7 @@ async function run() {
     }
     assert.equal((await call("/work/uploads/private.pdf")).status, 404);
     assert.equal((await call("/api/reveal", "POST", headers)).status, 404);
+    assert.equal((await call("/api/files/from-url", "POST", headers)).status, 404);
     assert.equal(fs.readFileSync(local, "utf8"), secret);
     console.log("Shared origin, login, CSRF, privacy and locked settings passed");
   } finally {

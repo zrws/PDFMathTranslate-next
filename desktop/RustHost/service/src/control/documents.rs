@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{Stream, TryStreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -277,8 +278,12 @@ struct Staged {
     size: usize,
     hash: String,
 }
-async fn read_pdf(dir: &Path, mut field: axum::extract::multipart::Field<'_>) -> ApiResult<Staged> {
-    let name = filename(field.file_name().unwrap_or("文档.pdf"));
+async fn read_pdf(
+    dir: &Path,
+    name: String,
+    chunks: impl Stream<Item = ApiResult<Bytes>>,
+) -> ApiResult<Staged> {
+    let mut chunks = std::pin::pin!(chunks);
     if name.len() <= 4 || !name.to_ascii_lowercase().ends_with(".pdf") {
         return Err(ApiError::bad("仅支持 PDF 文件。"));
     }
@@ -290,7 +295,7 @@ async fn read_pdf(dir: &Path, mut field: axum::extract::multipart::Field<'_>) ->
     let mut sha = Sha256::new();
     let mut size = 0;
     let mut head = Vec::with_capacity(1024);
-    while let Some(chunk) = field.chunk().await? {
+    while let Some(chunk) = chunks.try_next().await? {
         size += chunk.len();
         if size > MAX_PDF {
             return Err(ApiError::large("PDF 超过 100 MB，请拆分后导入。"));
@@ -326,7 +331,10 @@ pub(super) async fn upload_impl(
     let mut source = String::new();
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
-            Some("file") if pdf.is_none() => pdf = Some(read_pdf(&dir, field).await?),
+            Some("file") if pdf.is_none() => {
+                let name = filename(field.file_name().unwrap_or("文档.pdf"));
+                pdf = Some(read_pdf(&dir, name, field.map_err(ApiError::from)).await?);
+            }
             Some("source_path") if allow_source && source.is_empty() => {
                 let mut data = Vec::new();
                 while let Some(chunk) = field.chunk().await? {
@@ -342,6 +350,29 @@ pub(super) async fn upload_impl(
         }
     }
     let pdf = pdf.ok_or_else(|| ApiError::bad("请选择 PDF 文件。"))?;
+    publish(app, dir, pdf, source).await
+}
+
+// The link importer uses the exact multipart spool, byte cap, header,
+// renderer and metadata validation, with no local source path.
+pub(super) async fn download_pdf(
+    app: App,
+    label: &str,
+    chunks: impl Stream<Item = ApiResult<Bytes>>,
+) -> ApiResult<Json<Value>> {
+    let dir = files::owned(&app.home, &app.home.join("work/uploads"))?;
+    let mut name = filename(label);
+    if name.trim_matches([' ', '.']).is_empty() || name.eq_ignore_ascii_case(".pdf") {
+        name = "document".into();
+    }
+    if !name.to_ascii_lowercase().ends_with(".pdf") {
+        name.push_str(".pdf");
+    }
+    let pdf = read_pdf(&dir, name, chunks).await?;
+    publish(app, dir, pdf, String::new()).await
+}
+
+async fn publish(app: App, dir: PathBuf, pdf: Staged, source: String) -> ApiResult<Json<Value>> {
     let count = render(&app, &pdf.path, 1, 0).await?.count;
     blocking(move || {
         let id = file_id(&pdf.name);
@@ -517,6 +548,36 @@ pub(super) async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn link_download_uses_the_upload_spool_and_removes_incomplete_files() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let file = || "download.pdf".to_owned();
+        let run = |parts: Vec<ApiResult<Bytes>>| {
+            read_pdf(folder.path(), file(), futures_util::stream::iter(parts))
+        };
+        let ready = run(vec![
+            Ok(Bytes::from_static(b"%PD")),
+            Ok(Bytes::from_static(b"F-1.7")),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(ready.size, 8);
+        assert_eq!(ready.hash, files::digest(b"%PDF-1.7"));
+        assert_eq!(fs::read(&ready.path)?, b"%PDF-1.7");
+        drop(ready);
+        assert!(run(vec![Ok(Bytes::from_static(b"HTML"))]).await.is_err());
+        assert!(
+            run(vec![
+                Ok(Bytes::from_static(b"%PDF-")),
+                Err(ApiError::bad("closed"))
+            ])
+            .await
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(folder.path())?.count(), 0);
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]

@@ -21,6 +21,8 @@ const secret = "unique-test-query";
 const blocked = site + "/blocked.pdf?key=" + secret;
 const requests = [], uploads = [], navigations = [], errors = [];
 let shared = false;
+let localChoice = false;
+const local = [];
 
 async function serve(route) {
   const req = route.request(), url = new URL(req.url());
@@ -48,6 +50,13 @@ async function serve(route) {
     body: shared ? index.replace("</head>", '<meta name="pdf2zh-shared" content="true"></head>') : index });
   if (["app.js", "i18n.js", "styles.css", "ui.css"].includes(file)) return route.fulfill({ path: path.join(ui, file) });
   const data = req.postData() || "";
+  if (file === "api/files/from-url" && localChoice) {
+    assert.equal(req.method(), "POST");
+    assert.equal(req.headers()["x-pdf2zh-csrf"], "local-test");
+    local.push(JSON.parse(data));
+    localChoice = false;
+    return send({ file_id: "local", filename: "blocked.pdf", pages: 1, size: 10 });
+  }
   if ([req.url(), data, JSON.stringify(req.headers())].some(s => s.includes(secret) || s.includes(site))) {
     errors.push("Sent original address to local API");
   }
@@ -124,9 +133,26 @@ async function main() {
     assert.equal(uploads.length, 1);
     assert.match(uploads[0], /filename="allowed\.pdf"/);
     assert.deepEqual(requests, ["/blocked.pdf", "/redirect", "/403", "/allowed.pdf"]);
+    await attempt(blocked + "#page=3");
+    await page.waitForSelector("#url-native");
+    assert.equal(await page.innerText("#url-native"), "Download with the local app");
+    await page.evaluate(() => document.querySelector("#url-native").click());
+    assert.deepEqual(local, []);
+    assert.deepEqual(errors, []);
+    localChoice = true;
+    await page.click("#url-native");
+    await page.waitForSelector("#url-add:enabled");
+    assert.deepEqual(local, [{url:blocked}]);
+    assert.equal(await page.inputValue("#url-pdf"), "");
+    assert.equal(await page.isVisible("#url-open"), false);
+    assert.equal(await page.inputValue("#file-select"), "local");
+    assert.equal(uploads.length, 1);
+    assert.equal(await page.evaluate(t => [document.body.innerText, JSON.stringify(sessionStorage),
+      JSON.stringify(localStorage), location.href].some(s => s.includes(t)), secret), false);
     shared = true;
     await page.reload();
     assert.equal(await page.isVisible("#url-options"), false);
+    assert.equal(await page.isVisible("#url-native"), false);
     assert.equal(await page.isVisible("#url-open"), false);
     assert.deepEqual(navigations, [blocked]);
     assert.deepEqual(errors, []);

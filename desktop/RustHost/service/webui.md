@@ -13,7 +13,7 @@ pdf2zh --gui --ui-lang zh --resource-tier eco --auth-file accounts.csv
 
 1. 首页确认资源状态。缺少必备资源时点击“准备 / 重试资源”。处理扫描页时另行准备 OCR。
 2. 在“设置”保存服务、模型与限流参数。可以为提词指定独立服务。免费引擎也会将文本发送到相应服务，请先确认文档允许上传。
-3. 导入 PDF，建议先选第一页试译。每份文档上限 100 MiB、10,000 页。多文件逐个上传、依次翻译。工作进程退出后释放模型内存。链接导入在本机浏览器中进行。若来源拒绝跨站读取，可以核对 HTTPS 链接后手动打开，下载 PDF 再导入。对同一已上传原件重复提交时，若还有待处理的任务，网页会提示核对可能的重复费用。分别上传的文件不会按文件名推断为同一份。
+3. 导入 PDF，建议先选第一页试译。每份文档上限 100 MiB、10,000 页。多文件逐个上传、依次翻译。工作进程退出后释放模型内存。浏览器优先直接获取公开 HTTPS 文档。若网站要求跳转或限制跨站读取，可以选择“用本机程序下载”。此时本机 Rust 服务会收到完整链接，直接访问 443 端口的公开 HTTPS 站点，无登录信息或代理。请核实地址可信。也可以手动打开原链接、下载后导入。对同一已上传原件重复提交时，若还有待处理的任务，网页会提示核对可能的重复费用。分别上传的文件不会按文件名推断为同一份。
 4. 在“任务队列”查看进度、峰值内存和警告，在“文档输出”切换预览并下载。峰值指翻译工作进程，不包含浏览器或控制服务。浏览器管理下载位置。在本机直连页面中，可点击“打开文件位置”定位应用保留的输出副本。也可在本机“设置”开启“翻译完成后打开输出目录”。只有当前标签页新提交或重试的任务会触发，每批最多一次。刷新页面后，未完成的旧任务不会再自动打开目录。
 
 ## 迁移已有数据
@@ -28,7 +28,7 @@ pdf2zh --gui --ui-lang zh --resource-tier eco --auth-file accounts.csv
 
 | 原入口 | Rust 实现 | 保留的行为与边界 |
 |---|---|---|
-| `source/pdf2zh_next/gui.py` | [网页](../../../webui/index.html)、[界面逻辑](../../../webui/app.js) | 语言、页码、水印、批量、OCR、词表、限流、独立提词及高级 PDF 选项。HTTPS 导入直接由浏览器获取，需来源允许跨站读取且无重定向 |
+| `source/pdf2zh_next/gui.py` | [网页](../../../webui/index.html)、[界面逻辑](../../../webui/app.js) | 语言、页码、水印、批量、OCR、词表、限流、独立提词及高级 PDF 选项。HTTPS 导入可由浏览器直接读取，或另选[本机下载](src/control/download.rs) |
 | `http_api.py` | [web.rs](src/control/web.rs)、[reveal.rs](src/control/reveal.rs) | 保留版本、设置、偏好、上传、预览、队列、下载、文件定位和词表接口。响应隐藏本机路径、密钥和设置快照。仅本机页面可定位已完成任务中通过目录和摘要校验的输出。共享模式禁用 `/api/reveal` |
 | `desktop/server.py` | [server.rs](src/control/server.rs)、[auth.rs](src/control/auth.rs) | 私有标准输入引导、Bearer、一次性 SSE 票据、任务配置、渠道、模型调用、输出导出及收据。上述桌面权限不向网页开放 |
 | `desktop/storage.py`、`runtime.py` | [store.rs](src/control/store.rs)、[history_reader.rs](src/control/history_reader.rs)、[migration.rs](src/control/migration.rs) | 原子写入、独占锁、旧历史与可验证产物复制、分页游标、重启纠错 |
@@ -46,6 +46,12 @@ pdf2zh --gui --ui-lang zh --resource-tier eco --auth-file accounts.csv
 - 桌面自动保存中断且已生成译文时，重启后保留完成状态并提示核对缺失的文件。先核对已导出的版本，再补存。清空队列会保留运行中任务和磁盘上的产物。
 - 普通网页仅监听本机。多用户设备建议使用 UTF-8 的 `--auth-file`，每行填写 `用户名,密码`。临时共享必须显式选择 `--share`、认证文件及受信任的 HTTPS 入口。共享使用独立临时目录，全部登录者共享本次会话中的文件与队列。正常退出后临时工作区清除。
 
+## 多标签页与链接导入
+
+本机工作台在读取设置时取得 `settings_etag`，随设置写入和任务提交放到 `If-Match` 请求头。另一标签保存设置后，旧页面的提交或写入会返回 412。刷新后请先核对渠道再继续。丢失响应的同一请求仍可凭 `Idempotency-Key` 取回已有收据。原 API 客户端可省略版本条件。
+
+本机链接回退仅在用户明确点击后提交 `POST /api/files/from-url`，JSON 字段为 `url`。查询参数可能含临时授权，请勿分享链接。每次跳转都要重新检查域名和协议，连接器只使用公开网络地址。超时 90 秒，最多 5 次跳转，同时允许一个下载。文件分块落盘，使用与普通上传相同的大小、文件头、预览解析和页数检查。共享模式不注册本机下载和文件定位路由。
+
 ## 验证
 
 从仓库根目录运行。Node 脚本用于测试，网页本身随 Rust 程序发布。浏览器测试需要 Node.js 20 以上、Playwright 和 Chromium。若使用系统浏览器，设置 `CHROMIUM_PATH`。服务器及模拟翻译服务仅在本机运行。
@@ -53,13 +59,14 @@ pdf2zh --gui --ui-lang zh --resource-tier eco --auth-file accounts.csv
 ```sh
 cargo test --locked --manifest-path desktop/RustHost/Cargo.toml -p pdfmath-service --lib control::
 node tests/native/rust-web-resume.cjs
+node tests/native/rust-web-links.cjs
 node tests/native/rust-web-i18n.cjs /path/to/pdf2zh
 node tests/native/rust-web-share.cjs /path/to/pdf2zh
 node tests/native/rust-web-glossary.cjs /path/to/pdf2zh
 node tests/native/rust-web.cjs /path/to/pdf2zh /path/to/prepared-home /path/to/sample.pdf
 ```
 
-第一项检查接口、鉴权、分页、状态恢复和进程回收。第二项模拟网络中断、跨任务取消弹窗和丢失提交响应。第三项切换 11 种语言及三种窗口宽度。第四项只模拟本地代理，不会公开站点。第五项用 6 万条记录验证慢速客户端、断开回收和长术语删除。最后一项需要已校验的资源目录与 ONNX Runtime，使用本机模拟的 OpenAI 兼容接口，通过实际翻译引擎和浏览器检查 PDF、术语、下载、重启、SSE、调用记录及导出。该项检验程序行为，不能评价真实模型的翻译质量。
+第一项检查接口、鉴权、分页、状态恢复和进程回收。第二项模拟网络中断、跨任务取消弹窗和丢失提交响应。第三项检查链接隐私和显式下载回退。第四项切换 11 种语言及三种窗口宽度。第五项只模拟本地代理，不会公开站点。第六项用 6 万条记录验证慢速客户端、断开回收和长术语删除。最后一项需要已校验的资源目录与 ONNX Runtime，使用本机模拟的 OpenAI 兼容接口，通过实际翻译引擎和浏览器检查 PDF、术语、下载、重启、SSE、调用记录及导出。该项检验程序行为，不能评价真实模型的翻译质量。
 
 如需测量大型词表的实际内存，在 Linux 上执行 `python3 tests/native/rust-cli-glossary.py --bin /path/to/pdf2zh --search --stream`。此测量脚本使用 Python 标准库驱动服务，正式程序无需 Python。
 

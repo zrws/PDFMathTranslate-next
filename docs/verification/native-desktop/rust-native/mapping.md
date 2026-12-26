@@ -7,7 +7,7 @@
 | 使用场景 | 原版代码 | 原生版代码 | 主要核验入口 |
 | --- | --- | --- | --- |
 | 命令行、环境变量和 TOML | `main.py`、`config/` | [cli](../../../../desktop/RustHost/service/src/cli)、[settings](../../../../desktop/RustHost/service/src/settings) | `rust-cli.py --compare-python`、`rust-cli-aliases.py` |
-| 浏览器、登录与共享 | `gui.py`、`http_api.py` | [web.rs](../../../../desktop/RustHost/service/src/control/web.rs)、[webui](../../../../webui) | `rust-web.cjs`、`rust-web-{share,resume,preview,i18n}.cjs` |
+| 浏览器、登录与共享 | `gui.py`、`http_api.py` | [web.rs](../../../../desktop/RustHost/service/src/control/web.rs)、[webui](../../../../webui) | `rust-web.cjs`、`rust-web-{share,resume,preview,i18n,links,folders}.cjs` |
 | 桌面文件、渠道、进度和记录 | `desktop/server.py`、`desktop/channels.py`、`desktop/storage.py` | [Windows 宿主](../../../../desktop/RustHost/src)、[控制器](../../../../desktop/RustHost/service/src/control) | `rust-workflow.py`、[rust-easyui.cjs](../../../../tests/native/rust-easyui.md)、`rust-web-history.py --contract`、`easyui-layout.cjs`、`rust-window.ps1` |
 | 密钥、事务恢复和旧任务 | `desktop/protected_config.py`、`settings_transaction.py`、`snapshots.py` | [凭据](../../../../desktop/RustHost/service/src/settings/vault.rs)、[配置事务](../../../../desktop/RustHost/service/src/settings/migrate.rs)、[任务迁移](../../../../desktop/RustHost/service/src/control/migration.rs) | `rust-cli-migration.py`、设置与控制器单元测试 |
 | 翻译、分流、限速、缓存和用量 | `translator/`、`desktop/call_history.py` | [渠道](../../../../desktop/RustHost/service/src/providers)、[调度](../../../../desktop/RustHost/vendor/brayer/src/engine/own_engine)、[记录](../../../../desktop/RustHost/service/src/control/calls.rs) | `rust-bindings.py --profiles`、`providers::` 单元测试 |
@@ -21,7 +21,7 @@
 ## 升级时须留意
 
 - Windows 保留 WebView2 与内嵌 EasyUI，浏览器工作台使用内嵌的 HTML、CSS 和 JavaScript。界面和 C#、Gradio 原版存在差异。启动、任务、模型调用与 PDF 排版均可在没有 Python 环境的电脑上执行。
-- [浏览器接口](../../../../desktop/RustHost/service/webui.md)保留常用操作。修改请求需通过来源及防伪令牌检查。链接导入在浏览器端进行，需要公开 HTTPS、允许跨域且不跳转的文件地址。遇到跨域限制时可手动打开原链接，保存后导入本机 PDF。
+- [浏览器接口](../../../../desktop/RustHost/service/webui.md)保留常用操作。修改请求需通过来源及防伪令牌检查。链接导入优先由浏览器完成。遇到跨域限制或跳转时，本机页面可另选 Rust 下载公开 HTTPS 文档，或手动打开链接、下载后再导入。共享会话仅允许上传文件。
 - [配置与旧数据](../../../../desktop/RustHost/service/settings.md)的可迁移范围取决于原文、输出和凭据能否核验。没有完整执行快照的旧网页记录需使用当前设置手动重新提交。请使用备份副本验证升级，勿让新旧程序同时写入同一工作区。
 - [服务参数](../../../../desktop/RustHost/service/providers.md)以当前协议为准。测试使用回环服务核对认证字段和响应，未用个人账户向线上服务扣费。当前会记录模型请求和可获得的 Token 数，实际账单由服务商决定。
 - 原生流程沿用可用的原版资源，使用独立的翻译和版面缓存。首次运行可能要重新计算。OCR 和公式检测是启发式或模型判断，图形、字符和断行处理存在差异。请以实际 PDF 检查译文、公式、表格、脚注、文本复制和印刷效果。

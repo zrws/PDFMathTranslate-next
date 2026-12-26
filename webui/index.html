@@ -121,6 +121,10 @@
                   </div>
                   <p class="hint">浏览器只读取允许跨站访问的公开 PDF。若网站拒绝访问，请先下载文件再拖入。</p>
                   <div id="url-manual" role="status" style="display:none">
+                    <div id="url-local">
+                      <p class="hint">本机程序会接收完整链接并跟随公开 HTTPS 跳转，不会使用浏览器登录信息。</p>
+                      <button type="button" class="btn sm btn-primary" id="url-native">用本机程序下载</button>
+                    </div>
                     <p class="hint">无法直接导入。新标签页可能使用该网站的登录状态。请先确认地址可信，下载 PDF 后将文件拖到上方。</p>
                     <button type="button" class="btn sm btn-outline" id="url-open">在新标签页打开原链接</button>
                   </div>

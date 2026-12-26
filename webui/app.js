@@ -466,6 +466,8 @@
     $("translate-all").disabled = unavailable;
     $("file-remove").disabled = busy;
     $("url-add").disabled = busy;
+    $("url-native").disabled = busy;
+    $("url-pdf").disabled = busy;
     $("file-select").disabled = busy;
   }
 
@@ -642,13 +644,21 @@
 
   function clearManualLink() {
     $("url-open").onclick = null;
+    $("url-native").onclick = null;
     show($("url-manual"), false);
   }
 
-  // Offer the original, validated URL only after direct import fails. It
-  // may contain a signed query. Never send it to our server, toast or log.
+  // A signed query is private. Retain it only in this closure and the input.
+  // The native request requires a separate user gesture after a CORS failure.
   function offerManualLink(raw, url) {
     if (!RUST_WEB || SHARED || $("url-pdf").value.trim() !== raw) return;
+    show($("url-local"), !url.port);
+    $("url-native").onclick = function (event) {
+      if (!event.isTrusted || url.port || $("url-pdf").value.trim() !== raw) return;
+      var copy = new URL(url.href);
+      copy.hash = "";
+      uploadFiles(null, copy.href);
+    };
     $("url-open").onclick = function (event) {
       if (!event.isTrusted || state.uploading || state.submitting || $("url-pdf").value.trim() !== raw) return;
       var link = document.createElement("a");
@@ -661,8 +671,8 @@
     show($("url-manual"), true);
   }
 
-  // Fetch in the browser only. No server-side URL fetch, redirects, cookies
-  // or referrer. Both the reported and streamed sizes must fit the PDF cap.
+  // Default browser import never follows redirects or sends cookies,
+  // referrers or the link itself to the controller.
   async function fromUrl() {
     var raw = $("url-pdf").value.trim();
     var url;
@@ -811,8 +821,9 @@
     show($("dl-mono"), false);
   }
 
-  async function uploadFiles(files) {
+  async function uploadFiles(files, nativeUrl) {
     if (state.uploading || state.submitting) return;
+    var original = $("url-pdf").value.trim();
     clearManualLink();
     state.uploading = true;
     updateSubmitButton();
@@ -820,7 +831,16 @@
     var added = [];
     var errors = [];
     try {
-      if (!files) { files = [await fromUrl()]; $("url-pdf").value = ""; }
+      if (nativeUrl && RUST_WEB && !SHARED) {
+        var imported = await postJson("/api/files/from-url", { url: nativeUrl });
+        added.push(imported);
+        state.files.push(imported);
+        $("url-pdf").value = "";
+        files = [];
+      } else if (!files) {
+        files = [await fromUrl()];
+        $("url-pdf").value = "";
+      }
       // Keep a single multipart upload alive, even for a large selection.
       for (var i = 0; i < files.length; i++) {
         var file = files[i];
@@ -843,6 +863,7 @@
       }
       if (errors.length) ui.error(tr("导入失败") + " · " + errors.length, errors.slice(0, 3).join(" · "));
     } catch (error) {
+      if (nativeUrl) offerManualLink(original, new URL(original));
       ui.error("导入失败", error.message);
     } finally {
       pending.close();

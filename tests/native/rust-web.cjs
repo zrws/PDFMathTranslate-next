@@ -261,6 +261,14 @@ async function main() {
       if (payload) headers["Content-Type"] = "application/json";
       return fetch(base + "api/" + route, { method, headers, body: payload ? JSON.stringify(payload) : undefined });
     }
+    // Rejected locally, before DNS or any network request. Even a signed
+    // URL must never appear in an error or in a controller history item.
+    for (const url of ["https://127.0.0.1/denied", "http://public.example.org",
+      "https://user:pass@example.org", "https://local.lan"]) {
+      const bad = await api("files/from-url", "POST", { url: url + "?sig=DO_NOT_ECHO" });
+      assert.equal(bad.status, 400);
+      assert.doesNotMatch(await bad.text(), /DO_NOT_ECHO/);
+    }
     // This tab has not seen the subsequent change of provider.
     const stale = await context.newPage();
     stale.setDefaultTimeout(60000);

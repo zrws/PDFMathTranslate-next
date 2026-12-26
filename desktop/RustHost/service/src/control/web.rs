@@ -34,6 +34,8 @@ use tokio::net::TcpListener;
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 use uuid::Uuid;
 
+#[path = "download.rs"]
+mod download;
 #[path = "reveal.rs"]
 mod reveal;
 
@@ -497,12 +499,17 @@ async fn index(Extension(browser): Extension<Arc<Browser>>) -> Html<String> {
 
 fn routes(app: App, browser: Arc<Browser>) -> Router {
     let mut router = Router::new();
-    // File-manager access is deliberately absent from the shared router.
+    // Local downloads and file-manager access are absent from the shared router.
     if browser.public.is_none() && browser.locator.is_some() {
-        router = router.route(
-            "/api/reveal",
-            post(reveal::locate).layer(DefaultBodyLimit::max(128 * 1024)),
-        );
+        router = router
+            .route(
+                "/api/files/from-url",
+                post(download::import).layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/api/reveal",
+                post(reveal::locate).layer(DefaultBodyLimit::max(128 * 1024)),
+            );
     }
     router
         .route("/", get(index))
