@@ -350,7 +350,7 @@ fn matches_custom_broad(pattern: &str, font: &str) -> bool {
 /// Strips any `ABCDEF+` subset tag, checks known Unicode math fonts, excludes known prose fonts,
 /// then applies `broad` (when provided and non-empty) or `DEFAULT_FORMULA_FONT_PATTERN`.
 pub fn is_formula_font(name: &str, broad: Option<&str>) -> bool {
-    let font = name.rsplit('+').next().unwrap_or("");
+    let font = name.rsplit('+').next().unwrap_or("").trim();
     if font.is_empty() {
         return false;
     }
@@ -2194,6 +2194,9 @@ mod tests {
         // Custom broad pattern must anchor at start (matching Python re.match), not substring.
         assert!(is_formula_font("Consolas-Bold", Some("Consolas")));
         assert!(!is_formula_font("MyConsolas", Some("Consolas")));
+        assert!(is_formula_font("ABCFGX+ Consolas-Bold  ", Some("^Consolas-Bold$")));
+        assert!(is_formula_font("ABCDEF+XITSMath", Some("^Consolas$")));
+        assert!(!is_formula_font("ABCDEF+Calibri", Some("^Calibri$")));
         // Empty broad string falls back to default broad pattern (Python `broad or _BROAD_FORMULA_FONTS`).
         assert!(is_formula_font("JetBrainsMono-Regular", Some("")));
     }

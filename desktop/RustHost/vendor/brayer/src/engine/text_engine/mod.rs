@@ -397,14 +397,12 @@ fn prose_word_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[A-Za-z]{4,}").expect("prose word regex"))
 }
 
-fn symbolic_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    // Keep PUA symbols, Planck constant, mathematical alphanumerics, and iconic Dingbats missing
-    // from Source Han CJK (e.g. `✉` U+2709 corresponding-author envelope) as stamped original glyphs.
-    RE.get_or_init(|| {
-        Regex::new(r"[\u{e000}-\u{f8ff}\u{210e}\u{2700}-\u{2712}\u{2719}-\u{2767}\u{1d400}-\u{1d7ff}]+")
-            .expect("symbolic regex")
-    })
+// Always preserve unmapped, private-use and math glyphs, including dingbats
+// absent from the CJK fallback faces (e.g. the corresponding-author envelope).
+fn symbolic_char(c: char) -> bool {
+    matches!(c, '\u{fffd}' | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}'
+        | '\u{100000}'..='\u{10fffd}' | '\u{210e}' | '\u{2700}'..='\u{2712}'
+        | '\u{2719}'..='\u{2767}' | '\u{1d400}'..='\u{1d7ff}')
 }
 
 fn term_re() -> &'static Regex {
@@ -632,13 +630,12 @@ struct Span {
 impl Span {
     /// Characters `start_char..end_char` (Unicode scalar indices) as a standalone `Span`.
     fn piece(&self, start_char: usize, end_char: usize, formula: bool) -> Self {
+        let text: String = self.text.chars().skip(start_char).take(end_char - start_char).collect();
+        self.piece_with_text(start_char, end_char, formula, text)
+    }
+
+    fn piece_with_text(&self, start_char: usize, end_char: usize, formula: bool, text: String) -> Self {
         let chars = self.chars[start_char..end_char].to_vec();
-        let text: String = self
-            .text
-            .chars()
-            .skip(start_char)
-            .take(end_char - start_char)
-            .collect();
         Span {
             rect: union_rects(&chars),
             text,

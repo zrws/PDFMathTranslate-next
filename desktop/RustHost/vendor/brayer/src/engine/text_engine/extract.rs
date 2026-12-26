@@ -11,7 +11,7 @@ use super::*;
 
 pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
     if let Some(pattern) = crate::engine::desktop::options().and_then(|o| o.formula_font.as_ref()) {
-        return pattern.is_match(font) || code.get(font).copied().unwrap_or(false);
+        return pdf_ops::is_formula_font(font, Some(pattern.as_str())) || code.get(font).copied().unwrap_or(false);
     }
     if let Some(&v) = code.get(font) {
         return v;
@@ -96,15 +96,19 @@ pub(super) fn make_span(
     // pattern also matches it. Require a word to avoid reclassifying symbols.
     let small_caps = font.rsplit('+').next().unwrap_or(font).starts_with("CMCSC")
         && prose_word_re().is_match(&text);
-    let keep = !small_caps && keep_font(font, code)
-        || (!code.contains_key(font)
-            && math_font_re().is_match(font)
-            && !prose_word_re().is_match(&text));
-    let explicit = crate::engine::desktop::options()
-        .and_then(|o| o.formula_font.as_ref())
-        .is_some_and(|regex| regex.is_match(font));
-    let keep = explicit || keep;
-    let formula = explicit || (!code.contains_key(font) && keep);
+    let custom = crate::engine::desktop::options().and_then(|o| o.formula_font.as_ref());
+    let (keep, formula) = if let Some(pattern) = custom {
+        // The Python override replaces only the broad font pattern. It is
+        // matched from the start of the font name, after the subset prefix.
+        let formula = pdf_ops::is_formula_font(font, Some(pattern.as_str()));
+        (formula || code.get(font).copied().unwrap_or(false), formula)
+    } else {
+        let keep = !small_caps && keep_font(font, code)
+            || (!code.contains_key(font)
+                && math_font_re().is_match(font)
+                && !prose_word_re().is_match(&text));
+        (keep, !code.contains_key(font) && keep)
+    };
     let ink: Vec<Rect> = chars.iter().map(|c| page_text.ink_of(c)).collect();
     let at: Vec<GlyphKey> = chars.iter().map(|c| char_at(c)).collect();
     Span {
@@ -125,33 +129,39 @@ pub(super) fn make_span(
 }
 
 pub(super) fn split_symbols(spans: Vec<Span>) -> Vec<Span> {
-    let mut out = Vec::with_capacity(spans.len());
     let custom = crate::engine::desktop::options().and_then(|o| o.formula_char.as_ref());
-    let symbols = custom.unwrap_or_else(|| symbolic_re());
-    for (index, span) in spans.into_iter().enumerate() {
-        if span.formula
-            || !symbols.is_match(&span.text)
-            || (index == 0 && is_marker(&span))
-        {
+    split_symbols_by(spans, custom)
+}
+
+pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<Span> {
+    let mut out = Vec::with_capacity(spans.len());
+    for (index, mut span) in spans.into_iter().enumerate() {
+        if span.formula || (custom.is_none() && span.text.is_ascii()) || (index == 0 && is_marker(&span)) {
             out.push(span);
             continue;
         }
-        let char_len = span.text.chars().count();
-        let mut cuts = vec![0usize];
-        let (mut offset, mut count) = (0usize, 0usize);
-        for m in symbols.find_iter(&span.text).filter(|m| !m.is_empty()) {
-            count += span.text[offset..m.start()].chars().count();
-            cuts.push(count);
-            count += m.as_str().chars().count();
-            cuts.push(count);
-            offset = m.end();
-        }
-        cuts.push(char_len);
-        for (odd, win) in cuts.windows(2).enumerate() {
-            let (a, b) = (win[0], win[1]);
-            if b > a {
-                out.push(span.piece(a, b, odd % 2 == 1));
+        // BabelDOC applies re.match to one character. In particular, ^@$ must
+        // match an @ surrounded by prose, and '$' alone cannot match at byte 0.
+        // Keep byte and glyph offsets separately to avoid rescanning the text
+        // prefix for every transition on alternating symbols and prose.
+        let (mut first, mut start, mut formula, mut len) = (0, 0, false, 0);
+        for (offset, ch) in span.text.char_indices() {
+            let symbol = symbolic_char(ch) || custom.is_some_and(|re| {
+                re.find(&span.text[offset..offset + ch.len_utf8()]).is_some_and(|m| m.start() == 0)
+            });
+            if len > 0 && symbol != formula {
+                out.push(span.piece_with_text(first, len, formula, span.text[start..offset].to_owned()));
+                first = len;
+                start = offset;
             }
+            formula = symbol;
+            len += 1;
+        }
+        if start == 0 {
+            span.formula = formula;
+            out.push(span);
+        } else {
+            out.push(span.piece_with_text(first, len, formula, span.text[start..].to_owned()));
         }
     }
     out

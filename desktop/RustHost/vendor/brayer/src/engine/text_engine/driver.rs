@@ -2130,6 +2130,28 @@ mod tests {
     }
 
     #[test]
+    fn custom_symbols_are_matched_per_character_and_do_not_disable_builtin_protection() {
+        let source = "Café @✉ 中文@ \u{f0001} final";
+        let span = make_test_span(source, 5., 10., 305., 24., 14., 22., false, 0, false, false);
+        let rule = Regex::new("^@$").unwrap();
+        let split = split_symbols_by(vec![span.clone()], Some(&rule));
+        let parts: Vec<_> = split.iter().map(|s| (s.text.as_str(), s.formula)).collect();
+        assert_eq!(parts, [
+            ("Café ", false), ("@✉", true), (" 中文", false), ("@", true),
+            (" ", false), ("\u{f0001}", true), (" final", false),
+        ]);
+        assert!(split.iter().flat_map(|s| &s.at).eq(&span.at));
+        assert!(split.iter().flat_map(|s| &s.ink).eq(&span.ink));
+        assert!(split.iter().flat_map(|s| &s.chars).eq(&span.chars));
+        for rule in ["@@", "$"] {
+            let span = make_test_span("A@@B", 0., 0., 40., 12., 12., 10., false, 0, false, false);
+            let split = split_symbols_by(vec![span], Some(&Regex::new(rule).unwrap()));
+            assert_eq!(split.len(), 1);
+            assert!(!split[0].formula);
+        }
+    }
+
+    #[test]
     fn coalesce_splices_hole_keywords_page_wide_gutters_split_tables_and_control_chars_strip() {
         // 1. Out-of-order short bold keyword `MAY` inside a <= 2*size hole spanned by a joined host
         //    line (IETF RFC 9114 p25 WeasyPrint pattern):
