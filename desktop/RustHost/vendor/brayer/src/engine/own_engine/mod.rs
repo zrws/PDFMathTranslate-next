@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `crate::{interp, metrics, pdf, rawdict}` and `crate::engine::{config, errors, glossary, pdf_ops, protocol, pyjson, shared, translator}`
-//! [OUTPUT]: exports `AUTO_QPS`, `bullet_re`, `style_tag_re`, `single_mode`, `terms_enabled`, `brief_enabled`, `asked_tag`, `wants_terms`, `open_translator`, `Brief`, `brief_text`, `brief_text_doc`, `page_texts`, `page_texts_doc`, `ask_brief`, `glossaries`, `Session`, `Sessions`, `translate_batch`, `ChunkRunResult`, and `run_groups`
+//! [OUTPUT]: exports `AUTO_QPS`, `bullet_re`, `style_tag_re`, `single_mode`, `terms_enabled`, `brief_enabled`, `asked_tag`, `wants_terms`, `open_translator`, `Brief`, `brief_text`, `brief_text_doc`, `page_texts`, `page_texts_doc`, `ask_brief`, `glossaries`, `Session`, `Sessions`, `glossary_prompt`, `reusable_reply`, `translate_batch`, `ChunkRunResult`, and `run_groups`
 //! [POS]: module root for `own_engine/` holding shared constants, feature flags, regexes, prompt templates, and translator setup
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -17,7 +17,7 @@ mod brief;
 use brief::*;
 pub use scheduler::{Session, Sessions};
 pub use orchestrator::{ChunkRunResult, run_groups};
-pub use prompt::{translate_batch};
+pub use prompt::{glossary_prompt, reusable_reply, translate_batch};
 pub use brief::{page_texts, page_texts_doc, glossaries, Brief, brief_text, brief_text_doc, ask_brief};
 
 
@@ -87,16 +87,19 @@ const WAIT_POLL: Duration = Duration::from_millis(250);
 
 /// `PDF2ZH_NO_BATCH=1`: send one paragraph per request without batching.
 pub fn single_mode() -> bool {
+    if crate::engine::translator::is_desktop() { return false; }
     std::env::var("PDF2ZH_NO_BATCH").ok().as_deref() == Some("1")
 }
 
 /// `PDF2ZH_TERMS=1`: auto-extract document terms before the first batch.
 pub fn terms_enabled() -> bool {
+    if let Some(job) = crate::engine::desktop::options() { return job.extract_terms; }
     std::env::var("PDF2ZH_TERMS").ok().as_deref() == Some("1")
 }
 
 /// `PDF2ZH_NO_BRIEF!=1`: ask the model for a document brief before the first batch.
 pub fn brief_enabled() -> bool {
+    if crate::engine::translator::is_desktop() { return false; }
     std::env::var("PDF2ZH_NO_BRIEF").ok().as_deref() != Some("1")
 }
 
@@ -172,7 +175,7 @@ fn prose_re() -> &'static Regex {
 
 fn placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\{v\d+\}").expect("valid _PLACEHOLDER regex"))
+    RE.get_or_init(|| Regex::new(r"\{v\d+\}|\{\{\d+\}\}").expect("valid _PLACEHOLDER regex"))
 }
 
 fn word_re() -> &'static Regex {

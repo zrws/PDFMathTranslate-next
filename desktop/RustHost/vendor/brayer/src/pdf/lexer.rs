@@ -58,13 +58,25 @@ fn parse_uint_digits<T: FromStr>(word: &[u8]) -> Option<T> {
 /// Zero-copy cursor over raw PDF bytes for lexing tokens and parsing PDF objects.
 pub struct Parser<'a> {
     data: &'a [u8],
+    owner: Option<&'a std::sync::Arc<super::stream_bytes::Backing>>,
     pos: usize,
 }
 
 impl<'a> Parser<'a> {
     /// Creates a parser starting at `pos` (clamped to `data.len()`).
     pub fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos: pos.min(data.len()) }
+        Self { data, owner: None, pos: pos.min(data.len()) }
+    }
+
+    pub(super) fn from_file(data: &'a std::sync::Arc<super::stream_bytes::Backing>, pos: usize) -> Self {
+        Self { data, owner: Some(data), pos: pos.min(data.len()) }
+    }
+
+    fn payload(&self, start: usize, end: usize) -> super::StreamBytes {
+        match self.owner {
+            Some(file) => super::StreamBytes::slice(file, start, end),
+            None => super::StreamBytes::from(&self.data[start..end]),
+        }
     }
 
     #[inline]
@@ -483,7 +495,7 @@ impl<'a> Parser<'a> {
             // 1. Exact /Length verified by `endstream` after optional spaces/tabs/EOL.
             if let Some((_, after_es)) = find_endstream_after_ws(self.data, end) {
                 self.pos = after_es;
-                return Ok(Stream { dict, content: std::sync::Arc::from(&self.data[stream_start..end]) });
+                return Ok(Stream { dict, content: self.payload(stream_start, end) });
             }
             // 2. Tolerance for /Length over-counted by 1-2 EOL bytes (`endstream` at end-1..=end-2).
             for back in 1..=2usize {
@@ -513,7 +525,7 @@ impl<'a> Parser<'a> {
     fn finish_stream_at_es(&mut self, dict: Dictionary, stream_start: usize, es_pos: usize) -> Stream {
         let content_end = strip_one_trailing_eol(self.data, stream_start, es_pos);
         self.pos = es_pos + ENDSTREAM_KW.len();
-        Stream { dict, content: std::sync::Arc::from(&self.data[stream_start..content_end]) }
+        Stream { dict, content: self.payload(stream_start, content_end) }
     }
 }
 

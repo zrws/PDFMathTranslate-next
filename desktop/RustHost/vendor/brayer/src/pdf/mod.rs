@@ -9,6 +9,9 @@ pub mod filter;
 pub mod lexer;
 pub mod object;
 pub mod redact;
+mod reuse;
+mod stream_bytes;
+pub use stream_bytes::StreamBytes;
 pub mod writer;
 pub mod xref;
 
@@ -98,8 +101,10 @@ impl Document {
     }
     /// Loads a PDF from disk, authenticating with the empty password if encrypted.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, PdfError> {
-        let data = std::fs::read(path)?;
-        Self::load_with_password(&data, b"")
+        // Read an immutable snapshot. Parsing uses ranges into this allocation
+        // instead of keeping the entire input plus a copy of every stream.
+        let file = stream_bytes::Backing::read(path.as_ref())?;
+        Self::parse_file(&file, b"", Some(&file))
     }
 
     /// Loads a PDF from a byte slice, authenticating with the empty password if encrypted.
@@ -119,6 +124,10 @@ impl Document {
     ///    objects, and in repair mode unpack in file-offset order so later updates win.
     /// 7. Resolve indirect `/Filter`, `/DecodeParms`, `/DP`, and `/Length` on all stream dictionaries.
     pub fn load_with_password(data: &[u8], password: &[u8]) -> Result<Self, PdfError> {
+        Self::parse_file(data, password, None)
+    }
+
+    fn parse_file(data: &[u8], password: &[u8], owner: Option<&std::sync::Arc<stream_bytes::Backing>>) -> Result<Self, PdfError> {
         // Steps 1–3 (xref load + trailer merge + damaged-file repair fallback)
         let table = xref::load_xref(data)?;
         let mut warnings: Vec<String> = Vec::new();
@@ -147,7 +156,10 @@ impl Document {
             match *entry {
                 xref::Entry::Free => {}
                 xref::Entry::InFile { offset, r#gen: gen_num } => {
-                    let mut parser = lexer::Parser::new(data, offset);
+                    let mut parser = match owner {
+                        Some(file) => lexer::Parser::from_file(file, offset),
+                        None => lexer::Parser::new(data, offset),
+                    };
                     let ((parsed_num, parsed_gen), mut obj) = match parser.parse_indirect(&len_of) {
                         Ok(parsed) => parsed,
                         Err(err) => {
@@ -729,72 +741,12 @@ impl Document {
             }
         }
 
-        let mut candidates: Vec<(u32, &Stream)> = Vec::new();
-        for (&num, &(_, ref obj)) in &self.objects {
-            if !reachable.contains(&num) {
-                continue;
-            }
-            if let Object::Stream(stm) = obj
-                && stm.dict.get(b"Filter").is_err()
-                && stm.content.len() >= 32
-            {
-                candidates.push((num, stm));
-            }
-        }
-
-        let mut overrides: HashMap<u32, Object> = HashMap::with_capacity(candidates.len());
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(8)
-            .min(candidates.len());
-        if workers > 1 && candidates.len() >= 4 {
-            let chunk_size = candidates.len().div_ceil(workers);
-            let encoded_shards: Vec<Vec<(u32, Object)>> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for shard in candidates.chunks(chunk_size) {
-                    handles.push(scope.spawn(move || {
-                        let mut local = Vec::with_capacity(shard.len());
-                        for &(num, stm) in shard {
-                            if let Ok(encoded) = filter::encode_flate(&stm.content)
-                                && encoded.len() + 24 < stm.content.len()
-                            {
-                                let mut dict = stm.dict.clone();
-                                dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
-                                local.push((num, Object::Stream(Stream::new(dict, encoded))));
-                            }
-                        }
-                        local
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|h| h.join().unwrap_or_default())
-                    .collect()
-            });
-            for shard in encoded_shards {
-                for (num, obj) in shard {
-                    overrides.insert(num, obj);
-                }
-            }
-        } else {
-            for (num, stm) in candidates {
-                if let Ok(encoded) = filter::encode_flate(&stm.content)
-                    && encoded.len() + 24 < stm.content.len()
-                {
-                    let mut dict = stm.dict.clone();
-                    dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
-                    overrides.insert(num, Object::Stream(Stream::new(dict, encoded)));
-                }
-            }
-        }
         writer::write_document_filtered(
             w,
             &self.version,
             &self.objects,
             &self.trailer,
             Some(&reachable),
-            Some(&overrides),
         )
     }
 

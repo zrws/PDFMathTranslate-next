@@ -490,6 +490,8 @@ pub struct Session {
     pub batches: bool,
     pub glossaries: Vec<Glossary>,
     pub found: Option<Glossary>,
+    pub(super) page_terms: Mutex<PageTerms>,
+    pub(super) term_workers: usize,
     pub brief: Option<Brief>,
     pub brief_section: String,
     pub(super) pace: Arc<PaceState>,
@@ -499,7 +501,7 @@ pub struct Session {
 
 impl Session {
     /// Creates a new translation session using `open_translator`, wires 429 pacing feedback,
-    /// restores any process-wide learned automatic QPS, and launches the background "Hello" probe.
+    /// restores any process-wide learned automatic QPS, and prepares the legacy on-demand probe.
     pub fn new(
         settings: &Settings,
         ignore_cache: bool,
@@ -527,7 +529,7 @@ impl Session {
         use_learned: bool,
     ) -> Self {
         let qps_raw = settings.translation.qps;
-        let auto = qps_raw == i64::from(AUTO_QPS);
+        let auto = !crate::engine::translator::is_desktop() && qps_raw == i64::from(AUTO_QPS);
         let qps = if qps_raw > 0 {
             qps_raw as u32
         } else {
@@ -603,6 +605,8 @@ impl Session {
             batches,
             glossaries: Vec::new(),
             found: None,
+            page_terms: Mutex::default(),
+            term_workers: most_out,
             brief: None,
             brief_section: String::new(),
             pace,
@@ -626,7 +630,7 @@ impl Session {
         self.pace.patience()
     }
 
-    /// Verifies that the background "Hello" probe succeeded; returns `BridgeError` if it failed
+    /// Runs the legacy "Hello" probe on demand and returns `BridgeError` if it failed
     /// or if `cancel` fires while waiting.
     pub fn sound(&self, cancel: &AtomicBool) -> Result<(), BridgeError> {
         self.hello.wait_sound(cancel)
@@ -752,6 +756,15 @@ pub struct Sessions {
     pub(super) inner: Arc<SessionsInner>,
 }
 
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        // An early PDF/driver error can abort before get() observes cancellation.
+        if !self.is_ready() {
+            self.stop();
+        }
+    }
+}
+
 impl Sessions {
     pub fn new(settings: Settings, ignore_cache: bool, note: impl Into<String>) -> Self {
         Self {
@@ -798,6 +811,16 @@ impl Sessions {
 
     /// Starts building the `Session` on a background thread (idempotent).
     pub fn warm(&self) {
+        self.start(None);
+    }
+
+    /// Begin loading terms lazily from the same document as the PDF worker.
+    /// Page numbers are one-based and may be sparse or reordered.
+    pub fn warm_for_pages(&self, doc: Arc<Document>, pages: Vec<usize>, term_workers: usize) {
+        self.start(Some((doc, pages, term_workers)));
+    }
+
+    fn start(&self, source: Option<(Arc<Document>, Vec<usize>, usize)>) {
         {
             let mut started = self
                 .inner
@@ -814,15 +837,15 @@ impl Sessions {
         let ignore_cache = self.ignore_cache;
         let note = self.note.clone();
         let custom = self.custom_translator.clone();
-        let texts = self.texts.clone();
+        let texts = source.is_none().then(|| self.texts.clone());
         let preset_brief = self.brief.clone();
         let brief_text = self.brief_text.clone();
         let inner = Arc::clone(&self.inner);
 
-        let _ = std::thread::Builder::new()
+        let created = std::thread::Builder::new()
             .name("translator".to_string())
             .spawn(move || {
-                let res = (|| -> Result<Arc<Session>, BridgeError> {
+                let init = || -> Result<Arc<Session>, BridgeError> {
                     let mut session = match custom {
                         Some((tr, workers)) => {
                             Session::with_translator(tr, &settings, workers, note)
@@ -831,31 +854,30 @@ impl Sessions {
                     };
                     session.job_stop = Arc::clone(&inner.stop);
                     session.translator.set_cancel(Arc::clone(&inner.stop));
-                    glossaries(&mut session, &settings, &texts, ignore_cache, &inner.stop)?;
+                    if let Some(source) = source {
+                        page_glossaries(&mut session, &settings, source, ignore_cache, &inner.stop)?;
+                    } else if let Some(texts) = texts {
+                        glossaries(&mut session, &settings, &texts, ignore_cache, &inner.stop)?;
+                    }
                     if session.batches && (preset_brief.is_some() || !brief_text.is_empty()) {
                         let brief = match preset_brief {
                             Some(b) => Some(b),
                             None => ask_brief(&session, &brief_text, ignore_cache, &inner.stop)?,
                         };
                         if let Some(ref b) = brief {
-                            let user: Vec<Glossary> = session
-                                .glossaries
-                                .iter()
-                                .filter(|g| {
-                                    session
-                                        .found
-                                        .as_ref()
-                                        .is_none_or(|f| g.name != f.name)
-                                })
-                                .cloned()
-                                .collect();
-                            session.brief_section = b.section(&user);
+                            // The automatic glossary, when present, is appended
+                            // after the user glossaries. Borrow their prefix.
+                            let n = session.glossaries.len().saturating_sub(
+                                usize::from(session.found.is_some()),
+                            );
+                            session.brief_section = b.section(&session.glossaries[..n]);
                         }
                         session.brief = brief;
                     }
                     Ok(Arc::new(session))
-                })();
-
+                };
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(init))
+                    .unwrap_or_else(|_| Err(BridgeError::Value("translator initialization failed".into())));
                 let mut guard = inner
                     .outcome
                     .lock()
@@ -863,6 +885,11 @@ impl Sessions {
                 *guard = Some(res);
                 inner.ready_cv.notify_all();
             });
+        if created.is_err() {
+            let mut outcome = self.inner.outcome.lock().unwrap_or_else(|p| p.into_inner());
+            *outcome = Some(Err(BridgeError::Value("cannot start translation worker".into())));
+            self.inner.ready_cv.notify_all();
+        }
     }
 
     /// Returns `true` once background initialization has finished (success or error).
@@ -970,9 +997,19 @@ impl Workers {
         if q.started < q.most {
             q.started += 1;
             let shared = Arc::clone(&self.shared);
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("translate".to_string())
-                .spawn(move || worker_loop(shared));
+                .spawn(move || worker_loop(shared))
+                .is_err()
+            {
+                q.started -= 1;
+                // Without any live workers a queued request would block
+                // the entire job. Execute this one on the calling thread.
+                if q.started == 0 && let Some(job) = q.items.pop_back() {
+                    drop(q);
+                    job();
+                }
+            }
         } else {
             cv.notify_one();
         }

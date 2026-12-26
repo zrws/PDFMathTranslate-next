@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use super::StreamBytes;
 
 /// Indirect object identifier: `(object_number, generation_number)`.
 pub type ObjectId = (u32, u16);
@@ -378,17 +379,17 @@ impl Dictionary {
 }
 
 /// A PDF stream object: dictionary metadata plus raw (possibly encoded) byte payload.
-/// Uses `Arc<[u8]>` so cloning or grafting pages with large images is O(1) zero-copy.
+/// Uses `StreamBytes` so cloning or grafting pages with large images is O(1) zero-copy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stream {
     pub dict: Dictionary,
-    pub content: std::sync::Arc<[u8]>,
+    pub content: StreamBytes,
 }
 
 impl Stream {
     /// Creates a stream and sets `/Length` to `content.len()`.
-    pub fn new(mut dict: Dictionary, content: impl Into<std::sync::Arc<[u8]>>) -> Self {
-        let content: std::sync::Arc<[u8]> = content.into();
+    pub fn new(mut dict: Dictionary, content: impl Into<StreamBytes>) -> Self {
+        let content: StreamBytes = content.into();
         dict.set("Length", content.len() as i64);
         Stream { dict, content }
     }
@@ -396,6 +397,6 @@ impl Stream {
     /// Decompresses the stream using its direct `/Filter` and `/DecodeParms` entries.
     /// `Document::load` resolves indirect `/Filter` and `/DecodeParms` eagerly so this works directly.
     pub fn decompressed_content(&self) -> Result<Vec<u8>, PdfError> {
-        crate::pdf::filter::decode(&self.dict, &self.content).map(|(data, _warn)| data)
+        self.content.visit(|bytes| crate::pdf::filter::decode(&self.dict, bytes)).map(|(data, _warn)| data)
     }
 }

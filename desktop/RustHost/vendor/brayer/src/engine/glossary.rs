@@ -1,4 +1,4 @@
-//! [INPUT]: depends on `csv`, `encoding_rs`, `regex`, `std::{collections::HashSet, fs, path::Path}`,
+//! [INPUT]: depends on `csv`, `encoding_rs`, `aho_corasick`, `std::{collections::HashSet, fs, path::Path}`,
 //!          and `crate::engine::errors::BridgeError`
 //! [OUTPUT]: exports `GlossaryEntry` and `Glossary` (`new`, `normalize_source`, `from_csv`,
 //!           `get_active_entries_for_text`, `to_csv`)
@@ -6,22 +6,22 @@
 //!        mirroring `engine-bridge/pdf2zh_bridge/glossary.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
+mod index;
+
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::Arc;
 
-use regex::{Regex, RegexBuilder};
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 
 use crate::engine::errors::BridgeError;
 
 // ============================================================================
 // Types
 // ============================================================================
-
-static SPACE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
 
 /// One source-to-target terminology rule, optionally scoped to one target language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,12 +45,38 @@ impl GlossaryEntry {
     }
 }
 
+fn columns(headers: &csv::StringRecord) -> Result<(usize, usize, Option<usize>, usize), BridgeError> {
+    let column = |name: &str| {
+        headers
+            .iter()
+            .position(|h| h.trim().eq_ignore_ascii_case(name))
+    };
+    Ok(match (column("source"), column("target")) {
+        (Some(s), Some(t)) => (s, t, column("tgt_lng"), 1),
+        _ if super::translator::is_desktop() && (2..=3).contains(&headers.len()) => {
+            (0, 1, (headers.len() == 3).then_some(2), 0)
+        }
+        _ => {
+            return Err(BridgeError::Value(
+                "CSV requires 'source' and 'target' columns".to_string(),
+            ));
+        }
+    })
+}
+
 /// Deduplicated glossary of source terms matched case-insensitively anywhere in a text.
 #[derive(Clone)]
 pub struct Glossary {
     pub name: String,
-    pub entries: Vec<GlossaryEntry>,
-    patterns: Vec<Regex>,
+    /// The active list, automatic CSV export, and in-flight translation
+    /// snapshots all refer to the same immutable rows and matcher.
+    pub entries: Arc<Vec<GlossaryEntry>>,
+    // Only for matching large user CSV files. The public row-preserving
+    // constructor and the extracted-term export always use entries.
+    compact: Option<Arc<index::Index>>,
+    // A shared NFA keeps overlapping and nested terms without one regex
+    // allocation (and one full scan of the paragraph) per entry.
+    matcher: Option<AhoCorasick>,
 }
 
 impl fmt::Debug for Glossary {
@@ -59,7 +85,7 @@ impl fmt::Debug for Glossary {
             f,
             "Glossary(name={:?}, num_entries={})",
             self.name,
-            self.entries.len()
+            self.compact.as_ref().map_or(self.entries.len(), |index| index.len())
         )
     }
 }
@@ -70,39 +96,86 @@ impl fmt::Debug for Glossary {
 
 impl Glossary {
     /// Builds a deduplicated glossary, discarding blank sources and duplicate normalized keys.
-    pub fn new(
-        name: impl Into<String>,
-        entries: impl IntoIterator<Item = GlossaryEntry>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, entries: impl IntoIterator<Item = GlossaryEntry>) -> Self {
         let mut seen = HashSet::new();
         let mut kept = Vec::new();
-        let mut patterns = Vec::new();
-
         for entry in entries {
             let key = Self::normalize_source(&entry.source);
-            if key.is_empty() || !seen.insert(key) {
-                continue;
-            }
-            if let Ok(re) = RegexBuilder::new(&regex::escape(&entry.source))
-                .case_insensitive(true)
-                .build()
-            {
+            if !key.is_empty() && seen.insert(key) {
                 kept.push(entry);
-                patterns.push(re);
             }
         }
-
+        drop(seen);
+        // Contiguous NFA has substantially lower peak memory than a
+        // fully materialized DFA on scientific vocabularies. Preserve all
+        // terms even when a very large pattern set exceeds the NFA limit.
+        let matcher = if kept.is_empty() {
+            None
+        } else {
+            AhoCorasick::builder()
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(kept.iter().map(|e| Self::normalize_source(&e.source)))
+                .ok()
+        };
         Self {
             name: name.into(),
-            entries: kept,
-            patterns,
+            entries: Arc::new(kept),
+            compact: None,
+            matcher,
         }
     }
 
     /// Lowercase with whitespace runs collapsed to a single space and trimmed.
     pub fn normalize_source(source: &str) -> String {
-        let lowered = source.to_lowercase();
-        SPACE_RE.replace_all(&lowered, " ").trim().to_string()
+        let lowered = source.trim().to_lowercase();
+        if !lowered.contains("  ") && !lowered.contains(|c: char| c != ' ' && c.is_whitespace()) {
+            return lowered;
+        }
+        let mut collapsed = String::with_capacity(lowered.len());
+        for word in lowered.split_whitespace() {
+            if !collapsed.is_empty() {
+                collapsed.push(' ');
+            }
+            collapsed.push_str(word);
+        }
+        collapsed
+    }
+
+    /// Prepare an immutable matching snapshot. For large user CSVs the
+    /// public entries vector is empty. Use from_csv to inspect individual
+    /// rows, or to_csv for ordered export of either representation.
+    pub fn for_matching(path: &Path, target_lang: &str) -> Result<Self, BridgeError> {
+        const THRESHOLD: u64 = 1024 * 1024;
+        let file = fs::File::open(path)?;
+        if file.metadata()?.len() < THRESHOLD {
+            return Self::from_csv(path, target_lang);
+        }
+        let index = match index::Index::load(file, target_lang)? {
+            Some(index) => index,
+            None => {
+                let bytes = fs::read(path)?;
+                let decoded = decode_csv_bytes(&bytes);
+                index::Index::load(decoded.as_bytes(), target_lang)?
+                    .ok_or_else(|| BridgeError::Value("invalid glossary encoding".into()))?
+            }
+        };
+        Ok(Self {
+            name: path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned(),
+            entries: Arc::default(),
+            compact: Some(Arc::new(index)),
+            matcher: None,
+        })
+    }
+
+    pub(super) fn contains_key(&self, normalized: &str) -> bool {
+        if let Some(index) = &self.compact {
+            return index.contains(normalized);
+        }
+        if let Some(matcher) = &self.matcher {
+            return matcher.find_overlapping_iter(normalized.as_bytes())
+                .any(|hit| hit.start() == 0 && hit.end() == normalized.len());
+        }
+        self.entries.iter().any(|entry| Self::normalize_source(&entry.source) == normalized)
     }
 
     /// Loads glossary rows from a CSV file (`source,target[,tgt_lng]`) filtered for `target_lang`.
@@ -113,30 +186,26 @@ impl Glossary {
         let text = decode_csv_bytes(&content);
 
         let mut reader = csv::ReaderBuilder::new()
-            .has_headers(true)
+            .has_headers(false)
             .flexible(true)
             .double_quote(true)
             .from_reader(text.as_bytes());
 
         let headers = reader
             .headers()
-            .map_err(|e| BridgeError::Value(format!("failed to read CSV headers from {}: {e}", path.display())))?
+            .map_err(|e| {
+                BridgeError::Value(format!(
+                    "failed to read CSV headers from {}: {e}",
+                    path.display()
+                ))
+            })?
             .clone();
 
-        let source_idx = headers.iter().position(|h| h == "source");
-        let target_idx = headers.iter().position(|h| h == "target");
-        let (Some(source_idx), Some(target_idx)) = (source_idx, target_idx) else {
-            return Err(BridgeError::Value(format!(
-                "CSV file {} must contain 'source' and 'target' columns.",
-                path.display()
-            )));
-        };
-        let lang_idx = headers.iter().position(|h| h == "tgt_lng");
-
+        let (source_idx, target_idx, lang_idx, skip) = columns(&headers)?;
         let wanted = normalize_lang(target_lang);
         let mut entries = Vec::new();
 
-        for record in reader.records() {
+        for record in reader.records().skip(skip) {
             let row = record.map_err(|e| {
                 BridgeError::Value(format!("invalid CSV row in {}: {e}", path.display()))
             })?;
@@ -162,6 +231,10 @@ impl Glossary {
             });
         }
 
+        // Free the raw CSV before constructing the search automaton.
+        drop(reader);
+        drop(text);
+        drop(content);
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -173,16 +246,38 @@ impl Glossary {
     /// Returns `(source, target)` for every entry matching `text`, ordered by match end offset
     /// then insertion index. Each entry is matched independently, so nested terms also match.
     pub fn get_active_entries_for_text(&self, text: &str) -> Vec<(String, String)> {
-        if self.patterns.is_empty() || text.is_empty() {
+        if let Some(index) = &self.compact {
+            return index.active(text);
+        }
+        if self.entries.is_empty() || text.is_empty() {
             return Vec::new();
         }
-        let collapsed = SPACE_RE.replace_all(text, " ");
-        let mut found: Vec<(usize, usize)> = self
-            .patterns
-            .iter()
-            .enumerate()
-            .filter_map(|(index, pattern)| pattern.find(&collapsed).map(|m| (m.end(), index)))
-            .collect();
+        let collapsed = Self::normalize_source(text);
+        let mut found = Vec::new();
+        if let Some(matcher) = &self.matcher {
+            // Keep a compact per-scan bitset. In large shared glossaries a
+            // separate byte per term and per concurrent request adds up.
+            let mut matched = vec![0_u64; self.entries.len().div_ceil(64)];
+            for hit in matcher.find_overlapping_iter(collapsed.as_bytes()) {
+                let index = hit.pattern().as_usize();
+                let mask = 1_u64 << (index % 64);
+                let bucket = &mut matched[index / 64];
+                if *bucket & mask == 0 {
+                    *bucket |= mask;
+                    found.push((hit.end(), index));
+                    if found.len() == self.entries.len() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (index, entry) in self.entries.iter().enumerate() {
+                let key = Self::normalize_source(&entry.source);
+                if let Some(offset) = collapsed.find(&key) {
+                    found.push((offset + key.len(), index));
+                }
+            }
+        }
         found.sort_unstable();
         found
             .into_iter()
@@ -197,9 +292,16 @@ impl Glossary {
 
     /// Serializes entries back to UTF-8 CSV (`source,target,tgt_lng`).
     pub fn to_csv(&self) -> String {
+        if let Some(index) = &self.compact {
+            return index.to_csv();
+        }
+        Self::rows_csv(self.entries.iter())
+    }
+
+    pub(crate) fn rows_csv<'a>(entries: impl IntoIterator<Item = &'a GlossaryEntry>) -> String {
         let mut writer = csv::Writer::from_writer(Vec::new());
         let _ = writer.write_record(["source", "target", "tgt_lng"]);
-        for entry in &self.entries {
+        for entry in entries {
             let _ = writer.write_record([
                 entry.source.as_str(),
                 entry.target.as_str(),
@@ -212,19 +314,25 @@ impl Glossary {
 }
 
 fn normalize_lang(code: &str) -> String {
-    code.to_lowercase().replace('-', "_")
+    match code.trim().to_lowercase().replace('-', "_").as_str() {
+        "zh" | "zh_hans" | "zh_cn" => "zh_cn".into(),
+        "zh_hant" | "zh_tw" => "zh_tw".into(),
+        other => other.to_owned(),
+    }
 }
 
 /// Decodes raw CSV bytes using Python's fallback order: UTF-8-SIG -> GB18030 -> Latin-1.
-fn decode_csv_bytes(bytes: &[u8]) -> String {
+fn decode_csv_bytes(bytes: &[u8]) -> Cow<'_, str> {
     if let Ok(utf8) = std::str::from_utf8(bytes) {
-        return utf8.strip_prefix('\u{feff}').unwrap_or(utf8).to_string();
+        return Cow::Borrowed(utf8.strip_prefix('\u{feff}').unwrap_or(utf8));
     }
-    if let Some(gb) = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes) {
-        return gb.into_owned();
+    if let Some(gb) =
+        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes)
+    {
+        return gb;
     }
     // Exact ISO-8859-1 / Latin-1 mapping (matches Python's `latin-1`, preserving 0x80..=0x9F).
-    bytes.iter().map(|&b| char::from(b)).collect()
+    Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect())
 }
 
 // ============================================================================
@@ -253,8 +361,59 @@ mod tests {
     }
 
     #[test]
+    fn compact_index_preserves_unicode_nested_hits_and_first_definition() {
+        let csv = concat!(
+            "\u{feff}source,target,tgt_lng\n",
+            "Machine Learning,one,zh\nmachine   learning,duplicate,zh-Hans\n",
+            "LEARNING,two,zh-CN\nearn,three,\n法,method,\n",
+            "法式,style,\n式,pattern,\nπ,wrong,en\nπ,pi,\n",
+            "a,1,\naa,2,\naaa,3,\naaaa,4,\naaaaa,5,\n",
+            "\"apple, pear\",\"two, fruits\",\n\"two\nwords\",quoted,\n",
+            "İstanbul,city,\nМодель,model,\n,empty,\n"
+        );
+        let path = temp_csv("terms.csv", csv.as_bytes());
+        let small = Glossary::from_csv(&path, "zh-CN").unwrap();
+        let index = index::Index::load(csv.as_bytes(), "zh-CN").unwrap().unwrap();
+        assert_eq!(small.to_csv(), index.to_csv());
+        assert_eq!(small.entries.len(), index.len());
+        for query in [
+            "Machine\n LearnING. MACHINE LEARNING", "ππ法式 的 法", "learn earn",
+            "aaa", "aaaaa", "aaaaaaabaaaaaa", "aaacaaa", "apple, pear",
+            "İstanbul МОДЕЛЬ", "two\twords", "word", "", "   ",
+        ] {
+            assert_eq!(index.active(query), small.get_active_entries_for_text(query), "{query:?}");
+            let normalized = Glossary::normalize_source(query);
+            assert_eq!(index.contains(&normalized), small.contains_key(&normalized));
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn matching_large_files_uses_a_shared_snapshot_and_old_encodings() {
+        let mut csv = b"source,target,tgt_lng\ncaf\xe9,drink,\n".to_vec();
+        for n in 0..52000 {
+            csv.extend_from_slice(format!("known-{n:05},exam-{n:05},\n").as_bytes());
+        }
+        assert!(csv.len() >= 1024 * 1024);
+        let path = temp_csv("terms.csv", &csv);
+        let terms = Glossary::for_matching(&path, "zh-CN").unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let copy = terms.clone();
+        assert!(Arc::ptr_eq(copy.compact.as_ref().unwrap(), terms.compact.as_ref().unwrap()));
+        assert!(terms.contains_key("café"));
+        assert!(!terms.contains_key("known-5199"));
+        assert_eq!(
+            copy.get_active_entries_for_text("known-51999 and café"),
+            [("known-51999".into(), "exam-51999".into()), ("café".into(), "drink".into())]
+        );
+    }
+
+    #[test]
     fn normalize_source_and_deduplication() {
-        assert_eq!(Glossary::normalize_source("  Large\t\nLanguage   Model "), "large language model");
+        assert_eq!(
+            Glossary::normalize_source("  Large\t\nLanguage   Model "),
+            "large language model"
+        );
         let g = Glossary::new(
             "terms",
             [
@@ -277,6 +436,63 @@ mod tests {
                 ("Language Model".to_string(), "语言模型".to_string()),
                 ("model".to_string(), "模型".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn unicode_whitespace_overlaps_and_literal_metacharacters_match_once() {
+        let mut glossary = Glossary::new(
+            "test",
+            [
+                GlossaryEntry::new("Σχήμα", "图", None),
+                GlossaryEntry::new("MÉTHODE", "方法", None),
+                GlossaryEntry::new("A+B", "相加", None),
+                GlossaryEntry::new("语言  模型", "language model", None),
+                GlossaryEntry::new("模型", "model", None),
+                GlossaryEntry::new("模式", "pattern", None),
+                GlossaryEntry::new("ABA", "first", None),
+                GlossaryEntry::new("BAB", "second", None),
+            ],
+        );
+        let sentence = "σχήμα, méthode A+B AAB 语言\n模型 模型 ABABABA";
+        let found = glossary.get_active_entries_for_text(sentence);
+        let targets: Vec<_> = found.iter().map(|item| item.1.as_str()).collect();
+        assert_eq!(
+            targets,
+            [
+                "图",
+                "方法",
+                "相加",
+                "language model",
+                "model",
+                "first",
+                "second"
+            ]
+        );
+        glossary.matcher = None;
+        assert_eq!(found, glossary.get_active_entries_for_text(sentence));
+    }
+
+    #[test]
+    fn repeated_hits_near_a_bitset_boundary_and_unicode_spaces() {
+        let glossary = Glossary::new(
+            "many",
+            (0..129).map(|i| {
+                GlossaryEntry::new(format!("Science term {i:03}"), format!("T{i:03}"), None)
+            }),
+        );
+        let hits = glossary.get_active_entries_for_text(
+            "SCIENCE term 064 Science term 063 Science term 064 Science\u{2003}term 128",
+        );
+        assert_eq!(
+            hits.iter()
+                .map(|(_, target)| target.as_str())
+                .collect::<Vec<_>>(),
+            ["T064", "T063", "T128"],
+        );
+        assert_eq!(
+            Glossary::normalize_source("  A  B  \n C\u{2003}D\t E "),
+            "a b c d e"
         );
     }
 

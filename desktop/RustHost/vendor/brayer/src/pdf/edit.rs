@@ -273,8 +273,8 @@ impl Grafter {
                     let grafted = self.graft_object_depth(src, dst, v, depth + 1)?;
                     out_dict.set(k.to_vec(), grafted);
                 }
-                // Stream::new preserves Arc<[u8]> pointer identity (O(1) zero-copy) and ensures direct /Length.
-                Ok(Object::Stream(Stream::new(out_dict, Arc::clone(&stm.content))))
+                // Stream::new preserves StreamBytes pointer identity (O(1) zero-copy) and ensures direct /Length.
+                Ok(Object::Stream(Stream::new(out_dict, stm.content.clone())))
             }
             Object::Reference(old_id) => {
                 if let Some(&new_id) = self.map.get(&old_id.0) {
@@ -872,6 +872,24 @@ pub fn merge_pages_with_cache(
     let merged = merge_pages_mem(&refs, &mem_picks)?;
     merged.save_compact(out)?;
     Ok(merged)
+}
+
+/// Assemble only the translated layers, densely indexed in selection order.
+/// No original half or blank prefix is retained in the transient chunk.
+pub fn build_translated(sources: &[&Document], specs: &[DualPageSpec]) -> Result<Document, PdfError> {
+    let mut dst = Document::new();
+    let mut grafters: Vec<Grafter> = sources.iter().map(|s| Grafter::new(s)).collect();
+    for spec in specs {
+        let page = new_page(&mut dst, spec.width, spec.height)?;
+        let bounds = [0., 0., spec.width, spec.height];
+        for &(idx, id) in &spec.right {
+            let src = *sources.get(idx).ok_or_else(|| PdfError::InvalidPage("missing translation layer".into()))?;
+            if page_has_contents(src, id) {
+                grafters[idx].stamp_page(&mut dst, page, bounds, src, id, None, true)?;
+            }
+        }
+    }
+    Ok(dst)
 }
 
 /// Builds a side-by-side dual-language [`Document`] in memory with `max(page_number)` pages.
@@ -1484,10 +1502,10 @@ mod tests {
             .get(b"Im1").unwrap().as_reference().unwrap();
         assert_eq!(im1_id, im2_id);
 
-        // Zero-copy Arc<[u8]> payload verification.
+        // Zero-copy StreamBytes payload verification.
         let src_stm = src.get_object(img_id).unwrap().as_stream().unwrap();
         let dst_stm = dst.get_object(im1_id).unwrap().as_stream().unwrap();
-        assert!(Arc::ptr_eq(&src_stm.content, &dst_stm.content));
+        assert!(std::ptr::eq(src_stm.content.as_ref(), dst_stm.content.as_ref()));
 
         // Verify no stray /Type /Page or /Type /Pages objects were grafted into dst.
         let mut page_nodes = 0usize;

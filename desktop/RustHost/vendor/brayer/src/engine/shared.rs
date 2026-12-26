@@ -725,9 +725,16 @@ pub fn render_for_vision_at_dpi(
 
 /// Runs DocLayout-YOLO on an RGB image and scales detections into PDF points `(label, conf, rect)`.
 pub fn layout_boxes(image: &RenderedImage, scale: f32) -> Result<Vec<(String, f32, Rect)>, BridgeError> {
-    let model = layout_model()?;
     let view = ImageView::new(&image.rgb, image.width as usize, image.height as usize)?;
-    let boxes = model.predict(view, 0.25)?;
+    let boxes = if let Some(job) = super::desktop::options()
+        && let Some(client) = job.layout_rpc.as_ref()
+    {
+        client.predict(view, 0.25, &job.cancel)?
+    } else if let Some(predict) = super::desktop::options().and_then(|job| job.predict) {
+        predict(view)?
+    } else {
+        layout_model()?.predict(view, 0.25)?
+    };
     Ok(boxes
         .into_iter()
         .map(|b| {

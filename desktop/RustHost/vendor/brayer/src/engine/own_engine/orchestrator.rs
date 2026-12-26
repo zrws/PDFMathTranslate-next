@@ -18,6 +18,7 @@ pub(super) struct PendingAsk {
 pub(super) struct ReqDone {
     pub(super) req_id: u64,
     pub(super) translations: Vec<Option<String>>,
+    pub(super) retry_missing: bool,
 }
 
 pub(super) struct Requests<'a> {
@@ -151,10 +152,11 @@ impl<'a> Requests<'a> {
         let texts: Vec<String> = indices
             .iter()
             .map(|&idx| {
-                if batched {
-                    self.paragraphs[idx].styled.clone()
+                let paragraph = &self.paragraphs[idx];
+                if paragraph.styled.is_empty() {
+                    paragraph.text.clone()
                 } else {
-                    self.paragraphs[idx].text.clone()
+                    paragraph.styled.clone()
                 }
             })
             .collect();
@@ -234,13 +236,13 @@ impl<'a> Requests<'a> {
     ) {
         let worker_cancel = Arc::clone(&self.worker_cancel);
         self.workers.submit(Box::new(move || {
-            let result = {
+            // In unwind builds a panicking backend must still settle its
+            // request. Otherwise the dispatcher, which owns another sender,
+            // cannot observe a disconnected worker and waits indefinitely.
+            let failed = || (vec![None; indices.len()], 0.0, AskStatus::Failed);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let Some(_guard) = session.pace.gate.acquire(&worker_cancel) else {
-                    let _ = tx.send(ReqDone {
-                        req_id,
-                        translations: vec![None; indices.len()],
-                    });
-                    return;
+                    return failed();
                 };
                 let began = Instant::now();
                 let dispatched: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -258,6 +260,9 @@ impl<'a> Requests<'a> {
                             if let Ok(mut d) = dispatched_cb.lock() {
                                 d.get_or_insert(at);
                             }
+                            if crate::engine::translator::is_desktop() {
+                                return;
+                            }
                             let mut map = started_cb
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -266,9 +271,11 @@ impl<'a> Requests<'a> {
                             }
                         },
                         || {
+                            let extra = session.ocr_snapshot();
+                            let glossaries = session.glossaries.iter().chain(extra.iter());
                             if !batched {
                                 if single_limit > 0 {
-                                    (vec![None], false)
+                                    (vec![None], AskStatus::Failed)
                                 } else {
                                     let pass = if session.batches { passage.as_str() } else { "" };
                                     let (reply, ok) = translate_single(
@@ -277,8 +284,10 @@ impl<'a> Requests<'a> {
                                         ignore_cache,
                                         &note,
                                         pass,
+                                        glossaries,
+                                        &session.brief_section,
                                     );
-                                    (vec![reply], ok)
+                                    (vec![reply], if ok { AskStatus::Replied } else { AskStatus::Failed })
                                 }
                             } else {
                                 let context = if !passage.is_empty() {
@@ -294,7 +303,7 @@ impl<'a> Requests<'a> {
                                     session.translator.as_ref(),
                                     &texts,
                                     &context,
-                                    &session.glossaries,
+                                    glossaries,
                                     &session.brief_section,
                                     ignore_cache,
                                     &note,
@@ -310,13 +319,15 @@ impl<'a> Requests<'a> {
                     .and_then(|d| *d)
                     .unwrap_or(began);
                 (translations, effective_start.elapsed().as_secs_f64(), replied_ok)
-            };
-            if result.2 {
+            }))
+            .unwrap_or_else(|_| failed());
+            if result.2 == AskStatus::Replied {
                 session.replied(result.1);
             }
             let _ = tx.send(ReqDone {
                 req_id,
                 translations: result.0,
+                retry_missing: result.2 != AskStatus::Failed,
             });
         }));
     }
@@ -366,7 +377,7 @@ impl<'a> Requests<'a> {
             let Some(ask) = self.asks.remove(&done.req_id) else {
                 continue;
             };
-            if done.translations.iter().all(Option::is_none) {
+            if done.retry_missing && !crate::engine::translator::is_desktop() && done.translations.iter().all(Option::is_none) {
                 self.session.sound(self.cancel)?;
             }
             let batch_len = ask.indices.len();
@@ -378,18 +389,25 @@ impl<'a> Requests<'a> {
                 if translated.is_none() && *count > 0 {
                     continue;
                 }
-                if translated.is_none() && ask.batched && self.paragraphs[index].limit == 0 {
+                if done.retry_missing && translated.is_none() && ask.batched && self.paragraphs[index].limit == 0 {
                     // Retry failed batch item in a batch of its own, then plainly.
                     self.submit(vec![index], batch_len > 1, false);
                     continue;
                 }
                 self.out.remove(&index);
+                if !crate::engine::translator::is_desktop() {
+                    self.started.lock().unwrap_or_else(|p| p.into_inner()).remove(&index);
+                }
                 if self.hedged.contains(&index) {
                     eprintln!(
                         "INFO asked twice: the {} answer came first",
                         if ask.is_second { "second" } else { "first" }
                     );
                 }
+                // Keep plain source text for the next passage's context.
+                // Completed requests no longer need their styled copy.
+                self.paragraphs[index].styled = String::new();
+                self.paragraphs[index].note = String::new();
                 self.paragraphs[index].translation = translated;
                 settled.push(index);
             }
@@ -399,6 +417,10 @@ impl<'a> Requests<'a> {
     }
 
     pub(super) fn hedge(&mut self) {
+        // A slow response must not cause a second billable desktop request.
+        if crate::engine::translator::is_desktop() {
+            return;
+        }
         let budget = (self.paragraphs.len() / HEDGE_SHARE).max(1);
         if self.hedged.len() >= budget {
             return;
@@ -551,6 +573,14 @@ pub fn run_groups(
         sessions.warm();
     }
 
+    // Desktop workers process one bounded group at a time. The OCR driver
+    // already buffers these pages, so initialize their glossary from the
+    // recognized items before request dispatch, without a second OCR pass.
+    let extract_ocr = crate::engine::translator::is_desktop()
+        && wants_terms(&sessions.settings)
+        && groups.len() == 1
+        && groups[0].reused.is_none()
+        && groups[0].engine == "ocr";
     let front_atomic = Arc::new(AtomicUsize::new(0));
     let mut chunks: Vec<ChunkState> = groups
         .iter()
@@ -756,10 +786,13 @@ pub fn run_groups(
                 + requests
                     .as_ref()
                     .map_or(0, |r| r.out.len() + r.batch.len());
-            let can_read = reading < chunks.len() && ahead < READ_AHEAD;
+            let can_read = reading < chunks.len() && (extract_ocr || ahead < READ_AHEAD);
 
-            if requests.is_none() && (sessions.is_ready() || !can_read) {
+            if requests.is_none() && ((!extract_ocr && sessions.is_ready()) || !can_read) {
                 let session = sessions.get(cancel)?;
+                if extract_ocr {
+                    session.extract_ocr_terms(&early, ignore_cache, cancel)?;
+                }
                 let mut reqs = Requests::new(session, ignore_cache, cancel);
                 for page_items in early.drain(..) {
                     for item in page_items {
@@ -791,13 +824,13 @@ pub fn run_groups(
                     let chunk_idx = entry.chunk_idx;
                     let chunk = &mut chunks[chunk_idx];
                     chunk.left = chunk.left.saturating_sub(1);
-                    let paragraph = &reqs.paragraphs[idx];
+                    let paragraph = &mut reqs.paragraphs[idx];
                     if paragraph.translation.is_none() && paragraph.limit == 0 {
                         chunk.failed += 1;
                     }
                     if let Some(slot) = entry.early_wave1_slot {
                         if let Some(driver) = chunk.driver.as_mut() {
-                            driver.apply_early_wave1(slot, paragraph.translation.clone());
+                            driver.apply_early_wave1(slot, paragraph.translation.take());
                         }
                     } else if let Some(page_idx) = entry.page_idx
                         && let Some(pslot) = chunk.page_slots.get_mut(page_idx)
@@ -870,13 +903,14 @@ pub fn run_groups(
                     let translations: Vec<Option<String>> = chunks[chunk_idx]
                         .wave_indices
                         .iter()
-                        .map(|&idx| reqs.paragraphs[idx].translation.clone())
+                        .map(|&idx| reqs.paragraphs[idx].translation.take())
                         .collect();
                     let step = {
                         let chunk = &mut chunks[chunk_idx];
                         let progress = chunk.progress.as_ref().expect("progress initialized");
                         let driver = chunk.driver.as_mut().expect("driver initialized");
                         driver.apply_translations(wave, &translations);
+                        drop(translations);
                         driver.finish_pass(wave, cancel, progress)?
                     };
 

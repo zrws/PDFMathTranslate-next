@@ -97,7 +97,14 @@ impl OcrEngine {
         let (env, _dylib_path) = init_ort(explicit_ort_dylib)?;
         let intra = ocr_intra_threads();
 
-        let (det, cls, rec) = std::thread::scope(|scope| {
+        let (det, cls, rec) = if crate::engine::desktop::options().is_some() {
+            // Avoid overlapping graph optimizations and three persistent tensor arenas.
+            (
+                build_cpu_ocr_session(&env, det_path, false, intra),
+                build_cpu_ocr_session(&env, cls_path, false, intra),
+                build_cpu_ocr_session(&env, rec_path, false, intra),
+            )
+        } else { std::thread::scope(|scope| {
             let env_det = &env;
             let det_handle =
                 scope.spawn(move || build_cpu_ocr_session(env_det, det_path, false, intra));
@@ -112,7 +119,7 @@ impl OcrEngine {
                 cls_handle.join().expect("cls loader thread panicked"),
                 rec_handle.join().expect("rec loader thread panicked"),
             )
-        });
+        }) };
 
         let det = det?;
         let cls = cls?;
@@ -527,7 +534,7 @@ fn ocr_intra_threads() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    cores.div_ceil(2).clamp(1, 6)
+    crate::engine::desktop::threads(cores.div_ceil(2).clamp(1, 6))
 }
 
 fn build_cpu_ocr_session(
@@ -540,6 +547,9 @@ fn build_cpu_ocr_session(
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         .with_intra_threads(intra_threads)?
         .with_inter_threads(1)?
+        .with_intra_op_spinning(false)?
+        .with_inter_op_spinning(false)?
+        .with_memory_pattern(use_arena)?
         .with_execution_providers([ep::CPU::default().with_arena_allocator(use_arena).build()])?;
     let session = builder.commit_from_file(model_path)?;
     let input_name = session

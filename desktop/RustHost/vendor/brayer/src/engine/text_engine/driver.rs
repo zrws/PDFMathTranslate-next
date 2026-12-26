@@ -18,6 +18,7 @@ pub(super) enum Wave0Target {
 const TEXT_PREFETCH_WINDOW: usize = 6;
 
 fn text_prefetch_workers() -> usize {
+    if crate::engine::translator::is_desktop() { return crate::engine::desktop::threads(4); }
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
@@ -39,7 +40,15 @@ fn analyse_upright_text_page(
 ) -> Result<PrefetchedTextPage, BridgeError> {
     let page_index = number - 1;
     let text = PageText::new(source, source_page_id);
-    let (formulas, elements, pic) = if has_formula_hints(&text.blocks, code) {
+    let (formulas, elements, pic) = if crate::engine::desktop::options().is_some() {
+        // The page prefetcher already runs in parallel. Keep layout and optional image
+        // OCR on its bounded pool rather than creating additional per-page threads.
+        (
+            display_formulas(source, page_index, code, &text)?,
+            structure_elements_map(source, source_page_id),
+            ocr_engine::read_pictures(source, page_index, source_page_id, number)?,
+        )
+    } else if has_formula_hints(&text.blocks, code) {
         let text_ref = &text;
         let (formulas_res, elements, pic_res) = std::thread::scope(|scope| {
             let f_handle =
@@ -67,7 +76,7 @@ fn analyse_upright_text_page(
         // Fast path for non-formula pages: avoid nested thread-spawn overhead inside prefetch workers.
         let elements = structure_elements_map(source, source_page_id);
         let pic = ocr_engine::read_pictures(source, page_index, source_page_id, number)?;
-        (Vec::new(), elements, pic)
+        (PageLayout::default(), elements, pic)
     };
     let paras = pick_translatable(read_page(&text, code, &formulas, &elements));
     let kept = kept_lines(&text.blocks, &paras);
@@ -130,8 +139,18 @@ impl TextChunkDriver {
         code: HashMap<String, bool>,
         group: Group,
     ) -> Result<Self, BridgeError> {
+        Self::from_indexed(settings, &pdf_ops::IndexedSource::new(source, code), group)
+    }
+
+    /// Reuse the document's page tree and font decisions across bounded groups.
+    pub fn from_indexed(
+        settings: &Settings,
+        index: &pdf_ops::IndexedSource,
+        group: Group,
+    ) -> Result<Self, BridgeError> {
         let fonts = FontFaces::load(&settings.translation.lang_out)?;
-        let source_page_ids: Vec<ObjectId> = source.get_pages().into_values().collect();
+        let source = Arc::clone(&index.doc);
+        let source_page_ids = Arc::clone(&index.pages);
         let total = source_page_ids.len();
         for &num in &group.pages {
             if num == 0 || num > total {
@@ -149,11 +168,11 @@ impl TextChunkDriver {
         let page_cap = group.pages.len();
         Ok(Self {
             source,
-            source_page_ids: Arc::new(source_page_ids),
+            source_page_ids,
             source_grafter,
             rights: Document::new(),
             right_page_ids: Vec::with_capacity(page_cap),
-            code: Arc::new(code),
+            code: Arc::clone(&index.code),
             fonts,
             group,
             next_page_idx: 0,
@@ -188,7 +207,7 @@ impl TextChunkDriver {
             let workers = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1)
-                .min(8)
+                .min(crate::engine::desktop::threads(8))
                 .min(pairs.len());
             if workers > 1 {
                 let chunk_len = pairs.len().div_ceil(workers);
@@ -232,7 +251,10 @@ impl TextChunkDriver {
                 .iter()
                 .map(|&i| &self.per_page[page_idx][i])
                 .collect();
-            let lines = touched_lines(&self.texts[page_idx].blocks, &left_refs);
+            let mut lines = touched_lines(&self.texts[page_idx].blocks, &left_refs);
+            if lines.is_empty() {
+                lines.extend(left_refs.iter().map(|p| pdf_ops::truncate_chars(p.text(), pdf_ops::LINE_SAMPLE_CHARS)));
+            }
             if !lines.is_empty() {
                 unplaced.insert(number, lines);
             }
@@ -333,6 +355,15 @@ impl TextChunkDriver {
             stamp_page_ids.push(stamp_pid);
 
             let mut ink_canvas = PageCanvas::new(width, height)?;
+            if crate::engine::desktop::options().is_some_and(|o| o.ocr_workaround) {
+                for p in &drawn_refs {
+                    for span in p.lines.iter().flat_map(|line| &line.body).filter(|s| !s.formula) {
+                        if is_valid_finite_rect(span.rect) {
+                            ink_canvas.draw_rect(span.rect, Some([1.;3]), None, 0., 1., 1.)?;
+                        }
+                    }
+                }
+            }
             // Picture labels first: text translations already kept clear of pictures.
             ocr_engine::draw_translation(
                 &mut ink_canvas,
@@ -401,56 +432,65 @@ impl TextChunkDriver {
             })
             .collect();
         let sources: [&Document; 4] = [&self.source, &self.rights, &overlays, &stamps];
-        let dual_doc = edit::build_dual(&sources, &specs)?;
-        dual_doc.save_compact(&self.group.target)?;
+        let desktop = crate::engine::translator::is_desktop();
+        let dual_doc = if desktop {
+            edit::build_translated(&sources, &specs)?
+        } else {
+            let doc = edit::build_dual(&sources, &specs)?;
+            doc.save_compact(&self.group.target)?;
+            doc
+        };
 
         let mut missed: HashMap<usize, Vec<String>> = HashMap::with_capacity(total_pages);
         for (index, &number) in self.group.pages.iter().enumerate() {
             missed.insert(number, ocr_engine::missed(&self.pictures[index]));
         }
 
-        // Write sidecar `.kept.json` and `.paras.json`.
-        let kept_json_map: Map<String, Value> = self
-            .kept
-            .iter()
-            .map(|(&p, v)| (p.to_string(), json!(v)))
-            .collect();
-        let missed_json_map: Map<String, Value> = missed
-            .iter()
-            .map(|(&p, v)| (p.to_string(), json!(v)))
-            .collect();
-        let unplaced_json_map: Map<String, Value> = unplaced
-            .iter()
-            .map(|(&p, v)| (p.to_string(), json!(v)))
-            .collect();
-        let kept_payload = json!({
-            "kept": kept_json_map,
-            "missed": missed_json_map,
-            "unplaced": unplaced_json_map,
-        });
-        fs::write(
-            kept_file(&self.group.target),
-            serde_json::to_string(&kept_payload).unwrap_or_else(|_| "{}".to_string()),
-        )?;
+        if !desktop {
+            // Write sidecar `.kept.json` and `.paras.json`.
+            let kept_json_map: Map<String, Value> = self
+                .kept
+                .iter()
+                .map(|(&p, v)| (p.to_string(), json!(v)))
+                .collect();
+            let missed_json_map: Map<String, Value> = missed
+                .iter()
+                .map(|(&p, v)| (p.to_string(), json!(v)))
+                .collect();
+            let unplaced_json_map: Map<String, Value> = unplaced
+                .iter()
+                .map(|(&p, v)| (p.to_string(), json!(v)))
+                .collect();
+            let kept_payload = json!({
+                "kept": kept_json_map,
+                "missed": missed_json_map,
+                "unplaced": unplaced_json_map,
+            });
+            fs::write(
+                kept_file(&self.group.target),
+                serde_json::to_string(&kept_payload).unwrap_or_else(|_| "{}".to_string()),
+            )?;
 
-        let mut paras_json_map: Map<String, Value> = Map::with_capacity(total_pages);
-        for (index, &number) in self.group.pages.iter().enumerate() {
-            let mut entries: Vec<Value> = Vec::with_capacity(
-                self.per_page[index].len() + self.pictures[index].paragraphs.len(),
-            );
-            for p in &self.per_page[index] {
-                entries.push(json!([p.text(), p.translation]));
+            let mut paras_json_map: Map<String, Value> = Map::with_capacity(total_pages);
+            for (index, &number) in self.group.pages.iter().enumerate() {
+                let mut entries: Vec<Value> = Vec::with_capacity(
+                    self.per_page[index].len() + self.pictures[index].paragraphs.len(),
+                );
+                for p in &self.per_page[index] {
+                    entries.push(json!([p.text(), p.translation]));
+                }
+                for p in &self.pictures[index].paragraphs {
+                    entries.push(json!([p.text(), p.translation]));
+                }
+                paras_json_map.insert(number.to_string(), Value::Array(entries));
             }
-            for p in &self.pictures[index].paragraphs {
-                entries.push(json!([p.text(), p.translation]));
-            }
-            paras_json_map.insert(number.to_string(), Value::Array(entries));
+            fs::write(
+                paragraphs_file(&self.group.target),
+                serde_json::to_string(&Value::Object(paras_json_map))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            )?;
+
         }
-        fs::write(
-            paragraphs_file(&self.group.target),
-            serde_json::to_string(&Value::Object(paras_json_map))
-                .unwrap_or_else(|_| "{}".to_string()),
-        )?;
 
         let mut extra = Map::new();
         extra.insert(
@@ -539,7 +579,7 @@ impl ChunkDriver for TextChunkDriver {
                 self.prefetch = Some(BoundedPrefetcher::spawn(
                     pages.len(),
                     text_prefetch_workers(),
-                    TEXT_PREFETCH_WINDOW,
+                    crate::engine::desktop::threads(TEXT_PREFETCH_WINDOW),
                     move |idx| {
                         let num = pages[idx];
                         analyse_upright_text_page(&source, page_ids[num - 1], num, &code)
@@ -563,7 +603,13 @@ impl ChunkDriver for TextChunkDriver {
             let source_ref = &self.source;
             let code_ref = self.code.as_ref();
             let text_ref = &text;
-            let (formulas_res, elements, pic_res) = std::thread::scope(|scope| {
+            let (formulas_res, elements, pic_res) = if crate::engine::desktop::options().is_some() {
+                (
+                    display_formulas(rights_ref, page_idx, code_ref, text_ref),
+                    structure_elements_map(source_ref, source_page_id),
+                    ocr_engine::read_pictures(rights_ref, page_idx, right_pid, number),
+                )
+            } else { std::thread::scope(|scope| {
                 let f_handle = scope.spawn(move || {
                     display_formulas(rights_ref, page_idx, code_ref, text_ref)
                 });
@@ -584,7 +630,7 @@ impl ChunkDriver for TextChunkDriver {
                     )))
                 });
                 (formulas, elems, pic)
-            });
+            }) };
             let formulas = formulas_res?;
             let paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements));
             let kept_for_page = kept_lines(&text.blocks, &paras);
@@ -893,7 +939,7 @@ mod tests {
         let code = pdf_ops::code_fonts(&pdf_path).unwrap();
         let elements = structure_elements_map(&doc, page_id);
 
-        let all = read_page(&page_text, &code, &[], &elements);
+        let all = read_page(&page_text, &code, &PageLayout::default(), &elements);
         assert!(all.len() >= 6, "expected >= 6 raw paragraphs, got {}", all.len());
 
         let picked = pick_translatable(all);
@@ -927,6 +973,64 @@ mod tests {
             picked.iter().all(|p| p.translatable()),
             "every picked paragraph must be translatable"
         );
+    }
+
+    #[test]
+    fn prose_references_survive_translation_without_eating_punctuation() {
+        let text = "Apply (12) to (5.1b) in [2, 4–6]. See https://example.org/m?q=2, or a@b.net.";
+        let span = make_test_span(text, 12., 2., 421., 14., 10., 12., false, 0, false, false);
+        let line = make_test_line(vec![span], 12.);
+        let mut p = TextParagraph::new(vec![line.clone()], line.rect, false);
+        p.ensure_read();
+        assert_eq!(p.text(), "Apply {v0} to {v1} in {v2}. See {v3}, or {v4}.");
+        p.translation = Some("将{v0}用于{v1}，见{v2}。链接{v3}或{v4}。".to_owned());
+        assert_eq!(p.restored(), ("将(12)用于(5.1b)，见[2, 4–6]。链接https://example.org/m?q=2或a@b.net。".to_owned(), 0));
+    }
+
+    #[test]
+    fn raised_footnote_number_remains_outside_the_translated_text() {
+        let mut n = make_test_span("12", 10., 2., 17., 9., 7., 8., false, 0, false, false);
+        let text = make_test_span("Note body", 17., 3., 80., 13., 10., 12., false, 0, false, false);
+        let build = |number: Span| {
+            let line = make_test_line(vec![number, text.clone()], 12.);
+            attach_markers(vec![(line.rect, vec![line])]).remove(0).1.remove(0)
+        };
+        let line = build(n.clone());
+        assert_eq!(line.marker.as_ref().unwrap().text, "12");
+        assert_eq!(line.body_rect()[0], 17.);
+        assert_eq!(line.text(), "Note body");
+        n.formula = true;
+        assert!(build(n.clone()).marker.is_none());
+        n.formula = false;
+        n.baseline = 12.;
+        assert!(build(n).marker.is_none());
+    }
+
+    #[test]
+    fn tall_inline_radical_does_not_reuse_the_preceding_lines_prose() {
+        let pdf = fixture_math_pdf();
+        let mut doc = Document::load(&pdf).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let text = PageText::new(&doc, page);
+        let code = pdf_ops::code_fonts(&pdf).unwrap();
+        let mut paragraphs = pick_translatable(read_page(
+            &text, &code, &PageLayout::default(), &structure_elements_map(&doc, page),
+        ));
+        let intro = paragraphs.iter_mut()
+            .find(|p| p.text().starts_with("Each query is compared")).unwrap();
+        let mut regions: Vec<_> = intro.placeholders.iter_mut().filter_map(|h| match h {
+            Placeholder::Region(r) => Some(r),
+            Placeholder::Text(_) => None,
+        }).collect();
+        // The previous line contains "every" directly above the radical.
+        let previous = |g: &interp::Glyph| (g.y - 107.31).abs() < 0.1
+            && (220.0..243.0).contains(&g.x);
+        assert!(text.trace.glyphs.iter().any(previous));
+        isolate_page(&mut doc, page, &mut regions, &text).unwrap();
+        let isolated = PageText::new(&doc, page);
+        assert!(!isolated.trace.glyphs.iter().any(previous), "copied neighboring text");
+        assert!(isolated.trace.glyphs.iter().any(|g| g.code == '√' as u32),
+            "lost the square root when removing neighboring text");
     }
 
     #[test]
@@ -1734,7 +1838,7 @@ mod tests {
             glyphs: HashMap::new(),
         };
 
-        let paras = read_page(&page_text, &HashMap::new(), &[], &HashMap::new());
+        let paras = read_page(&page_text, &HashMap::new(), &PageLayout::default(), &HashMap::new());
         let texts: Vec<&str> = paras.iter().map(|p| p.text()).collect();
         assert_eq!(
             texts,

@@ -19,18 +19,8 @@ pub(super) struct FontFaces {
 
 impl FontFaces {
     pub(super) fn load(lang_out: &str) -> Result<Self, BridgeError> {
-        let region = match lang_out {
-            "zh-TW" => "TW",
-            "zh-HK" => "HK",
-            _ => "CN",
-        };
         let resolve = |serif: bool, bold: bool| -> Result<(PathBuf, String), BridgeError> {
-            let name = format!(
-                "SourceHan{}{}-{}.ttf",
-                if serif { "Serif" } else { "Sans" },
-                region,
-                if bold { "Bold" } else { "Regular" }
-            );
+            let name = crate::engine::desktop::font_name(lang_out, serif, bold);
             let path = assets::font_path(&name);
             if !path.exists() {
                 return Err(BridgeError::Engine(EngineError::new(
@@ -136,6 +126,7 @@ pub(super) fn style_of(paragraph: &TextParagraph) -> (f32, bool, i32) {
     );
     let bold = dominant_key(&spans, |s| s.text.trim().chars().count(), |s| s.bold);
     let colour = dominant_key(&spans, |s| s.text.trim().chars().count(), |s| s.color);
+    let colour = if crate::engine::desktop::options().is_some_and(|o| o.ocr_workaround) { 0 } else { colour };
     ((size_tenth as f32) / 10.0, bold, colour)
 }
 
@@ -428,6 +419,10 @@ pub(super) struct Look {
 }
 
 pub(super) enum PenPart {
+    Prepared {
+        run: typeset::shaping::Run,
+        look: Look,
+    },
     Text {
         text: String,
         x: f32,
@@ -529,6 +524,17 @@ impl Pen {
         )
     }
 
+    fn stamp(&self, x: f32, baseline: f32, size: f32, region: &Region) -> Rect {
+        let scale = size / self.size;
+        let left = x + PAD * size;
+        [
+            left,
+            baseline - (region.baseline - region.rect[1]) * scale,
+            left + (region.rect[2] - region.rect[0]) * scale,
+            baseline + (region.rect[3] - region.baseline) * scale,
+        ]
+    }
+
     pub(super) fn parts(
         &self,
         mut x: f32,
@@ -536,13 +542,41 @@ impl Pen {
         text: &str,
         size: f32,
         regions: &HashMap<char, &Region>,
-    ) -> Vec<PenPart> {
+    ) -> Result<Vec<PenPart>, BridgeError> {
         let own = Look {
             font: Arc::clone(&self.font),
             res_name: self.res_name.clone(),
             colour: self.colour,
             underlined: self.underlined,
         };
+        if let Some(plan) = typeset::shaping::plan(
+            text, &self.font, size, Some(&self.boxes), Some(&self.faces),
+        )? {
+            let look_for = |style: Option<char>| {
+                style.and_then(|c| self.looks.get(&c)).cloned().unwrap_or_else(|| own.clone())
+            };
+            let mut visual = Vec::with_capacity(plan.parts.len());
+            for part in plan.parts {
+                match part {
+                    typeset::shaping::Part::Text(run) => {
+                        visual.push(PenPart::Prepared { look: look_for(run.style), run });
+                    }
+                    typeset::shaping::Part::Formula { x: offset, style, sentinel } => {
+                        let region = regions.get(&sentinel).ok_or_else(|| {
+                            BridgeError::Value("missing inline formula region".to_string())
+                        })?;
+                        visual.push(PenPart::Formula {
+                            sentinel,
+                            x: x + offset,
+                            stamp: self.stamp(x + offset, baseline, size, region),
+                            look: look_for(style),
+                        });
+                    }
+                }
+            }
+            return Ok(visual);
+        }
+
         let mut look = own.clone();
         let mut run = String::new();
         let mut out = Vec::new();
@@ -564,14 +598,7 @@ impl Pen {
             if typeset::marked(ch) {
                 look = self.looks.get(&ch).cloned().unwrap_or_else(|| own.clone());
             } else if let Some(&region) = regions.get(&ch) {
-                let scale = size / self.size;
-                let left = x + PAD * size;
-                let stamp = [
-                    left,
-                    baseline - (region.baseline - region.rect[1]) * scale,
-                    left + (region.rect[2] - region.rect[0]) * scale,
-                    baseline + (region.rect[3] - region.baseline) * scale,
-                ];
+                let stamp = self.stamp(x, baseline, size, region);
                 out.push(PenPart::Formula {
                     sentinel: ch,
                     x,
@@ -588,7 +615,7 @@ impl Pen {
                 look,
             });
         }
-        out
+        Ok(out)
     }
 
     pub(super) fn place(
@@ -605,9 +632,15 @@ impl Pen {
                 x + self.length(text, *size),
                 baseline + INK_BELOW * size,
             ];
-            for part in self.parts(*x, *baseline, text, *size, regions) {
-                if let PenPart::Formula { stamp, .. } = part {
-                    area = non_empty_rect_union(area, stamp);
+            // Layout probes need only the formula extents. Actual writing
+            // propagates errors, including those in a shortened translation.
+            if !regions.is_empty()
+                && let Ok(parts) = self.parts(*x, *baseline, text, *size, regions)
+            {
+                for part in parts {
+                    if let PenPart::Formula { stamp, .. } = part {
+                        area = non_empty_rect_union(area, stamp);
+                    }
                 }
             }
             areas.push(area);
@@ -639,8 +672,15 @@ impl Pen {
             if !(x.is_finite() && baseline.is_finite() && size.is_finite() && *size > 0.0) {
                 continue;
             }
-            for part in self.parts(*x, *baseline, text, *size, &regions) {
+            for part in self.parts(*x, *baseline, text, *size, &regions)? {
                 let (left, right, look) = match part {
+                    PenPart::Prepared { run, look } => {
+                        let (l, r) = run.draw(
+                            ink_canvas, registry, overlays, overlay_page_id,
+                            [*x, *baseline], &look.font, &look.res_name, *size, look.colour,
+                        )?;
+                        (l, r, look)
+                    }
                     PenPart::Text {
                         text: run_text,
                         x: start,
@@ -805,7 +845,8 @@ pub(super) fn place_on_lines(pen: &Pen, paragraph: &TextParagraph, text: &str) -
         .iter()
         .map(|l| l.body_rect()[2])
         .collect();
-    let right_aligned = !init_x1.is_empty() && spread_vals(&init_x1) < 3.0;
+    let right_aligned = typeset::shaping::rtl(text)
+        || (!init_x1.is_empty() && spread_vals(&init_x1) < 3.0);
     let placed_lines: Vec<(f32, f32, String, f32)> = lines
         .iter()
         .zip(pieces)
@@ -911,6 +952,7 @@ pub(super) fn place_in_box(
     let size = pen.size;
     let rect = paragraph.rect();
     let regions = paragraph_regions_map(paragraph);
+    let right_aligned = b.align == Align::Right || typeset::shaping::rtl(text);
     let mut scale = pen.most;
     while scale > MIN_SCALE - 0.01 {
         let wrapped: Vec<String> = match kept {
@@ -932,7 +974,7 @@ pub(super) fn place_in_box(
                 let mut x = if number == 0 { b.first_x } else { b.rest_x };
                 if b.align == Align::Center {
                     x = (rect[0] + rect[2]) * 0.5 - width * 0.5;
-                } else if b.align == Align::Right {
+                } else if right_aligned {
                     x = b.right - width;
                 }
                 placed_lines.push((x, b.top + (number as f32) * b.pitch * scale, piece, size * scale));
@@ -1044,6 +1086,10 @@ impl Layout {
         };
 
         for &idx in translated_indices {
+            // Fail explicitly even when a paragraph would not fit its box.
+            let pen = &layout.pens[&idx];
+            let clean = layout.text_for(idx, &paragraphs[idx]);
+            typeset::shaping::validate(&clean, &pen.font, Some(&pen.boxes), Some(&pen.faces))?;
             if let Some(p) = layout.in_place(idx, paragraphs, None) {
                 layout.placed.insert(idx, p);
             } else {
@@ -1064,8 +1110,14 @@ impl Layout {
 
     pub(super) fn box_of(&self, para_idx: usize, paragraph: &TextParagraph) -> BoxArea {
         let mut align = paragraph_layout(paragraph);
-        if align == Align::Lines {
-            align = Align::Left;
+        if matches!(align, Align::Left | Align::Lines) {
+            align = if paragraph.translation.as_deref().is_some_and(typeset::shaping::has_rtl)
+                && typeset::shaping::rtl(&self.text_for(para_idx, paragraph))
+            {
+                Align::Right
+            } else {
+                Align::Left
+            };
         }
         box_for(
             &self.pens[&para_idx],
@@ -1196,7 +1248,45 @@ impl Layout {
             if b.align == Align::Left && !paragraph.in_cell {
                 b.right = b.right.max(self.room.edge(idx, paragraph));
             }
-            if let Some(placed) = self.in_place(idx, paragraphs, Some(b)) {
+            // A tall equation can intersect the first baseline while the
+            // remaining paragraph box has ample space. Search locally only
+            // after normal wrapping fails. Retain collision and font limits.
+            let mut candidate = self.in_place(idx, paragraphs, Some(b));
+            if candidate.is_none() && !paragraph.in_cell && b.align == Align::Left {
+                for step in 1..=8 {
+                    let delta = (step as f32) * pen.size * 0.25;
+                    for (dx, dy) in [(0., delta), (delta, 0.), (delta, delta)] {
+                        let shifted = BoxArea {
+                            top: b.top + dy, first_x: b.first_x + dx, ..b
+                        };
+                        if shifted.top > shifted.bottom || shifted.first_x + pen.size >= b.right {
+                            continue;
+                        }
+                        if let Some(p) = self.in_place(idx, paragraphs, Some(shifted)) {
+                            candidate = Some(p);
+                            break;
+                        }
+                    }
+                    if candidate.is_some() { break; }
+                }
+            }
+            // A URL or the previous paragraph can occupy the first row
+            // of a hanging indent. Try the intact final row at its own
+            // baseline without crossing a column or touching neighbours.
+            if candidate.is_none() && !paragraph.in_cell && paragraph.lines.len() > 1 {
+                let last = paragraph.lines.last().unwrap();
+                let row = last.body_rect();
+                if row[0] < paragraph.lines[0].body_rect()[0] && row[2] > row[0] + pen.size {
+                    let tail = BoxArea {
+                        align: Align::Left, first_x: row[0], rest_x: row[0], right: row[2],
+                        top: last.baseline, bottom: last.baseline, ..b
+                    };
+                    candidate = self.in_place(idx, paragraphs, Some(tail)).filter(|placed| {
+                        placed.lines.len() == 1 && placed.areas.iter().all(|a| a[0] >= row[0] - 1.0 && a[2] <= row[2] + 1.0)
+                    });
+                }
+            }
+            if let Some(placed) = candidate {
                 self.room.take(idx, &placed);
                 self.placed.insert(idx, placed);
                 self.spread_out += 1;
@@ -1285,3 +1375,125 @@ pub(super) fn lost_placeholders(translation: Option<&str>, placeholder_count: us
     placeholder_count - seen.len()
 }
 
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::*;
+
+    fn paragraph() -> TextParagraph {
+        let rect = [10., 5., 340., 26.];
+        let span = Span {
+            rect,
+            text: "x".to_owned(),
+            font: "Times-Roman".to_owned(),
+            size: 16.,
+            color: 0,
+            bold: false,
+            keep: false,
+            baseline: 21.,
+            cell: -1,
+            formula: false,
+            chars: vec![rect],
+            ink: vec![rect],
+            at: vec![(100, 210, 'x')],
+        };
+        let line = TextLine {
+            rect,
+            marker: None,
+            body: vec![span],
+            baseline: 21.,
+            wrapped: false,
+        };
+        let mut p = TextParagraph::new(vec![line], rect, false);
+        p.placeholders.push(Placeholder::Region(Region {
+            rect: [45., 4., 77., 26.],
+            baseline: 21.,
+            size: 16.,
+            chars: vec![],
+            ink: vec![],
+            at: vec![],
+            rules: vec![],
+            image_rules: vec![],
+            color: [0.; 3],
+        }));
+        p
+    }
+
+    #[test]
+    fn rtl_formula_keeps_its_baseline_and_style_and_aligns_to_the_source_right_edge() {
+        let Some(path) = typeset::shaping::test_font("GoNotoKurrent-Regular.ttf") else {
+            return;
+        };
+        let p = paragraph();
+        let styled = [(
+            '\u{e801}',
+            path.as_path(),
+            "fb".to_string(),
+            [0., 0., 1.],
+            true,
+        )];
+        let pen = Pen::new(
+            &path,
+            "f".to_owned(),
+            [0.; 3],
+            16.,
+            &p,
+            &styled,
+            false,
+            None,
+        )
+        .unwrap();
+        let text = "שלום \u{e801}\u{e000}\u{e800} السلام";
+        let regions = paragraph_regions_map(&p);
+        let parts = pen.parts(10., 41., text, 8., &regions).unwrap();
+        let mut stamps = Vec::new();
+        for part in parts {
+            if let PenPart::Formula { stamp, look, x, .. } = part {
+                assert!(look.underlined);
+                assert_eq!(look.colour, [0., 0., 1.]);
+                assert_eq!(stamp[0], x + 8. * PAD);
+                assert!((stamp[2] - stamp[0] - 16.).abs() < 0.001);
+                assert_eq!([stamp[1], stamp[3]], [32.5, 43.5]);
+                // Arabic is the logical suffix and the visual prefix.
+                assert!((x - 10. - pen.length(" السلام", 8.)).abs() < 0.001);
+                stamps.push(stamp);
+            }
+        }
+        assert_eq!(stamps.len(), 1);
+        let b = box_for(&pen, &p, Align::Left, 340., 240.);
+        let placed = place_in_box(&pen, &p, text, &b, |_| true, None).unwrap();
+        assert_eq!(placed.lines.len(), 1);
+        assert!((placed.areas[0][2] - 340.).abs() < 0.001);
+        let on_lines = place_on_lines(&pen, &p, text).unwrap();
+        assert!((on_lines.areas[0][2] - 340.).abs() < 0.001);
+    }
+
+    #[test]
+    fn chinese_equation_preserves_the_original_unshaped_formula_path() {
+        let Some(path) = typeset::shaping::test_font("SourceHanSansCN-Regular.ttf") else {
+            return;
+        };
+        let p = paragraph();
+        let pen = Pen::new(&path, "f".to_owned(), [0.; 3], 16., &p, &[], false, None).unwrap();
+        let regions = paragraph_regions_map(&p);
+        let text = "根据公式 \u{e000} 可知。";
+        let parts = pen.parts(10., 21., text, 16., &regions).unwrap();
+        assert!(matches!(
+            parts.as_slice(),
+            [
+                PenPart::Text { .. },
+                PenPart::Formula { .. },
+                PenPart::Text { .. }
+            ]
+        ));
+        let PenPart::Formula { stamp, .. } = parts[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            stamp[0],
+            10. + pen.font.text_length("根据公式 ", 16.) + PAD * 16.
+        );
+        assert_eq!([stamp[1], stamp[3]], [4., 26.]);
+        assert!((stamp[2] - stamp[0] - 32.).abs() < 0.001);
+    }
+}

@@ -35,7 +35,7 @@ where
     f()
 }
 
-fn notify_dispatched(at: Instant) {
+pub fn notify_dispatched(at: Instant) {
     DISPATCH_OBSERVER.with(|slot| {
         if let Some(cb) = slot.borrow_mut().as_mut() {
             cb(at);
@@ -141,7 +141,7 @@ fn parse_retry_after_values(retry_after_ms: Option<&str>, retry_after: Option<&s
 /// Using a separate runtime + `spawn` + `sync_channel` guarantees `OpenAiTranslator` can be called
 /// safely from plain OS worker threads, Rayon pools, or inside another Tokio runtime without ever
 /// triggering Tokio's "Cannot start a runtime from within a runtime" panic.
-fn shared_http_runtime() -> &'static tokio::runtime::Runtime {
+pub(super) fn shared_http_runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         let workers = std::thread::available_parallelism()
@@ -689,6 +689,9 @@ pub type ResponseHook = Arc<dyn Fn(u16, Option<f64>) + Send + Sync>;
 
 /// Abstract translation backend consumed by `own_engine`, `review`, and tests.
 pub trait TranslatorBackend: Send + Sync {
+    fn llm_translate_terms(&self, prompt: &str, ignore_cache: bool) -> Result<String, EngineError> {
+        self.llm_translate(prompt, ignore_cache, true)
+    }
     fn lang_out(&self) -> &str;
     fn supports_prompt(&self) -> bool;
     fn set_max_qps(&self, qps: u32);
@@ -2191,4 +2194,10 @@ mod tests {
         assert!(fast_plain.get("reasoning_effort").is_none());
         assert!(fast_plain.get("thinking").is_none());
     }
+}
+
+// A desktop worker runs exactly one job. The host owns retries, limits and logging.
+pub static INCOMPLETE_TERMS: AtomicBool = AtomicBool::new(false);
+pub fn is_desktop() -> bool {
+    super::desktop::options().is_some()
 }

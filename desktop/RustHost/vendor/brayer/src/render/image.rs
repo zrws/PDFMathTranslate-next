@@ -57,16 +57,9 @@ pub fn decode_image_xobject(
     fill_rgb: [f32; 3],
     fill_alpha: f32,
 ) -> Result<Option<Pixmap>, RenderError> {
-    decode_image_impl(
-        doc,
-        &stream.dict,
-        &stream.content,
-        resources,
-        fill_rgb,
-        fill_alpha,
-        false,
-        0,
-    )
+    stream.content.visit(|bytes| {
+        decode_image_impl(doc, &stream.dict, bytes, resources, fill_rgb, fill_alpha, false, 0)
+    })
 }
 
 /// Decodes a PDF inline image (`BI` .. `ID` .. `EI`), expanding abbreviated dictionary keys,
@@ -1170,7 +1163,7 @@ fn decode_soft_mask(
         return Ok(None);
     };
 
-    let decoded = run_filter_pipeline(doc, &stream.dict, &stream.content, sm_w, sm_h)?;
+    let decoded = stream.content.visit(|data| run_filter_pipeline(doc, &stream.dict, data, sm_w, sm_h))?;
     let width = decoded.width;
     let height = decoded.height;
     validate_hard_dimensions(width, height)?;
@@ -1248,7 +1241,7 @@ fn decode_explicit_mask(
         return Ok(None);
     };
 
-    let decoded = run_filter_pipeline(doc, &stream.dict, &stream.content, mw, mh)?;
+    let decoded = stream.content.visit(|data| run_filter_pipeline(doc, &stream.dict, data, mw, mh))?;
     let width = decoded.width;
     let height = decoded.height;
     validate_hard_dimensions(width, height)?;

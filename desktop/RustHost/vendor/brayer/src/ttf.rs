@@ -1,11 +1,11 @@
 //! [INPUT]: depends on ttf_parser, subsetter, and sha2; depends on crate::pdf::{filter, Dictionary, Document, Object, ObjectId, PdfError, Stream}
-//! [OUTPUT]: provides FontFace (TrueType metrics and cmap/variation lookup), FontRegistry (Scheme B shared Type0/CIDFontType2 embedding, Flate CIDToGIDMap, deterministic subsetting, frequency-based ToUnicode, and Base-14 Helvetica), is_variation_selector, and encode_winansi
+//! [OUTPUT]: provides FontFace (TrueType metrics and cmap/variation lookup), FontRegistry (Scheme B shared Type0/CIDFontType2 embedding, Flate CIDToGIDMap, deterministic subsetting, frequency-based or shaped-cluster ToUnicode, and Base-14 Helvetica), is_variation_selector, and encode_winansi
 //! [POS]: TrueType font metrics, PDF Type0 embedding, and deterministic subsetting layer of engine-native; replaces PyMuPDF font measurement and subsetting for canvas.rs and downstream native engines
 //! [PROTOCOL]: Update this header on change, then check ../README.md
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -14,6 +14,9 @@ use ttf_parser::cmap::{self, GlyphVariationResult};
 use ttf_parser::{Face, GlyphId, name_id};
 
 use crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError, Stream, filter};
+
+mod shaped;
+pub(crate) use shaped::Coverage;
 
 const DEFAULT_CID_WIDTH: i64 = 1000;
 const DEFAULT_CAP_HEIGHT: i64 = 700;
@@ -109,6 +112,7 @@ fn font_err(message: impl Into<String>) -> PdfError {
 /// A validated TrueType (`glyf`) font face with PyMuPDF-compatible metrics and zero-copy cmap lookup.
 #[derive(Debug, Clone)]
 pub struct FontFace {
+    source: Option<PathBuf>,
     bytes: Arc<[u8]>,
     units_per_em: u16,
     num_glyphs: u16,
@@ -125,8 +129,22 @@ pub struct FontFace {
 impl FontFace {
     /// Loads and validates a TrueType (`glyf`) font file from disk.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, PdfError> {
-        let data = std::fs::read(path)?;
-        Self::from_bytes(Arc::from(data))
+        let path = path.as_ref();
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len())
+            .map_err(|_| font_err("TrueType font is too large for this platform"))?;
+        // Read directly into shared storage. Turning a full Vec into Arc<[u8]>
+        // temporarily doubles the resident size of a large CJK font.
+        let mut data: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+        file.read_exact(Arc::get_mut(&mut data).expect("fresh font allocation"))?;
+        let mut face = Self::from_bytes(data)?;
+        face.source = Some(path.to_path_buf());
+        Ok(face)
+    }
+
+    pub(crate) fn source(&self) -> Option<&Path> {
+        self.source.as_deref()
     }
 
     /// Parses and validates a TrueType (`glyf`) font from an in-memory byte buffer.
@@ -170,6 +188,7 @@ impl FontFace {
         let cmap_range = find_sfnt_table(&bytes, b"cmap");
 
         Ok(FontFace {
+            source: None,
             bytes,
             units_per_em,
             num_glyphs,
@@ -473,6 +492,7 @@ fn sanitize_pdf_name(raw: &str) -> String {
 // ============================================================================
 
 struct RegisteredFont {
+    shaped: Option<Box<shaped::ShapedCids>>,
     face: Arc<FontFace>,
     type0_id: ObjectId,
     cidfont_id: ObjectId,
@@ -507,6 +527,7 @@ impl RegisteredFont {
         let next_synthetic_cid = face.num_glyphs();
 
         RegisteredFont {
+            shaped: None,
             face,
             type0_id,
             cidfont_id,
@@ -847,22 +868,30 @@ fn emit_registered_font(
     doc.set_object(entry.fontfile_id, Stream::new(fontfile_dict, compressed_ttf));
 
     // 5. Flate-compressed /CIDToGIDMap stream (big-endian u16 per CID 0..=max_cid).
-    let max_real_cid = sorted_gids.last().copied().unwrap_or(0);
-    let max_syn_cid = entry.synthetic_cids.keys().next_back().copied().unwrap_or(0);
-    let max_cid = max_real_cid.max(max_syn_cid);
-    let mut cid_to_gid_raw = vec![0u8; (usize::from(max_cid) + 1) * 2];
-    for &orig_gid in &sorted_gids {
-        let new_gid = remapper.get(orig_gid).unwrap_or(0);
-        let pos = usize::from(orig_gid) * 2;
-        cid_to_gid_raw[pos..pos + 2].copy_from_slice(&new_gid.to_be_bytes());
-    }
+    let cid_to_gid_raw = if let Some(shaped) = &entry.shaped {
+        shaped.cid_map(&remapper)?
+    } else {
+        let max_real_cid = sorted_gids.last().copied().unwrap_or(0);
+        let max_syn_cid = entry.synthetic_cids.keys().next_back().copied().unwrap_or(0);
+        let max_cid = max_real_cid.max(max_syn_cid);
+        let mut cid_to_gid_raw = vec![0u8; (usize::from(max_cid) + 1) * 2];
+        for &orig_gid in &sorted_gids {
+            let new_gid = remapper.get(orig_gid).unwrap_or(0);
+            let pos = usize::from(orig_gid) * 2;
+            cid_to_gid_raw[pos..pos + 2].copy_from_slice(&new_gid.to_be_bytes());
+        }
+        cid_to_gid_raw
+    };
     let compressed_cidmap = filter::encode_flate(&cid_to_gid_raw)?;
     let mut cidmap_dict = Dictionary::new();
     cidmap_dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
     doc.set_object(entry.cidtogid_id, Stream::new(cidmap_dict, compressed_cidmap));
 
     // 6. Compact /W array: consecutive CIDs grouped as `start [w0 w1 ...]`.
-    let w_array = build_widths_array(face, &sorted_gids, &entry.synthetic_cids);
+    let w_array = match &entry.shaped {
+        Some(shaped) => shaped.widths(),
+        None => build_widths_array(face, &sorted_gids, &entry.synthetic_cids),
+    };
     doc.set_object(entry.widths_id, Object::Array(w_array));
 
     // 7. /FontDescriptor dictionary with finite-float validation.
@@ -920,7 +949,10 @@ fn emit_registered_font(
     doc.set_object(entry.cidfont_id, cidfont);
 
     // 9. Flate-compressed /ToUnicode CMap stream.
-    let tounicode_raw = build_tounicode_cmap(&entry.char_counts, &entry.synthetic_cids);
+    let tounicode_raw = match &entry.shaped {
+        Some(shaped) => shaped.to_unicode(),
+        None => build_tounicode_cmap(&entry.char_counts, &entry.synthetic_cids),
+    };
     let compressed_tounicode = filter::encode_flate(&tounicode_raw)?;
     let mut tounicode_dict = Dictionary::new();
     tounicode_dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
@@ -1049,6 +1081,10 @@ fn build_tounicode_cmap(
         })
         .collect();
 
+    cmap_entries(&entries)
+}
+
+fn cmap_entries(entries: &[String]) -> Vec<u8> {
     let mut body = String::with_capacity(CMAP_HEAD.len() + CMAP_TAIL.len() + entries.len() * 16);
     body.push_str(CMAP_HEAD);
     for chunk in entries.chunks(MAX_BFCHAR_BLOCK) {

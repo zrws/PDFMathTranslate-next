@@ -1,5 +1,5 @@
 //! [INPUT]: depends on std::collections::{HashMap, HashSet}; depends on crate::content and crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError}
-//! [OUTPUT]: provides PageCanvas, PathItem, PathStyle, format_num, and parse_pdf_dashes
+//! [OUTPUT]: provides PageCanvas with positioned OpenType glyph drawing, PathItem, PathStyle, format_num, and parse_pdf_dashes
 //! [POS]: top-down pure-Rust PDF vector and text drawing layer replacing PyMuPDF Shape, draw_rect, and insert_text
 //! [PROTOCOL]: Update this header on change, then check ../README.md
 
@@ -494,6 +494,61 @@ impl PageCanvas {
         render_mode: u8,
     ) -> Result<(), PdfError> {
         self.draw_text_inner(baseline_origin, pdf_font_name, encoded_cids, size, rgb, render_mode, true)
+    }
+
+    /// Draw already shaped glyphs at their individual offsets from the
+    /// baseline. Positive y offsets move upwards in font coordinates. Keep
+    /// replacement text available to readers that understand marked content.
+    pub(crate) fn draw_positioned_glyphs(
+        &mut self,
+        baseline: [f32; 2],
+        font: &str,
+        glyphs: &[(u16, f32, f32)],
+        logical: Option<&str>,
+        size: f32,
+        rgb: [f32; 3],
+    ) -> Result<(), PdfError> {
+        if glyphs.is_empty() {
+            return Ok(());
+        }
+        if font.is_empty() || !size.is_finite() || size <= 0.0 {
+            return Err(PdfError::Syntax {
+                offset: 0,
+                message: "invalid font or size for shaped text".into(),
+            });
+        }
+        let rgb = validate_rgb(rgb, "text RGB")?;
+        let mut local = Vec::with_capacity(glyphs.len() * 44 + 96);
+        local.extend_from_slice(b"q ");
+        if let Some(logical) = logical {
+            local.extend_from_slice(b"/Span << /ActualText <FEFF");
+            for word in logical.encode_utf16() {
+                let _ = write!(local, "{word:04X}");
+            }
+            local.extend_from_slice(b"> >> BDC ");
+        }
+        local.extend_from_slice(b"BT ");
+        write_pdf_name(&mut local, font.as_bytes());
+        local.push(b' ');
+        push_num(&mut local, size)?;
+        local.extend_from_slice(b" Tf ");
+        for component in rgb {
+            push_num(&mut local, component)?;
+            local.push(b' ');
+        }
+        local.extend_from_slice(b"rg ");
+        for &(cid, dx, dy) in glyphs {
+            let point = self.to_pdf_point([baseline[0] + dx, baseline[1] - dy])?;
+            local.extend_from_slice(b"1 0 0 1 ");
+            push_num(&mut local, point[0])?;
+            local.push(b' ');
+            push_num(&mut local, point[1])?;
+            let _ = write!(local, " Tm <{cid:04X}> Tj ");
+        }
+        local.extend_from_slice(if logical.is_some() { b"ET EMC Q\n" } else { b"ET Q\n" });
+        self.record_font(font);
+        self.buf.extend_from_slice(&local);
+        Ok(())
     }
 
     /// Draws single-byte font text (e.g. WinAnsi Standard-14 `/Helvetica`) at top-down `baseline_origin`,

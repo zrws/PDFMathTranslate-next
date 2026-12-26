@@ -3,6 +3,8 @@
 //! [POS]: module root for `text_engine/` holding shared constants, Unicode tables, geometry helpers, domain structs, and `PageText`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
+mod decorations;
+use decorations::PageLayout;
 mod extract;
 #[allow(unused_imports)]
 use extract::*;
@@ -61,7 +63,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 35;
+pub const VERSION: u32 = 37;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[
@@ -290,7 +292,19 @@ fn is_formula_image_rule(line: Rect, region: &Region) -> bool {
 
 fn identifier_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b").expect("identifier regex"))
+    // Keep numeric equation references and citation ranges intact, even
+    // in proportional prose. A general translator can normalize or repeat
+    // their numbers. Do not include sentence punctuation in a URL.
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i:\b(?:https?://|www\.)[a-z0-9._~!$&'*+,;=:@/?%#-]*[a-z0-9_~/#%+=-])",
+            r"|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+            r"|\([0-9]{1,4}(?:\.[0-9]{1,4}){0,3}[a-z]?\)",
+            r"|\[[0-9]{1,5}(?:\s*[,;–—-]\s*[0-9]{1,5})*\]",
+            r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b",
+        ))
+        .expect("identifier regex")
+    })
 }
 
 fn placeholder_re() -> &'static Regex {
@@ -696,7 +710,11 @@ impl Region {
                 main = s;
             }
         }
-        let base = baseline.unwrap_or(main.baseline);
+        let base = if crate::engine::desktop::options().is_some_and(|o| !o.formula_offset) {
+            main.baseline
+        } else {
+            baseline.unwrap_or(main.baseline)
+        };
         let mut rect = clip_ink(union_rects(&inks));
         // Bound against the full envelope of span baselines so multi-line inline fractions and
         // piecewise expressions keep their numerators, denominators, and lower branches unclipped
@@ -846,17 +864,12 @@ impl TextParagraph {
         rect
     }
 
-    fn hold(&mut self, value: Placeholder) -> String {
-        self.placeholders.push(value);
-        format!("{{v{}}}", self.placeholders.len() - 1)
-    }
-
     fn ensure_read(&mut self) -> &Reading {
         if self.reading.is_some() {
             return self.reading.as_ref().unwrap();
         }
         let (_, bold, colour) = style_of(self);
-        let mut words: Vec<GlyphKey> = Vec::new();
+        let (mut word_chars, mut underlined_count) = (0usize, 0usize);
         for line in &self.lines {
             for span in &line.body {
                 if span.formula {
@@ -864,15 +877,23 @@ impl TextParagraph {
                 }
                 for (ch, &key) in span.text.chars().zip(&span.at) {
                     if !ch.is_whitespace() {
-                        words.push(key);
+                        word_chars += 1;
+                        underlined_count += usize::from(self.underlined.contains(&key));
                     }
                 }
             }
         }
-        let underlined_count = words.iter().filter(|k| self.underlined.contains(k)).count();
-        let whole = !words.is_empty() && (underlined_count as f64) >= UNDERLINED * (words.len() as f64);
+        let whole = word_chars > 0 && underlined_count as f64 >= UNDERLINED * word_chars as f64;
 
+        let mut hold = |value| {
+            self.placeholders.push(value);
+            format!("{{v{}}}", self.placeholders.len() - 1)
+        };
         let make_style = |span: &Span, underlined: bool| -> Style {
+            if let Some(options) = crate::engine::desktop::options() {
+                if !options.rich_text { return (bold, colour, false); }
+                if options.ocr_workaround { return (span.bold, 0, underlined); }
+            }
             (
                 span.bold,
                 if near_colour(span.color, colour) {
@@ -885,8 +906,7 @@ impl TextParagraph {
         };
 
         let mut runs: Vec<(String, Option<Style>)> = Vec::new();
-        let lines_snapshot = self.lines.clone();
-        for line in &lines_snapshot {
+        for line in &self.lines {
             let mut parts: Vec<(String, Option<Style>)> = Vec::new();
             let prose: Vec<f32> = line
                 .body
@@ -909,37 +929,31 @@ impl TextParagraph {
                 }
                 let group = &line.body[start_idx..idx];
                 if is_formula {
-                    let holder = self.hold(Placeholder::Region(Region::of(group, baseline)));
+                    let holder = hold(Placeholder::Region(Region::of(group, baseline)));
                     parts.push((format!(" {holder} "), None));
                     continue;
                 }
                 for span in group {
                     if span.keep {
                         let underlined = span.at.iter().any(|k| self.underlined.contains(k));
-                        let holder = self.hold(Placeholder::Text(span.text.trim().to_string()));
+                        let holder = hold(Placeholder::Text(span.text.trim().to_string()));
                         parts.push((holder, Some(make_style(span, underlined))));
                         continue;
                     }
-                    let pairs: Vec<(char, GlyphKey)> =
-                        span.text.chars().zip(span.at.iter().copied()).collect();
-                    let mut p = 0usize;
-                    while p < pairs.len() {
-                        let ul = self.underlined.contains(&pairs[p].1);
+                    let mut pairs = span.text.chars().zip(&span.at).peekable();
+                    while let Some(&(_, first)) = pairs.peek() {
+                        let ul = self.underlined.contains(first);
                         let mut piece = String::new();
-                        while p < pairs.len() && self.underlined.contains(&pairs[p].1) == ul {
-                            let ch = pairs[p].0;
-                            if is_undrawable_char(ch) {
-                                piece.push(' ');
-                            } else {
-                                piece.push(ch);
-                            }
-                            p += 1;
+                        while let Some((ch, _)) =
+                            pairs.next_if(|(_, key)| self.underlined.contains(key) == ul)
+                        {
+                            piece.push(if is_undrawable_char(ch) { ' ' } else { ch });
                         }
                         let mut held = String::with_capacity(piece.len());
                         let mut last = 0usize;
                         for m in identifier_re().find_iter(&piece) {
                             held.push_str(&piece[last..m.start()]);
-                            let h = self.hold(Placeholder::Text(m.as_str().to_string()));
+                            let h = hold(Placeholder::Text(m.as_str().to_string()));
                             held.push_str(&h);
                             last = m.end();
                         }
@@ -1069,6 +1083,7 @@ impl TextParagraph {
     }
 
     fn styled(&self) -> &str {
+        if crate::engine::desktop::options().is_some_and(|o| !o.rich_text) { return self.text(); }
         &self.reading.as_ref().expect("ensure_read called").styled
     }
 
@@ -1082,6 +1097,10 @@ impl TextParagraph {
 
     fn translatable(&self) -> bool {
         let stripped = placeholder_re().replace_all(self.text(), "");
+        if let Some(job) = crate::engine::desktop::options() {
+            if self.text().trim().chars().count() < job.min_length { return false; }
+            return stripped.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2;
+        }
         latin_word_re().is_match(&stripped)
     }
 

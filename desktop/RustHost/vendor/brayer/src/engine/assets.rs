@@ -37,7 +37,7 @@ pub const OCR_MODELS: [&str; 3] = [
 
 /// Asset cache root: `~/.cache/brayer`.
 pub fn cache_dir() -> PathBuf {
-    home_dir().join(".cache").join("brayer")
+    home_dir().join(".cache").join("babeldoc")
 }
 
 /// Legacy asset cache root from pre-split releases: `~/.cache/babeldoc`.

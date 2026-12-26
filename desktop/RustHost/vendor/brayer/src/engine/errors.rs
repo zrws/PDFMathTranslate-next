@@ -189,6 +189,9 @@ impl From<crate::vision::VisionError> for BridgeError {
 
 /// Resolves the user's home directory matching Python's `Path.home()` on macOS and Windows.
 pub fn home_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("PDF2ZH_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return path;
+    }
     #[cfg(windows)]
     {
         if let Some(p) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {

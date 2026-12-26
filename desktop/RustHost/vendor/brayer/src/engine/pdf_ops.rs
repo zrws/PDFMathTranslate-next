@@ -516,7 +516,7 @@ where
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
-        .min(max_threads)
+        .min(crate::engine::desktop::threads(max_threads))
         .min(items.len());
     if workers <= 1 || items.len() <= 2 {
         return items.iter().map(&f).collect();
@@ -555,7 +555,7 @@ pub fn load_shared_doc(pdf: &Path) -> Result<Arc<Document>, BridgeError> {
     Ok(Arc::new(load_pdf(pdf)?))
 }
 
-fn load_pdf(pdf: &Path) -> Result<Document, BridgeError> {
+pub fn load_pdf(pdf: &Path) -> Result<Document, BridgeError> {
     if !pdf.is_file() {
         return Err(BridgeError::FileNotFound(format!("no such PDF: {}", pdf.display())));
     }
@@ -1271,22 +1271,47 @@ pub fn upright_copy(pdf: &Path, target: &Path) -> Result<Option<PathBuf>, Bridge
 /// avoids re-tracing every page separately for `image_pages` and `code_fonts`.
 #[derive(Debug, Clone, Default)]
 pub struct DocPreScan {
+    /// Temporary turns used to read sideways/upsidedown content. Invert these
+    /// on both halves after typesetting to preserve the input's displayed size.
+    pub turns: HashMap<usize, i64>,
     pub image_pages: HashSet<usize>,
     pub code_fonts: HashMap<String, bool>,
 }
 
+/// All bounded page groups in a document job share the same immutable
+/// page tree and code-font classification. Bind the index to its document so
+/// a driver cannot accidentally use page IDs from a different PDF.
+pub struct IndexedSource {
+    pub(crate) doc: Arc<Document>,
+    pub(crate) pages: Arc<Vec<ObjectId>>,
+    pub(crate) code: Arc<HashMap<String, bool>>,
+}
+
+impl IndexedSource {
+    pub fn new(doc: Arc<Document>, code: HashMap<String, bool>) -> Self {
+        let pages = Arc::new(doc.get_pages().into_values().collect());
+        Self { doc, pages, code: Arc::new(code) }
+    }
+}
+
+type FontCounts = HashMap<String, (usize, usize)>;
+
 fn prescan_page(
     doc: &Document,
-    number: usize,
     page_id: ObjectId,
-) -> (i64, bool, HashMap<String, usize>, HashMap<String, usize>) {
+    observer: Option<&(dyn Fn(&interp::Trace) + Sync)>,
+) -> (i64, bool, FontCounts) {
     let trace = trace_page(doc, page_id);
+    if let Some(observe) = observer {
+        observe(&trace);
+    }
     let blocks = blocks_from_trace(&trace);
 
     // 1) Sideways turn detection.
     let mut up = 0usize;
     let mut down = 0usize;
     let mut across = 0usize;
+    let mut upside_down = 0usize;
     for block in &blocks {
         for line in &block.lines {
             if !(line.dir.0.is_finite() && line.dir.1.is_finite()) {
@@ -1303,12 +1328,26 @@ fn prescan_page(
                 (0, -1) => up += count,
                 (0, 1) => down += count,
                 (1, 0) => across += count,
+                (-1, 0) => upside_down += count,
                 _ => {}
             }
         }
     }
-    let (turn_dir, most) = if up >= down { (90i64, up) } else { (270i64, down) };
-    let turn = if most >= SIDEWAYS_CHARS && most > 2 * across {
+    let (turn_dir, most) = if upside_down > up.max(down) {
+        (180, upside_down)
+    } else if up >= down {
+        (90, up)
+    } else {
+        (270, down)
+    };
+    // A short landscape page can contain just one line. Ignore isolated
+    // vertical labels on ordinary pages, but recognize a dominant text axis.
+    let threshold = if across == 0 {
+        super::desktop::options().map_or(SIDEWAYS_CHARS, |job| job.min_length.clamp(2, SIDEWAYS_CHARS))
+    } else {
+        SIDEWAYS_CHARS
+    };
+    let turn = if most >= threshold && most > 2 * across {
         turn_dir
     } else {
         0
@@ -1352,8 +1391,7 @@ fn prescan_page(
     };
 
     // 3) Monospace code-font statistics.
-    let mut lines: HashMap<String, usize> = HashMap::new();
-    let mut code: HashMap<String, usize> = HashMap::new();
+    let mut counts = FontCounts::new();
     for block in &blocks {
         for line in &block.lines {
             let mut per_font: HashMap<&str, String> = HashMap::new();
@@ -1366,8 +1404,7 @@ fn prescan_page(
                 }
             }
             for (font, raw_text) in per_font {
-                let line_count = lines.entry(font.to_string()).or_insert(0);
-                let code_count = code.entry(font.to_string()).or_insert(0);
+                let (line_count, code_count) = counts.entry(font.to_string()).or_default();
                 let text = normalize_whitespace(&raw_text);
                 if text.chars().filter(|ch| ch.is_alphabetic()).count() < 2 {
                     continue;
@@ -1379,35 +1416,93 @@ fn prescan_page(
             }
         }
     }
-    let _ = number;
-    (turn, is_image_page, lines, code)
+    (turn, is_image_page, counts)
 }
 
-fn finalize_code_fonts(
-    per_page: impl IntoIterator<Item = (HashMap<String, usize>, HashMap<String, usize>)>,
-) -> HashMap<String, bool> {
-    let mut lines: HashMap<String, usize> = HashMap::new();
-    let mut code: HashMap<String, usize> = HashMap::new();
-    for (p_lines, p_code) in per_page {
-        for (font, cnt) in p_lines {
-            *lines.entry(font).or_insert(0) += cnt;
+fn finalize_code_fonts(counts: FontCounts) -> HashMap<String, bool> {
+    counts.into_iter().map(|(font, (total, code))| {
+        let is_code = if total > 0 {
+            (code as f64 / total as f64) > MONO_PROSE_MAX_CODE_SHARE
+        } else {
+            is_formula_font(&font, None)
+        };
+        (font, is_code)
+    }).collect()
+}
+
+/// Normalize rotations for page composition, then trace only the pages requested
+/// by the user. A desktop job reuses this in-memory document for the whole job.
+pub fn prepare_pages(
+    doc: &mut Document,
+    selected: Option<&[usize]>,
+) -> Result<(bool, DocPreScan), BridgeError> {
+    prepare_pages_with_observer(doc, selected, None)
+}
+
+/// Observe the source trace once per selected page. The optional callback is
+/// invoked before any orientation retry, while the scan still owns the glyphs.
+pub fn prepare_pages_with_observer(
+    doc: &mut Document,
+    selected: Option<&[usize]>,
+    observer: Option<&(dyn Fn(&interp::Trace) + Sync)>,
+) -> Result<(bool, DocPreScan), BridgeError> {
+    let cancelled = || {
+        if super::desktop::options().is_some_and(|job| job.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
+            Err(BridgeError::Cancelled)
+        } else {
+            Ok(())
         }
-        for (font, cnt) in p_code {
-            *code.entry(font).or_insert(0) += cnt;
+    };
+    let page_ids: Vec<_> = doc.get_pages().into_values().collect();
+    let mut changed = false;
+    for &id in &page_ids {
+        cancelled()?;
+        if interp::page_box(doc, id).1 != 0 {
+            edit::remove_rotation(doc, id)?;
+            changed = true;
         }
     }
-    lines
-        .into_iter()
-        .map(|(font, count)| {
-            let is_code = if count > 0 {
-                let c = code.get(&font).copied().unwrap_or(0);
-                (c as f64 / count as f64) > MONO_PROSE_MAX_CODE_SHARE
-            } else {
-                is_formula_font(&font, None)
-            };
-            (font, is_code)
-        })
-        .collect()
+    let numbered = if let Some(numbers) = selected {
+        numbers.iter().map(|&n| {
+            page_ids.get(n.wrapping_sub(1)).map(|&id| (n, id))
+                .ok_or_else(|| BridgeError::PageRange(format!("invalid page {n}")))
+        }).collect::<Result<Vec<_>, _>>()?
+    } else {
+        page_ids.iter().enumerate().map(|(i, &id)| (i + 1, id)).collect()
+    };
+    let mut image_pages = HashSet::new();
+    let mut font_stats = FontCounts::new();
+    let mut turns = HashMap::new();
+    // Drop individual page traces before starting the next bounded batch.
+    for batch in numbered.chunks(64) {
+        let scanned = par_map_bounded(batch, MAX_TRACE_WORKERS, |&(_, id)| {
+            cancelled().map(|()| prescan_page(doc, id, observer))
+        });
+        for (&(num, id), scan) in batch.iter().zip(scanned) {
+            cancelled()?;
+            let mut stats = scan?;
+            if stats.0 != 0 {
+                turns.insert(num, stats.0);
+                edit::rotate_and_bake(doc, id, stats.0)?;
+                changed = true;
+                stats = prescan_page(doc, id, None);
+            }
+            if stats.1 {
+                image_pages.insert(num);
+            }
+            // Merge now, rather than retaining one statistics map per page.
+            for (name, (lines, code)) in stats.2 {
+                let counts = font_stats.entry(name).or_default();
+                counts.0 += lines;
+                counts.1 += code;
+            }
+        }
+    }
+    Ok((changed, DocPreScan {
+        turns,
+        image_pages,
+        code_fonts: finalize_code_fonts(font_stats),
+    }))
 }
 
 /// Loads `pdf` once, normalizes any `/Rotate` or sideways pages, and returns
@@ -1418,55 +1513,7 @@ pub fn upright_copy_or_load_with_prescan(
     target: &Path,
 ) -> Result<(PathBuf, Arc<Document>, DocPreScan), BridgeError> {
     let mut doc = load_pdf(pdf)?;
-    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
-    let mut changed = false;
-
-    for &page_id in &page_ids {
-        let (_, rot) = interp::page_box(&doc, page_id);
-        if rot != 0 {
-            edit::remove_rotation(&mut doc, page_id)?;
-            changed = true;
-        }
-    }
-
-    let numbered: Vec<(usize, ObjectId)> = page_ids
-        .iter()
-        .enumerate()
-        .map(|(i, &pid)| (i + 1, pid))
-        .collect();
-    let scanned = par_map_bounded(&numbered, MAX_TRACE_WORKERS, |&(num, pid)| {
-        prescan_page(&doc, num, pid)
-    });
-
-    let mut sideways_changed = false;
-    let mut image_pages = HashSet::new();
-    let mut font_stats = Vec::with_capacity(scanned.len());
-    for ((num, page_id), (turn, is_img, p_lines, p_code)) in numbered.into_iter().zip(scanned) {
-        if turn != 0 {
-            edit::rotate_and_bake(&mut doc, page_id, turn)?;
-            changed = true;
-            sideways_changed = true;
-        }
-        if is_img {
-            image_pages.insert(num);
-        }
-        font_stats.push((p_lines, p_code));
-    }
-
-    let prescan = if sideways_changed {
-        // Sideways pages were rotated in place; recompute image_pages/code_fonts on the upright doc.
-        let img = image_pages_doc(&doc, None).into_iter().collect();
-        let cf = code_fonts_from_doc(&doc);
-        DocPreScan {
-            image_pages: img,
-            code_fonts: cf,
-        }
-    } else {
-        DocPreScan {
-            image_pages,
-            code_fonts: finalize_code_fonts(font_stats),
-        }
-    };
+    let (changed, prescan) = prepare_pages(&mut doc, None)?;
 
     if !changed {
         return Ok((pdf.to_path_buf(), Arc::new(doc), prescan));

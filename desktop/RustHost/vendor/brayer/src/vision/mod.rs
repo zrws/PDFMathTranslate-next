@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ort::environment::Environment;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use ort::ep::ExecutionProvider;
 use sha2::{Digest, Sha256};
 

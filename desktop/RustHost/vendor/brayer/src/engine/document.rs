@@ -927,7 +927,8 @@ fn run_document_with_backend(
         ),
     );
     report.insert("kept_lines".to_string(), json!(kept_list.len()));
-    report.insert("unplaced_lines".to_string(), json!(unplaced_list.len()));
+    // Quality samples omit short fragments such as individual words.
+    report.insert("unplaced_lines".to_string(), json!(unplaced.values().map(HashSet::len).sum::<usize>()));
     report.insert(
         "unplaced_samples".to_string(),
         json!(sample_pairs(&unplaced_list)),

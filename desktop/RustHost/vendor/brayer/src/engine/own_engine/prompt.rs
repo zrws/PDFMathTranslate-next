@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*` templates and `crate::engine::glossary`
-//! [OUTPUT]: provides `batch_prompt_parts` (prefix-cacheable system/user split), `translate_batch`, JSON reply parsing, and flaw validation
+//! [OUTPUT]: provides `batch_prompt_parts` (prefix-cacheable system/user split), `glossary_prompt`, `reusable_reply`, `translate_batch`, JSON reply parsing, and flaw validation
 //! [POS]: prompt construction and reply validation layer inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -18,92 +18,185 @@ pub(super) fn clean_reply(reply: &str) -> Option<String> {
     }
 }
 
-pub(super) fn translate_single(
+/// Render matching entries once. Earlier user glossaries take priority
+/// over later files and over extracted terms, even when case differs.
+pub fn glossary_prompt<'a>(
+    glossaries: impl IntoIterator<Item = &'a Glossary>,
+    text: &str,
+) -> String {
+    let mut glossaries = glossaries.into_iter().peekable();
+    if glossaries.peek().is_none() {
+        return String::new();
+    }
+    let bare = style_tag_re().replace_all(text, "");
+    let mut sources = HashSet::new();
+    let mut entries = BTreeSet::new();
+    for glossary in glossaries {
+        for (source, target) in glossary.get_active_entries_for_text(&bare) {
+            if sources.insert(Glossary::normalize_source(&source)) {
+                entries.insert((source, target));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut block = String::from(
+        "## Glossary\n- Always use the exact target term, including inside style tags.\n\
+         - If the glossary does not include a term, translate it naturally.\n\n\
+         | Source Term | Target Term |\n|-------------|-------------|\n",
+    );
+    let cell = |s: &str| s.replace(['\r', '\n'], " ").replace('|', "\\|");
+    for (source, target) in entries {
+        block.push_str(&format!("| {} | {} |\n", cell(&source), cell(&target)));
+    }
+    block
+}
+
+fn markers_preserved(source: &str, translation: &str, pattern: &Regex) -> bool {
+    let mut expected: Vec<_> = pattern.find_iter(source).map(|m| m.as_str()).collect();
+    let mut found: Vec<_> = pattern.find_iter(translation).map(|m| m.as_str()).collect();
+    expected.sort_unstable();
+    found.sort_unstable();
+    expected == found
+}
+
+/// BabelDOC accepts whitespace around placeholder components. Canonicalize
+/// these replies before matching and restoring inline formula/style markers.
+fn canonical_markers<'a>(source: &str, raw: &'a str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    static FLEXIBLE: OnceLock<Regex> = OnceLock::new();
+    let formulas = source.contains("{v") || source.contains("{{");
+    let styles = source.contains("<s");
+    if !formulas && !styles {
+        return Cow::Borrowed(raw);
+    }
+
+    // Always inspect spaced variants, even when the canonical markers
+    // already match. A response may repeat one in both spellings.
+    let pattern = FLEXIBLE.get_or_init(|| {
+        Regex::new(concat!(
+            r"\{\s*v\s*[0-9]+\s*\}|\{\s*\{\s*[0-9]+\s*\}\s*\}|",
+            r"<\s*/?\s*s\s*[0-9]+\s*>",
+        ))
+        .expect("valid flexible placeholder pattern")
+    });
+    let mut out = String::new();
+    let mut last = 0;
+    for matched in pattern.find_iter(raw) {
+        let marker = matched.as_str();
+        if (marker.starts_with('<') && !styles)
+            || (marker.starts_with('{') && !formulas)
+            || !marker.contains(char::is_whitespace)
+        {
+            continue;
+        }
+        if last == 0 {
+            out.reserve(raw.len());
+        }
+        out.push_str(&raw[last..matched.start()]);
+        out.extend(marker.chars().filter(|ch| !ch.is_whitespace()));
+        last = matched.end();
+    }
+    if last == 0 {
+        return Cow::Borrowed(raw);
+    }
+    out.push_str(&raw[last..]);
+    Cow::Owned(out)
+}
+
+fn styles_preserved(source: &str, translation: &str) -> bool {
+    if !markers_preserved(source, translation, style_tag_re()) {
+        return false;
+    }
+    let mut open = None;
+    for capture in style_tag_re().captures_iter(translation) {
+        let id = capture.get(2).expect("style number").as_str();
+        if capture[1].is_empty() {
+            if open.replace(id).is_some() {
+                return false;
+            }
+        } else if open.take() != Some(id) {
+            return false;
+        }
+    }
+    open.is_none()
+}
+
+fn wrong_translation(source: &str, translation: &str) -> bool {
+    translation.trim().is_empty()
+        || (translation.contains('\u{fffd}') && !source.contains('\u{fffd}'))
+        || !markers_preserved(source, translation, placeholder_re())
+        || !styles_preserved(source, translation)
+        || too_long(source, translation)
+}
+
+pub(super) fn translate_single<'a>(
     translator: &dyn TranslatorBackend,
     text: &str,
     ignore_cache: bool,
     note: &str,
     passage: &str,
+    glossaries: impl IntoIterator<Item = &'a Glossary>,
+    brief: &str,
 ) -> (Option<String>, bool) {
+    let llm = translator.supports_prompt();
     let lang = translator_lang(translator);
-
-    if (!note.is_empty() || !passage.is_empty()) && translator.supports_prompt() {
-        let mut prefix = String::new();
+    let mut prefix = String::new();
+    let mut glossaries = glossaries.into_iter().peekable();
+    let has_glossaries = glossaries.peek().is_some();
+    if llm {
+        if !brief.is_empty() {
+            prefix.push_str(brief);
+            prefix.push('\n');
+        }
         if !note.is_empty() {
             prefix.push_str(&NOTE_PREFIX.replace("{note}", note));
         }
         if !passage.is_empty() {
             prefix.push_str(&PART_PREFIX.replace("{passage}", passage));
         }
-        let prompt = format!(
-            "{prefix}{}",
-            RETRY_PROMPT
-                .replace("{lang}", lang)
-                .replace("{text}", text)
-        );
-        match translator.llm_translate(&prompt, ignore_cache, false) {
-            Ok(raw) => {
-                if let Some(asked) = clean_reply(&raw)
-                    && !too_long(text, &asked)
-                {
-                    return (Some(keep_number(text, &asked)), true);
-                }
-            }
-            Err(err) => {
-                eprintln!(
-                    "WARNING asking with a correction or a passage failed ({err}); asking plainly"
-                );
-            }
+        if style_tag_re().is_match(text) {
+            prefix.push_str(STYLE_RULES);
         }
+        if placeholder_re().is_match(text) {
+            prefix.push_str("Keep each formula placeholder such as {v0} exactly once.\n");
+        }
+        prefix.push_str(&glossary_prompt(glossaries, text));
     }
-
-    let mut translated = match translator.translate(text, ignore_cache) {
-        Ok(raw) => clean_reply(&raw),
-        Err(err) => {
-            eprintln!("WARNING translating a paragraph failed ({err}); keeping the source text");
-            return (None, false);
-        }
-    };
-
-    if let Some(ref current) = translated
-        && current.contains('\u{fffd}')
-        && !text.contains('\u{fffd}')
-    {
-        if let Ok(raw) = translator.translate(text, true)
-            && let Some(retried) = clean_reply(&raw)
+    for retry in [false, true] {
+        let result = if llm && (retry || !prefix.is_empty() || has_glossaries) {
+            let instruction = RETRY_PROMPT.replace("{lang}", lang).replace("{text}", text);
+            let prompt = format!("{prefix}{instruction}");
+            translator.llm_translate(&prompt, ignore_cache || retry, false)
+        } else {
+            translator.translate(text, ignore_cache)
+        };
+        let raw = match result {
+            Ok(raw) => raw,
+            // A provider error may arrive after billing. Only retry a
+            // response proven malformed, never a timed-out request.
+            Err(_) => return (None, false),
+        };
+        let raw = canonical_markers(text, &raw);
+        if let Some(value) = clean_reply(&raw)
+            && !wrong_translation(text, &value)
+            && !(llm && handed_back(text, &value))
         {
-            translated = Some(retried);
+            return (Some(keep_number(text, &value)), true);
         }
-        translated = translated
-            .as_deref()
-            .and_then(|s| clean_reply(&s.replace('\u{fffd}', "")));
-    }
-
-    if let Some(ref current) = translated
-        && handed_back(text, current)
-        && translator.supports_prompt()
-    {
-        let prompt = RETRY_PROMPT
-            .replace("{lang}", lang)
-            .replace("{text}", text);
-        if let Ok(raw) = translator.llm_translate(&prompt, ignore_cache, false)
-            && let Some(retried) = clean_reply(&raw)
-        {
-            translated = Some(retried);
+        if !llm {
+            break;
         }
     }
+    (None, true)
+}
 
-    if let Some(ref current) = translated
-        && too_long(text, current)
-    {
-        eprintln!(
-            "INFO a reply far longer than its paragraph is not kept: {:?}",
-            pdf_ops::truncate_chars(current, 80)
-        );
-        return (None, true);
-    }
-
-    (translated.map(|t| keep_number(text, &t)), true)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AskStatus {
+    Replied,
+    Invalid,
+    Failed,
 }
 
 /// Translates `texts` in a single LLM JSON-array batch request, returning `None` for any item
@@ -135,30 +228,23 @@ pub fn translate_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn translate_batch_with_status(
+pub(super) fn translate_batch_with_status<'a>(
     translator: &dyn TranslatorBackend,
     texts: &[String],
     context: &str,
-    glossaries: &[Glossary],
+    glossaries: impl IntoIterator<Item = &'a Glossary>,
     brief: &str,
     ignore_cache: bool,
     note: &str,
     continues: &[bool],
     shorter: &[Option<(String, usize)>],
-) -> (Vec<Option<String>>, bool) {
+) -> (Vec<Option<String>>, AskStatus) {
     if texts.is_empty() {
-        return (Vec::new(), false);
+        return (Vec::new(), AskStatus::Failed);
     }
     let lang = translator_lang(translator);
     let (system_prompt, user_prompt) = batch_prompt_parts(
-        lang,
-        texts,
-        context,
-        glossaries,
-        brief,
-        note,
-        continues,
-        shorter,
+        lang, texts, context, glossaries, brief, note, continues, shorter,
     );
     let found = match translator.llm_translate_messages(
         Some(&system_prompt),
@@ -168,8 +254,8 @@ pub(super) fn translate_batch_with_status(
     ) {
         Ok(reply) => match batch_reply(&reply) {
             Ok(map) => {
-                let expected_ok = map.len() == texts.len()
-                    && (0..texts.len()).all(|i| map.contains_key(&i));
+                let expected_ok =
+                    map.len() == texts.len() && (0..texts.len()).all(|i| map.contains_key(&i));
                 if !expected_ok {
                     let mut ids: Vec<usize> = map.keys().copied().collect();
                     ids.sort_unstable();
@@ -179,7 +265,7 @@ pub(super) fn translate_batch_with_status(
                         ids,
                         texts.len()
                     );
-                    return (vec![None; texts.len()], false);
+                    return (vec![None; texts.len()], AskStatus::Invalid);
                 }
                 map
             }
@@ -188,17 +274,22 @@ pub(super) fn translate_batch_with_status(
                     "WARNING a batch of {} paragraphs failed ({err}); asking each alone",
                     texts.len()
                 );
-                return (vec![None; texts.len()], false);
+                return (vec![None; texts.len()], AskStatus::Invalid);
             }
         },
         Err(err) => {
-            eprintln!(
-                "WARNING a batch of {} paragraphs failed ({}: {}); asking each alone",
-                texts.len(),
-                err.error_type,
-                err.message
-            );
-            return (vec![None; texts.len()], false);
+            // Invalid JSON mode / context size can be fixed by splitting.
+            // Connection failures, authorization errors, timeouts and
+            // cancellation must not fan out into N more paid requests.
+            let status = if matches!(
+                err.error_type.as_str(),
+                "APIResponseError" | "BadRequestError"
+            ) {
+                AskStatus::Invalid
+            } else {
+                AskStatus::Failed
+            };
+            return (vec![None; texts.len()], status);
         }
     };
 
@@ -219,10 +310,10 @@ pub(super) fn translate_batch_with_status(
             translated.push(None);
         } else {
             let out_str = output.as_str().unwrap_or("").trim();
-            translated.push(Some(keep_number(text, out_str)));
+            translated.push(Some(keep_number(text, &canonical_markers(text, out_str))));
         }
     }
-    (translated, true)
+    (translated, AskStatus::Replied)
 }
 
 /// Splits a batch translation request into a document-wide prefix-stable `system` prompt
@@ -230,11 +321,11 @@ pub(super) fn translate_batch_with_status(
 /// prefix caches hit) and a per-batch `user` prompt (note, local context, active glossary,
 /// and JSON paragraph payload).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn batch_prompt_parts(
+pub(super) fn batch_prompt_parts<'a>(
     lang: &str,
     texts: &[String],
     context: &str,
-    glossaries: &[Glossary],
+    glossaries: impl IntoIterator<Item = &'a Glossary>,
     brief: &str,
     note: &str,
     continues: &[bool],
@@ -260,25 +351,11 @@ pub(super) fn batch_prompt_parts(
             "## Context (to understand the paragraphs by; do not translate it)\n{context}\n"
         ));
     }
-    if !glossaries.is_empty() {
-        let joined = texts.join("\n\n");
-        let mut entries: BTreeSet<(String, String)> = BTreeSet::new();
-        for glossary in glossaries {
-            for entry in glossary.get_active_entries_for_text(&joined) {
-                entries.insert(entry);
-            }
-        }
-        if !entries.is_empty() {
-            let table = entries
-                .iter()
-                .map(|(s, t)| format!("| {s} | {t} |"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            user_parts.push(format!(
-                "## Glossary\n- Always use the exact target term.\n\
-                 - If the glossary does not include a term, translate it naturally.\n\n\
-                 | Source Term | Target Term |\n|-------------|-------------|\n{table}\n"
-            ));
+    let mut glossaries = glossaries.into_iter().peekable();
+    if glossaries.peek().is_some() {
+        let block = glossary_prompt(glossaries, &texts.join("\n\n"));
+        if !block.is_empty() {
+            user_parts.push(block);
         }
     }
 
@@ -316,8 +393,9 @@ pub(super) fn batch_prompt(
     continues: &[bool],
     shorter: &[Option<(String, usize)>],
 ) -> String {
-    let (sys, user) =
-        batch_prompt_parts(lang, texts, context, glossaries, brief, note, continues, shorter);
+    let (sys, user) = batch_prompt_parts(
+        lang, texts, context, glossaries, brief, note, continues, shorter,
+    );
     format!("{sys}\n{user}")
 }
 
@@ -326,9 +404,11 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String> 
         serde_json::from_str(unfence(reply)).map_err(|e| format!("JSONDecodeError: {e}"))?;
 
     if let Value::Object(map) = data {
-        let lists: Vec<&Vec<Value>> = map.values().filter_map(Value::as_array).collect();
-        if lists.len() == 1 {
-            data = Value::Array(lists[0].clone());
+        if map.values().filter(|v| v.is_array()).count() == 1 {
+            data = map
+                .into_values()
+                .find(Value::is_array)
+                .expect("one translation list");
         } else if map.contains_key("id") {
             data = Value::Array(vec![Value::Object(map)]);
         } else {
@@ -336,12 +416,12 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String> 
             for (k, v) in map {
                 if let Some(id) = parse_nonneg_digits(&k) {
                     let out = match v {
-                        Value::Object(mut inner) => {
-                            inner.remove("output").unwrap_or(Value::Null)
-                        }
+                        Value::Object(mut inner) => inner.remove("output").unwrap_or(Value::Null),
                         other => other,
                     };
-                    keyed.insert(id, out);
+                    if keyed.insert(id, out).is_some() {
+                        return Err("duplicate translation id".into());
+                    }
                 }
             }
             return Ok(keyed);
@@ -355,11 +435,60 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String> 
                 && let Some(id) = obj.get("id").and_then(value_to_id)
             {
                 let out = obj.remove("output").unwrap_or(Value::Null);
-                found.insert(id, out);
+                if found.insert(id, out).is_some() {
+                    return Err("duplicate translation id".into());
+                }
+            } else {
+                return Err("missing translation id".into());
             }
         }
     }
     Ok(found)
+}
+
+/// Persistent cache validation must match the parser used by the
+/// dispatcher. A successful HTTP status can carry duplicate IDs, missing
+/// formula placeholders, or a JSON error object instead of a translation.
+pub fn reusable_reply(user: &str, reply: &str, structured: bool, terms: bool) -> bool {
+    if !structured {
+        if reply.trim().is_empty() || (reply.contains('\u{fffd}') && !user.contains('\u{fffd}')) {
+            return false;
+        }
+        let source = user
+            .split_once("Output the translation only.\n\n")
+            .or_else(|| {
+                user.split_once("proper nouns unchanged when translation is unnecessary.\n\n")
+            });
+        return source.is_none_or(|(_, text)| {
+            !wrong_translation(text, &canonical_markers(text, reply))
+                && !handed_back(text, reply.trim())
+        });
+    }
+    if terms {
+        return term_reply(reply).is_ok();
+    }
+    let Some((_, payload)) = user.rsplit_once("## Here is the input:\n\n") else {
+        let raw = unfence(reply);
+        return raw.starts_with(['[', '{'])
+            && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok();
+    };
+    let Ok(inputs) = serde_json::from_str::<Vec<Value>>(payload) else {
+        return false;
+    };
+    let Ok(outputs) = batch_reply(reply) else {
+        return false;
+    };
+    inputs.len() == outputs.len()
+        && inputs.iter().enumerate().all(|(index, input)| {
+            input
+                .get("input")
+                .and_then(Value::as_str)
+                .is_some_and(|text| {
+                    outputs
+                        .get(&index)
+                        .is_some_and(|value| batch_flaw(text, value).is_none())
+                })
+        })
 }
 
 pub(super) fn parse_nonneg_digits(s: &str) -> Option<usize> {
@@ -381,19 +510,19 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
     let Some(raw) = output.as_str() else {
         return Some("no translation".to_string());
     };
-    let out = raw.trim();
+    let canonical = canonical_markers(text, raw);
+    let out = canonical.trim();
     if out.is_empty() {
         return Some("no translation".to_string());
     }
     if out.contains('\u{fffd}') && !text.contains('\u{fffd}') {
         return Some("a character cut in two".to_string());
     }
-    let mut in_ph: Vec<&str> = placeholder_re().find_iter(text).map(|m| m.as_str()).collect();
-    let mut out_ph: Vec<&str> = placeholder_re().find_iter(out).map(|m| m.as_str()).collect();
-    in_ph.sort_unstable();
-    out_ph.sort_unstable();
-    if in_ph != out_ph {
+    if !markers_preserved(text, out, placeholder_re()) {
         return Some("placeholders lost or added".to_string());
+    }
+    if !styles_preserved(text, out) {
+        return Some("style tags lost or added".to_string());
     }
     if handed_back(text, out) {
         return Some("the source handed back".to_string());

@@ -1,9 +1,9 @@
-//! [INPUT]: depends on std::collections::{BTreeMap, HashMap, HashSet} and std::io::Write; depends on Dictionary, Object, PdfError, Stream, and StringFormat from crate::pdf::object
+//! [INPUT]: depends on std::collections::{BTreeMap, HashSet} and std::io::Write; depends on Dictionary, Object, PdfError, Stream, and StringFormat from crate::pdf::object
 //! [OUTPUT]: provides write_document, write_document_filtered, and write_object for ISO 32000-1 classic-xref PDF serialization
 //! [POS]: serialization leaf of src/pdf/; emits valid classic-xref PDF streams from in-memory object tables without mutating input objects
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
 
 use crate::pdf::object::{Dictionary, Object, PdfError, Stream, StringFormat};
@@ -70,19 +70,18 @@ pub fn write_document(
     objects: &BTreeMap<u32, (u16, Object)>,
     trailer: &Dictionary,
 ) -> Result<(), PdfError> {
-    write_document_filtered(w, version, objects, trailer, None, None)
+    write_document_filtered(w, version, objects, trailer, None)
 }
 
 /// Serializes an in-memory PDF object table into a classic-xref stream, optionally restricting
-/// output to `reachable` object numbers and substituting compressed stream `overrides` without
-/// cloning unchanged indirect objects.
+/// output to reachable object numbers. Compact output compresses only the current
+/// stream, writing large streams straight to the sink with indirect lengths.
 pub fn write_document_filtered(
     w: &mut dyn Write,
     version: &str,
     objects: &BTreeMap<u32, (u16, Object)>,
     trailer: &Dictionary,
     reachable: Option<&HashSet<u32>>,
-    overrides: Option<&HashMap<u32, Object>>,
 ) -> Result<(), PdfError> {
     let mut writer = CountingWriter::new(w);
 
@@ -99,19 +98,33 @@ pub fn write_document_filtered(
 
     let cap = reachable.map_or(objects.len(), HashSet::len);
     let mut written: Vec<(u32, u16, usize)> = Vec::with_capacity(cap);
-    for (&num, &(gen_num, ref orig_obj)) in objects {
+    // Avoid assigning a length object to a dangling reference from a broken input.
+    let mut last_id = objects.keys().next_back().copied().unwrap_or(0)
+        .max(reachable.and_then(|set| set.iter().max().copied()).unwrap_or(0));
+    let mut lengths = Vec::new();
+    for (&num, &(gen_num, ref obj)) in objects {
         if reachable.is_some_and(|set| !set.contains(&num)) {
             continue;
         }
-        let obj = overrides.and_then(|map| map.get(&num)).unwrap_or(orig_obj);
         if num == 0 || Some(num) == encrypt_obj_num || should_skip_object(obj) {
             continue;
         }
         let offset = writer.bytes_written;
         write!(writer, "{num} {gen_num} obj\n")?;
-        write_object(&mut writer, obj)?;
+        match obj {
+            Object::Stream(stm) if reachable.is_some()
+                && stm.dict.get(b"Filter").is_err() && stm.content.len() >= 32 => {
+                write_compact_stream(&mut writer, stm, &mut last_id, &mut lengths)?;
+            }
+            _ => write_object(&mut writer, obj)?,
+        }
         writer.write_all(b"\nendobj\n")?;
         written.push((num, gen_num, offset));
+    }
+
+    for (num, len) in lengths {
+        written.push((num, 0, writer.bytes_written));
+        write!(writer, "{num} 0 obj\n{len}\nendobj\n")?;
     }
 
     let xref_offset = writer.bytes_written;
@@ -129,6 +142,46 @@ pub fn write_document_filtered(
     write!(writer, "\nstartxref\n{xref_offset}\n%%EOF\n")?;
     writer.flush()?;
     Ok(())
+}
+
+const STREAMING_THRESHOLD: usize = 2 * 1024 * 1024;
+
+fn write_compact_stream(
+    writer: &mut CountingWriter<'_>,
+    stream: &Stream,
+    last_id: &mut u32,
+    lengths: &mut Vec<(u32, usize)>,
+) -> Result<(), PdfError> {
+    if stream.content.len() >= STREAMING_THRESHOLD {
+        // This works for non-seekable sinks too. An indirect /Length lets us
+        // emit compressed bytes immediately and write the byte count later.
+        let Some(id) = last_id.checked_add(1) else {
+            return write_stream(writer, stream, 1);
+        };
+        *last_id = id;
+        let mut dict = stream.dict.clone();
+        dict.remove(b"DecodeParms");
+        dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        dict.set("Length", Object::Reference((id, 0)));
+        write_dictionary(writer, &dict, 1)?;
+        writer.write_all(b"\nstream\n")?;
+        let start = writer.bytes_written;
+        let mut encoder = flate2::write::ZlibEncoder::new(&mut *writer, flate2::Compression::default());
+        stream.content.write_to(&mut encoder)?;
+        encoder.finish()?;
+        lengths.push((id, writer.bytes_written - start));
+        writer.write_all(b"\nendstream")?;
+        return Ok(());
+    }
+    let encoded = stream.content.visit(super::filter::encode_flate)?;
+    if encoded.len() + 24 < stream.content.len() {
+        let mut dict = stream.dict.clone();
+        dict.remove(b"DecodeParms");
+        dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        write_stream(writer, &Stream::new(dict, encoded), 1)
+    } else {
+        write_stream(writer, stream, 1)
+    }
 }
 
 /// Serializes a single PDF object value in ISO 32000-1 syntax.
@@ -338,7 +391,7 @@ fn write_stream(w: &mut dyn Write, stream: &Stream, depth: usize) -> Result<(), 
     }
     write!(w, "/Length {}", stream.content.len())?;
     w.write_all(b">>\nstream\n")?;
-    w.write_all(&stream.content)?;
+    stream.content.write_to(w)?;
     w.write_all(b"\nendstream")?;
     Ok(())
 }

@@ -10,6 +10,9 @@ use super::*;
 // ============================================================================
 
 pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
+    if let Some(pattern) = crate::engine::desktop::options().and_then(|o| o.formula_font.as_ref()) {
+        return pattern.is_match(font) || code.get(font).copied().unwrap_or(false);
+    }
     if let Some(&v) = code.get(font) {
         return v;
     }
@@ -89,11 +92,19 @@ pub(super) fn make_span(
         .iter()
         .map(|c| char::from_u32(c.c).unwrap_or('\u{FFFD}'))
         .collect();
-    let keep = keep_font(font, code)
+    // Computer Modern small caps is a prose face. The generic CM[^RB]
+    // pattern also matches it. Require a word to avoid reclassifying symbols.
+    let small_caps = font.rsplit('+').next().unwrap_or(font).starts_with("CMCSC")
+        && prose_word_re().is_match(&text);
+    let keep = !small_caps && keep_font(font, code)
         || (!code.contains_key(font)
             && math_font_re().is_match(font)
             && !prose_word_re().is_match(&text));
-    let formula = !code.contains_key(font) && keep;
+    let explicit = crate::engine::desktop::options()
+        .and_then(|o| o.formula_font.as_ref())
+        .is_some_and(|regex| regex.is_match(font));
+    let keep = explicit || keep;
+    let formula = explicit || (!code.contains_key(font) && keep);
     let ink: Vec<Rect> = chars.iter().map(|c| page_text.ink_of(c)).collect();
     let at: Vec<GlyphKey> = chars.iter().map(|c| char_at(c)).collect();
     Span {
@@ -115,9 +126,11 @@ pub(super) fn make_span(
 
 pub(super) fn split_symbols(spans: Vec<Span>) -> Vec<Span> {
     let mut out = Vec::with_capacity(spans.len());
+    let custom = crate::engine::desktop::options().and_then(|o| o.formula_char.as_ref());
+    let symbols = custom.unwrap_or_else(|| symbolic_re());
     for (index, span) in spans.into_iter().enumerate() {
         if span.formula
-            || !symbolic_re().is_match(&span.text)
+            || !symbols.is_match(&span.text)
             || (index == 0 && is_marker(&span))
         {
             out.push(span);
@@ -125,9 +138,13 @@ pub(super) fn split_symbols(spans: Vec<Span>) -> Vec<Span> {
         }
         let char_len = span.text.chars().count();
         let mut cuts = vec![0usize];
-        for m in symbolic_re().find_iter(&span.text) {
-            cuts.push(span.text[..m.start()].chars().count());
-            cuts.push(span.text[..m.end()].chars().count());
+        let (mut offset, mut count) = (0usize, 0usize);
+        for m in symbols.find_iter(&span.text).filter(|m| !m.is_empty()) {
+            count += span.text[offset..m.start()].chars().count();
+            cuts.push(count);
+            count += m.as_str().chars().count();
+            cuts.push(count);
+            offset = m.end();
         }
         cuts.push(char_len);
         for (odd, win) in cuts.windows(2).enumerate() {
@@ -255,6 +272,25 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
         let mut start = 0usize;
         let mut end = chars.len();
         if before {
+            // Old TeX PDFs draw the CMSY negation slash (slot 0x36, often
+            // decoded as '6') and its Roman relation at the same position.
+            // Hold both outlines in one region, including an adjacent number.
+            if let Some(prev) = out.last() {
+                let relation = chars.iter().position(|c| !c.is_whitespace());
+                if let Some(k) = relation
+                    && matches!(chars[k], '=' | '<' | '>' | '≤' | '≥')
+                    && prev.font.to_ascii_uppercase().contains("CMSY")
+                    && prev.text.trim_end().ends_with(['6', '\u{0338}', '\u{0337}'])
+                    && let Some(b) = span.chars.get(k)
+                    && (prev.rect[2] >= b[0] - prev.size * 0.25
+                        && prev.rect[0] <= b[2] + prev.size * 0.25)
+                {
+                    start = k + 1;
+                    while start < end && (chars[start].is_whitespace() || chars[start].is_ascii_digit()) {
+                        start += 1;
+                    }
+                }
+            }
             let allow_digits = out
                 .last()
                 .and_then(|s| s.text.chars().next_back())
@@ -878,6 +914,22 @@ pub(super) fn coalesce_same_baseline_lines(
 
 pub(super) fn attach_markers(mut blocks: Vec<(Rect, Vec<TextLine>)>) -> Vec<(Rect, Vec<TextLine>)> {
     let mut removed: Vec<Vec<bool>> = blocks.iter().map(|(_, ls)| vec![false; ls.len()]).collect();
+    // Leading superscripts belong to the annotation, not to its prose.
+    // Leave the original glyph in place like a list bullet. Detach after
+    // splicing so a wrapped overlay is treated the same as a single run.
+    for (_, lines) in &mut blocks {
+        for line in lines {
+            if line.marker.is_none() && footnote_mark(line)
+                && !line.body[0].formula && !line.body[1].formula
+                && line.body[0].cell == line.body[1].cell
+                && line.body[0].rect[2] <= line.body[1].rect[0] + 0.2 * line.body[1].size
+                && line.body[1].text.trim_start().starts_with(char::is_alphabetic)
+            {
+                line.marker = Some(line.body.remove(0));
+                line.baseline = line_baseline(&line.body);
+            }
+        }
+    }
     // Initial targets: lines across all blocks that started without a marker.
     let initial_targets: Vec<(usize, usize)> = blocks
         .iter()
@@ -1607,9 +1659,11 @@ pub(super) fn display_formulas(
     page_index: usize,
     code: &HashMap<String, bool>,
     text: &PageText,
-) -> Result<Vec<Rect>, BridgeError> {
-    if !has_formula_hints(&text.blocks, code) {
-        return Ok(Vec::new());
+) -> Result<PageLayout, BridgeError> {
+    if !crate::engine::desktop::options().is_some_and(|o| o.layout_rpc.is_some())
+        && !decorations::needs_layout(text)
+        && !has_formula_hints(&text.blocks, code) {
+        return Ok(PageLayout::default());
     }
     let page_width = text.rect[2] - text.rect[0];
     let page_height = text.rect[3] - text.rect[1];
@@ -1617,14 +1671,10 @@ pub(super) fn display_formulas(
     // ceil(1024 * 72 / max_side) capped at RENDER_DPI avoids rasterizing ~3x excess pixels
     // on standard A4/Letter pages while keeping full 1024 px detail for the model.
     let max_side = page_width.max(page_height).max(1.0);
-    let target_dpi = (1024.0 * 72.0 / max_side).clamp(72.0, shared::RENDER_DPI);
+    let target_dpi = (1024.0 * 72.0 / max_side).min(shared::RENDER_DPI);
     let (img, scale) = shared::render_for_vision_at_dpi(doc, page_index, page_width, target_dpi)?;
     let boxes = shared::layout_boxes(&img, scale)?;
-    Ok(boxes
-        .into_iter()
-        .filter(|(label, _, _)| label == "isolate_formula")
-        .map(|(_, _, rect)| rect)
-        .collect())
+    Ok(PageLayout::from_boxes(boxes))
 }
 
 /// Returns `true` when any skipped display formula box sits vertically between `previous` and
@@ -1647,11 +1697,13 @@ pub(super) fn has_intervening_formula(previous: &TextLine, line: &TextLine, form
 pub(super) fn read_page(
     text: &PageText,
     code: &HashMap<String, bool>,
-    formulas: &[Rect],
+    layout: &PageLayout,
     elements: &HashMap<GlyphKey, usize>,
 ) -> Vec<TextParagraph> {
+    let formulas = &layout.formulas;
     let cells = &text.table_cells;
     let mut found: Vec<TextParagraph> = Vec::new();
+    let job = crate::engine::desktop::options();
 
     for (block_rect, mut lines) in read_lines(text, code, cells, formulas) {
         let widest = lines
@@ -1695,6 +1747,13 @@ pub(super) fn read_page(
             }
         }
 
+        let short_width = job.and_then(|o| o.short_line_factor).map(|factor| {
+            let widths: Vec<_> = lines.iter().map(|line| {
+                let rect = line.body_rect();
+                rect[2] - rect[0]
+            }).collect();
+            if widths.is_empty() { 0.0 } else { median_f32(&widths) * factor }
+        });
         // Precompute intra-block join decisions before consuming `lines`.
         let mut intra_join = vec![false; lines.len()];
         for index in 1..lines.len() {
@@ -1708,7 +1767,9 @@ pub(super) fn read_page(
                 && !is_listed(&lines[index - 1])
                 && closed(&lines[index - 1], &lines[index])
                 && indented(&lines[index], &lines[index + 1], left, widest);
-            intra_join[index] = !breaks(&lines[index - 1], &lines[index], widest)
+            let previous = lines[index - 1].body_rect();
+            intra_join[index] = !short_width.is_some_and(|w| previous[2] - previous[0] < w)
+                && !breaks(&lines[index - 1], &lines[index], widest)
                 && !has_intervening_formula(&lines[index - 1], &lines[index], formulas)
                 && !ended_here
                 && !indented_break;
@@ -1754,6 +1815,9 @@ pub(super) fn read_page(
         }
     }
 
+    if job.is_some_and(|o| o.merge_line_numbers) {
+        merge_numbered_lines(&mut found);
+    }
     if !found.is_empty() {
         let width = text.rect[2] - text.rect[0];
         let rects: Vec<Rect> = found.iter().map(|p| p.rect()).collect();
@@ -1787,11 +1851,52 @@ pub(super) fn read_page(
         }
     }
 
-    detect_underlines(&mut found, &text.rules);
+    if let Some(options) = job {
+        if !options.tables {
+            found.retain(|paragraph| !paragraph.in_cell && !layout.inside_table(paragraph.rect()));
+        }
+        if options.remove_lines {
+            decorations::collect(&mut found, text, layout, options.line_threshold, options.figure_threshold);
+        }
+    } else {
+        detect_underlines(&mut found, &text.rules);
+    }
     for paragraph in &mut found {
         paragraph.ensure_read();
     }
     found
+}
+
+/// Line-numbered manuscripts often alternate between a block of prose
+/// and one or more narrow blocks of digits. Keep the digits on the page,
+/// but send continuations in the same column as one translation unit.
+fn merge_numbered_lines(paragraphs: &mut Vec<TextParagraph>) {
+    let mut idx = 0;
+    while idx + 2 < paragraphs.len() {
+        let mut next = idx + 1;
+        while next < paragraphs.len() && paragraphs[next].lines.iter().all(|l| {
+            let s = l.text();
+            !s.trim().is_empty() && s.chars().all(|c| c.is_ascii_digit() || c.is_whitespace())
+        }) { next += 1; }
+        if next > idx + 1 && next < paragraphs.len() {
+            let a = paragraphs[idx].lines.last().unwrap();
+            let b = &paragraphs[next].lines[0];
+            let ra = a.body_rect();
+            let rb = b.body_rect();
+            if a.body[0].cell == b.body[0].cell && a.body[0].cell < 0 &&
+                a.text().chars().any(char::is_alphabetic) && b.text().chars().any(char::is_alphabetic)
+                && (ra[0] - rb[0]).abs() <= 1.5 * a.size()
+                && (0.4 * a.size()..=2.4 * a.size()).contains(&(b.baseline - a.baseline))
+                && !breaks(a,b,(ra[2]-ra[0]).max(rb[2]-rb[0])) {
+                let more = paragraphs.remove(next);
+                let paragraph = &mut paragraphs[idx];
+                paragraph.block = non_empty_rect_union(paragraph.block, more.block);
+                paragraph.lines.extend(more.lines);
+                continue;
+            }
+        }
+        idx += 1;
+    }
 }
 
 pub(super) fn detect_underlines(paragraphs: &mut [TextParagraph], rules: &[Rule]) {

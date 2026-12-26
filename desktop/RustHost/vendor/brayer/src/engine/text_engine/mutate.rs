@@ -45,6 +45,38 @@ pub(super) fn erase_glyphs_checked(
     Ok(true)
 }
 
+/// A tall radical or accent can extend into the previous line. Proximity
+/// alone must not preserve ordinary text on the isolated formula copy.
+/// TeX can emit a detached subscript or operator in a separate text object.
+/// Carry those exact TeX math glyphs on both sides of the move.
+fn incidental_math(
+    text: &PageText,
+    clips: &[Rect],
+    order: &GlyphOrder,
+) -> HashSet<GlyphKey> {
+    let mut keys = HashSet::new();
+    if clips.is_empty() {
+        return keys;
+    }
+    for span in text.blocks.iter().flat_map(|b| &b.lines).flat_map(|l| &l.spans) {
+        let face = span.style.font.rsplit('+').next().unwrap_or("");
+        if !["CMMI", "CMSY", "CMEX", "MSAM", "MSBM"].iter().any(|name| face.starts_with(name)) {
+            continue;
+        }
+        for ch in &span.chars {
+            let key = char_at(ch);
+            if key.2.is_whitespace() || !order.numbers.contains_key(&key) {
+                continue;
+            }
+            let (x, y) = rect_middle(text.ink_of(ch));
+            if clips.iter().any(|&r| rect_contains_point(r, x, y)) {
+                keys.insert(key);
+            }
+        }
+    }
+    keys
+}
+
 pub(super) fn redact_page(
     doc: &mut Document,
     page_id: ObjectId,
@@ -87,8 +119,11 @@ pub(super) fn redact_page(
             .any(|entry| is_covering_kind(entry.kind) && rect_contains_rect(entry.bbox, glyph))
     };
 
-    let gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
+    let mut gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
+    let clips: Vec<_> = paragraphs.iter().flat_map(|p| p.placeholders.iter())
+        .filter_map(|h| match h {Placeholder::Region(r) => Some(r.rect), _ => None}).collect();
     let glyphs = GlyphOrder::of_trace(&text.trace);
+    gone.extend(incidental_math(text, &clips, &glyphs));
     let (numbers, missing) = glyphs.find(&gone);
     let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
     let bands: Vec<Rect> = if exact_erased {
@@ -248,6 +283,9 @@ pub(super) fn isolate_page(
     regions: &mut [&mut Region],
     text: &PageText,
 ) -> Result<(), BridgeError> {
+    // Match the pre-expansion rectangles used by redact_page. A nearby
+    // drawing must not enlarge the set of source glyphs being copied.
+    let clips: Vec<_> = regions.iter().map(|r| r.rect).collect();
     let mut rules: Vec<&Drawing> = Vec::new();
     for drawing in &text.drawings {
         let line = drawing.rect;
@@ -273,39 +311,21 @@ pub(super) fn isolate_page(
         }
     }
 
-    let formulas: Vec<Rect> = regions.iter().map(|r| r.rect).collect();
-    let mut within: HashSet<GlyphKey> = HashSet::new();
-    let mut all_char_keys: HashSet<GlyphKey> = HashSet::new();
-    for block in &text.blocks {
-        for line in &block.lines {
-            for span in &line.spans {
-                for ch in &span.chars {
-                    let key = char_at(ch);
-                    all_char_keys.insert(key);
-                    let (mx, my) = rect_middle(text.ink_of(ch));
-                    if formulas.iter().any(|&b| rect_contains_point(b, mx, my)) {
-                        within.insert(key);
-                    }
-                }
-            }
-        }
-    }
-
-    let region_keys: HashSet<GlyphKey> = regions
-        .iter()
-        .flat_map(|r| r.at.iter().copied())
-        .collect();
     let glyphs = GlyphOrder::of_trace(&text.trace);
-    let (keep, missing) = glyphs.find(&region_keys);
-    let (near_set, _) = glyphs.find(&within);
-    let (drop_all, _) = glyphs.find(&all_char_keys);
-    let drop: HashSet<usize> = drop_all
-        .into_iter()
-        .filter(|n| !keep.contains(n) && !near_set.contains(n))
+    let mut allowed = incidental_math(text, &clips, &glyphs);
+    allowed.extend(regions.iter().flat_map(|r| r.at.iter().copied()));
+    let all_char_keys = text.blocks.iter()
+        .flat_map(|b| &b.lines)
+        .flat_map(|l| &l.spans)
+        .flat_map(|s| &s.chars)
+        .map(char_at)
         .collect();
+    let (keep, missing) = glyphs.find(&allowed);
+    let (mut drop, _) = glyphs.find(&all_char_keys);
+    drop.retain(|n| !keep.contains(n));
 
     if !missing.is_empty() || !erase_glyphs_checked(doc, page_id, drop, &glyphs)? {
-        strip_around(doc, page_id, regions, &formulas, text)?;
+        strip_around(doc, page_id, regions, &allowed, text)?;
     }
 
     // Stop clips short of neighboring formulas on adjacent lines.
@@ -343,7 +363,7 @@ pub(super) fn strip_around(
     doc: &mut Document,
     page_id: ObjectId,
     regions: &mut [&mut Region],
-    formulas: &[Rect],
+    allowed: &HashSet<GlyphKey>,
     text: &PageText,
 ) -> Result<(), BridgeError> {
     let glyph_boxes: Vec<(usize, Rect, Vec<Rect>)> = regions
@@ -377,8 +397,7 @@ pub(super) fn strip_around(
                     }
                     let rect = ch.bbox;
                     let glyph = text.ink_of(ch);
-                    let (mx, my) = rect_middle(glyph);
-                    if formulas.iter().any(|&b| rect_contains_point(b, mx, my)) {
+                    if allowed.contains(&char_at(ch)) {
                         run_idx = None;
                         continue;
                     }

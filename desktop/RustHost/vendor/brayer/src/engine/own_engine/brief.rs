@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*`, `crate::{interp, metrics, pdf, rawdict}`, and `crate::engine::glossary`
-//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, and `own_engine` unit tests
+//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, `Session::extracted_glossary_csv`, and `own_engine` unit tests
 //! [POS]: document brief, terminology extraction, and test suite inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -30,48 +30,50 @@ pub fn page_texts(source: &Path, pages: &[usize]) -> Result<Vec<Vec<String>>, Br
     Ok(page_texts_doc(&doc, pages))
 }
 
-/// Same as [`page_texts`], operating on an already-loaded [`Document`] with bounded parallel
-/// page tracing.
+/// Same as page_texts, operating on an already-loaded document.
 pub fn page_texts_doc(doc: &Document, pages: &[usize]) -> Vec<Vec<String>> {
     let page_ids: Vec<_> = doc.get_pages().into_values().collect();
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-
     pdf_ops::par_map_bounded(pages, pdf_ops::MAX_TRACE_WORKERS, |&number| {
-        if number == 0 || number > page_ids.len() {
-            return Vec::new();
-        }
-        let trace = interp::Tracer::new(doc).page(page_ids[number - 1]);
-        let blocks = rawdict::page_with_options(
-            &trace.glyphs,
-            &trace.rules,
-            &trace.metatext,
-            trace.size.0 as f32,
-            trace.size.1 as f32,
-            false,
-        );
-        let mut page_blocks = Vec::new();
-        for block in &blocks {
-            let mut raw = String::new();
-            for (li, line) in block.lines.iter().enumerate() {
-                if li > 0 {
-                    raw.push('\n');
-                }
-                for span in &line.spans {
-                    for ch in &span.chars {
-                        raw.push(char::from_u32(ch.c).unwrap_or('\u{fffd}'));
-                    }
-                }
-            }
-            let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            if word_re().is_match(&collapsed) {
-                page_blocks.push(collapsed);
-            }
-        }
-        page_blocks
+        term_page(doc, &page_ids, number)
     })
 }
 
-/// Loads user CSV glossaries and, when enabled, auto-extracts additional terms from `texts`.
+fn term_page(doc: &Document, page_ids: &[crate::pdf::ObjectId], number: usize) -> Vec<String> {
+    if number == 0 || number > page_ids.len() {
+        return Vec::new();
+    }
+    let trace = interp::Tracer::new(doc).page(page_ids[number - 1]);
+    let blocks = rawdict::page_with_options(
+        &trace.glyphs,
+        &trace.rules,
+        &trace.metatext,
+        trace.size.0 as f32,
+        trace.size.1 as f32,
+        false,
+    );
+    let mut page_blocks = Vec::new();
+    for block in &blocks {
+        let mut raw = String::new();
+        for (li, line) in block.lines.iter().enumerate() {
+            if li > 0 {
+                raw.push('\n');
+            }
+            for span in &line.spans {
+                for ch in &span.chars {
+                    raw.push(char::from_u32(ch.c).unwrap_or('\u{fffd}'));
+                }
+            }
+        }
+        let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if word_re().is_match(&collapsed) {
+            page_blocks.push(collapsed);
+        }
+    }
+    page_blocks
+}
+
+/// Load user CSV glossaries and optionally extract terms from precomputed text.
 pub fn glossaries(
     session: &mut Session,
     settings: &Settings,
@@ -79,224 +81,427 @@ pub fn glossaries(
     ignore_cache: bool,
     stop: &AtomicBool,
 ) -> Result<(), BridgeError> {
-    let lang = &settings.translation.lang_out;
-    let paths: Vec<&str> = settings
+    read_glossaries(
+        session,
+        settings,
+        texts,
+        session.most_out,
+        ignore_cache,
+        stop,
+    )
+}
+
+/// Desktop jobs share the worker's immutable input document. Only trace
+/// the next page when the bounded request queue has room for it.
+pub(super) fn page_glossaries(
+    session: &mut Session,
+    settings: &Settings,
+    source: (Arc<Document>, Vec<usize>, usize),
+    ignore_cache: bool,
+    stop: &AtomicBool,
+) -> Result<(), BridgeError> {
+    let (doc, pages, workers) = source;
+    session.term_workers = workers;
+    let page_ids: Vec<_> = doc.get_pages().into_values().collect();
+    metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
+    let rows = pages
+        .into_iter()
+        .take_while(|_| !stop.load(Ordering::Relaxed))
+        .map(|number| term_page(&doc, &page_ids, number));
+    read_glossaries(session, settings, rows, workers, ignore_cache, stop)
+}
+
+fn read_glossaries<P: AsRef<[String]>>(
+    session: &mut Session,
+    settings: &Settings,
+    texts: impl IntoIterator<Item = P>,
+    workers: usize,
+    ignore_cache: bool,
+    stop: &AtomicBool,
+) -> Result<(), BridgeError> {
+    let mut user = Vec::new();
+    for path in settings
         .translation
         .glossaries
         .as_deref()
         .unwrap_or("")
-        .split(',')
+        .split([',', ';'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
-
-    let mut user = Vec::with_capacity(paths.len());
-    for p in paths {
-        user.push(Glossary::from_csv(Path::new(p), lang)?);
+    {
+        if stop.load(Ordering::Relaxed) {
+            return Err(BridgeError::Cancelled);
+        }
+        user.push(Glossary::for_matching(
+            Path::new(path),
+            &settings.translation.lang_out,
+        )?);
     }
-
-    if !session.batches {
+    // The active user glossary is also needed for single-paragraph fallback.
+    session.glossaries = user;
+    session.found = None;
+    if !wants_terms(settings) {
         return Ok(());
     }
-    session.glossaries = user.clone();
-    if texts.is_empty() || !wants_terms(settings) {
-        return Ok(());
-    }
 
-    let found = match find_terms(session, texts, &user, ignore_cache, stop) {
+    let found = match find_terms(session, texts, workers, ignore_cache, stop) {
         Ok(pairs) => pairs,
         Err(BridgeError::Cancelled) => return Err(BridgeError::Cancelled),
         Err(err) => {
-            eprintln!("WARNING finding terms failed ({err}); the batches get the user's glossary alone");
+            crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
+            eprintln!("WARNING finding terms failed ({err}); keeping the user glossary");
             return Ok(());
         }
     };
-
-    let taken: HashSet<String> = user
-        .iter()
-        .flat_map(|g| g.entries.iter())
-        .map(|e| Glossary::normalize_source(&e.source))
-        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
     let entries: Vec<GlossaryEntry> = found
         .into_iter()
-        .filter(|(src, _)| !taken.contains(&Glossary::normalize_source(src)))
+        .filter(|(src, _)| {
+            let key = Glossary::normalize_source(src);
+            !session.glossaries.iter().any(|g| g.contains_key(&key))
+        })
         .map(|(src, tgt)| GlossaryEntry::new(src, tgt, None))
         .collect();
     if !entries.is_empty() {
-        let auto_glossary = Glossary::new("auto_extracted_glossary", entries);
+        let mut name = String::from("auto_extracted_glossary");
+        let mut suffix = 0;
+        while session.glossaries.iter().any(|g| g.name == name) {
+            suffix += 1;
+            name = format!("auto_extracted_glossary#{suffix}");
+        }
+        let auto_glossary = Glossary::new(name, entries);
         session.found = Some(auto_glossary.clone());
         session.glossaries.push(auto_glossary);
     }
     Ok(())
 }
 
-pub(super) fn find_terms(
+/// Store only fingerprints of previously seen blocks and known terms.
+/// This prevents a repeating page header (or an OCR copy of native text)
+/// from triggering the same extraction again when caching is disabled.
+#[derive(Default)]
+pub(super) struct PageTerms {
+    stopped: bool,
+    seen: HashSet<[u8; 16]>,
+    known: HashSet<[u8; 16]>,
+    additional: Arc<Vec<Glossary>>,
+}
+
+impl PageTerms {
+    fn append(&mut self, mut entries: Vec<GlossaryEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        // Bin by powers of two so irregular page sizes cannot leave a long
+        // tail of near-identical indexes. A reader may still own an older
+        // snapshot. Defer that merge rather than copying its term strings.
+        let indexes = Arc::make_mut(&mut self.additional);
+        while let Some(index) = indexes.last_mut() {
+            if index.entries.len().checked_ilog2() > entries.len().checked_ilog2() {
+                break;
+            }
+            let Some(rows) = Arc::get_mut(&mut index.entries) else {
+                break;
+            };
+            let mut previous = std::mem::take(rows);
+            indexes.pop();
+            previous.append(&mut entries);
+            entries = previous;
+        }
+        indexes.push(Glossary::new("ocr_extracted_glossary", entries));
+    }
+}
+
+fn fingerprint(text: &str) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let mut state = Sha256::new();
+    for word in text.split_whitespace() {
+        state.update(word.as_bytes());
+        state.update([0]);
+    }
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&state.finalize()[..16]);
+    bytes
+}
+
+impl Session {
+    pub(super) fn ocr_snapshot(&self) -> Arc<Vec<Glossary>> {
+        let terms = self.page_terms.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(&terms.additional)
+    }
+
+    /// Export all automatically extracted terms, excluding user-supplied
+    /// CSV rows. No additional search index or copy of the terms is built.
+    pub fn extracted_glossary_csv(&self) -> Option<String> {
+        let extra = self.ocr_snapshot();
+        if self.found.is_none() && extra.is_empty() {
+            return None;
+        }
+        Some(Glossary::rows_csv(
+            self.found
+                .iter()
+                .chain(extra.iter())
+                .flat_map(|g| g.entries.iter()),
+        ))
+    }
+
+    /// Feed the existing OCR driver's text to terminology extraction.
+    /// Only one page of text is copied at a time. Run this before dispatch
+    /// of this group's body requests, so token accounting stays disjoint.
+    pub(super) fn extract_ocr_terms(
+        &self,
+        pages: &[Vec<TranslatableItem>],
+        ignore_cache: bool,
+        cancel: &AtomicBool,
+    ) -> Result<(), BridgeError> {
+        let rows = pages.iter().map(|page| {
+            page.iter()
+                .map(|item| &item.text)
+                .filter(|text| word_re().is_match(text))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let found = find_terms(self, rows, self.term_workers, ignore_cache, cancel)?;
+        if found.is_empty() {
+            return Ok(());
+        }
+        let mut terms = self.page_terms.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entries = Vec::new();
+        for (src, tgt) in found {
+            let key = Glossary::normalize_source(&src);
+            if !self.glossaries.iter().any(|g| g.contains_key(&key))
+                && terms.known.insert(fingerprint(&key))
+            {
+                entries.push(GlossaryEntry::new(src, tgt, None));
+            }
+        }
+        terms.append(entries);
+        Ok(())
+    }
+}
+
+/// Match BabelDOC's per-page flush after 600 estimated tokens or 12 paragraphs.
+fn term_batches(page: &[String], mut keep: impl FnMut(&str) -> bool) -> Vec<String> {
+    let mut batches = Vec::new();
+    let mut paragraphs = 0;
+    let mut total = 0.;
+    let mut batch = String::new();
+    for text in page {
+        if text.trim().is_empty() || !keep(text) {
+            continue;
+        }
+        if !batch.is_empty() {
+            batch.push_str("\n\n");
+        }
+        batch.push_str(text);
+        total += tokens(text);
+        paragraphs += 1;
+        if total > TERM_TOKENS || paragraphs > 12 {
+            batches.push(std::mem::take(&mut batch));
+            total = 0.;
+            paragraphs = 0;
+        }
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    batches
+}
+
+type TermOrder = (usize, usize);
+struct Candidates {
+    first: TermOrder,
+    spelling: String,
+    translations: HashMap<String, (usize, TermOrder)>,
+}
+
+/// Count answers as they arrive. Break ties by document order rather than
+/// scheduler timing, including when a later response finishes first.
+#[derive(Default)]
+struct TermVotes(HashMap<String, Candidates>);
+
+impl TermVotes {
+    fn record(&mut self, request: usize, pairs: Vec<(String, String)>) {
+        for (item, (src, tgt)) in pairs.into_iter().enumerate() {
+            let order = (request, item);
+            let key = Glossary::normalize_source(&src);
+            let entry = self.0.entry(key).or_insert_with(|| Candidates {
+                first: order,
+                spelling: src.clone(),
+                translations: HashMap::new(),
+            });
+            if order < entry.first {
+                entry.first = order;
+                entry.spelling = src;
+            }
+            let vote = entry.translations.entry(tgt).or_insert((0, order));
+            vote.0 += 1;
+            vote.1 = vote.1.min(order);
+        }
+    }
+
+    fn finish(self) -> Vec<(String, String)> {
+        let mut terms: Vec<_> = self.0.into_values().collect();
+        terms.sort_unstable_by_key(|entry| entry.first);
+        terms
+            .into_iter()
+            .filter_map(|entry| {
+                let (target, _) = entry
+                    .translations
+                    .into_iter()
+                    .min_by_key(|(_, (count, first))| (std::cmp::Reverse(*count), *first))?;
+                Some((entry.spelling, target))
+            })
+            .collect()
+    }
+}
+
+fn find_terms<P: AsRef<[String]>>(
     session: &Session,
-    texts: &[Vec<String>],
-    user: &[Glossary],
+    texts: impl IntoIterator<Item = P>,
+    workers: usize,
     ignore_cache: bool,
     stop: &AtomicBool,
 ) -> Result<Vec<(String, String)>, BridgeError> {
-    let mut batches: Vec<Vec<String>> = vec![Vec::new()];
-    let mut tok = 0.0f64;
-    for page in texts {
-        for text in page {
-            if tok > TERM_TOKENS {
-                batches.push(Vec::new());
-                tok = 0.0;
-            }
-            batches.last_mut().expect("non-empty batches").push(text.clone());
-            tok += tokens(text);
-        }
+    if stop.load(Ordering::Relaxed) {
+        return Err(BridgeError::Cancelled);
     }
-    if batches[0].is_empty() {
+    if session
+        .page_terms
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .stopped
+    {
         return Ok(Vec::new());
     }
-
-    let before_usage = session.translator.token_usage();
+    let before = session.translator.token_usage();
     let began = Instant::now();
-    let total_batches = batches.len();
-    let started: Arc<Mutex<HashMap<usize, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
-    let (tx, rx) = mpsc::channel::<(usize, Option<Vec<(String, String)>>, f64)>();
-    let workers = Workers::new(session.most_out);
-    let stop_shared = Arc::new(AtomicBool::new(stop.load(Ordering::Relaxed)));
+    let parallel = workers.clamp(1, MAX_AUTO_IN_FLIGHT);
+    let workers = Workers::new(parallel);
+    let stop_shared = Arc::new(AtomicBool::new(false));
+    let desktop = crate::engine::translator::is_desktop();
+    let (tx, rx) = mpsc::channel::<(usize, Option<Vec<(String, String)>>)>();
+    let mut batches = texts.into_iter().flat_map(|page| {
+        let mut terms = session.page_terms.lock().unwrap_or_else(|p| p.into_inner());
+        term_batches(page.as_ref(), |text| terms.seen.insert(fingerprint(text)))
+    });
+    let mut votes = TermVotes::default();
+    let mut total = 0;
+    let mut outstanding = 0;
+    let mut failed = 0;
+    let mut finished = false;
 
-    for (index, batch) in batches.into_iter().enumerate() {
-        let joined = batch.join("\n\n");
-        let reference = build_term_reference(user, &joined);
-        let prompt = TERM_PROMPT
-            .replace("{target_language}", translator_lang(session.translator.as_ref()))
-            .replace("{reference_glossary_section}", &reference)
-            .replace("{example_output}", TERM_EXAMPLE)
-            .replace("{text_to_process}", &joined);
-        let pace = Arc::clone(&session.pace);
-        let started_ref = Arc::clone(&started);
-        let tx_ref = tx.clone();
-        let stop_ref = Arc::clone(&stop_shared);
-        workers.submit(Box::new(move || {
-            let outcome = {
-                let Some(_guard) = pace.gate.acquire(&stop_ref) else {
-                    let _ = tx_ref.send((index, None, 0.0));
-                    return;
-                };
-                let t0 = Instant::now();
-                started_ref
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(index, t0);
-                let parsed = match pace.translator.llm_translate(&prompt, ignore_cache, true) {
-                    Ok(reply) => match term_reply(&reply) {
-                        Ok(pairs) => Some(pairs),
-                        Err(err) => {
-                            eprintln!("WARNING a request for terms failed ({err}); its blocks give none");
-                            None
-                        }
-                    },
-                    Err(err) => {
-                        eprintln!(
-                            "WARNING a request for terms failed ({}: {}); its blocks give none",
-                            err.error_type, err.message
-                        );
-                        None
-                    }
-                };
-                (parsed, t0.elapsed().as_secs_f64())
+    while !finished || outstanding > 0 {
+        while !finished
+            && outstanding < parallel * 2
+            && !stop.load(Ordering::Relaxed)
+            && !stop_shared.load(Ordering::Relaxed)
+        {
+            let Some(joined) = batches.next() else {
+                finished = true;
+                break;
             };
-            if outcome.0.is_some() {
-                pace.replied(outcome.1);
-            }
-            let _ = tx_ref.send((index, outcome.0, outcome.1));
-        }));
-    }
-    drop(tx);
-
-    let mut pending: HashSet<usize> = (0..total_batches).collect();
-    let mut replies: HashMap<usize, (Option<Vec<(String, String)>>, f64)> = HashMap::new();
-
-    while !pending.is_empty() {
+            let reference = build_term_reference(&session.glossaries, &joined);
+            let prompt = TERM_PROMPT
+                .replace(
+                    "{target_language}",
+                    translator_lang(session.translator.as_ref()),
+                )
+                .replace("{example_output}", TERM_EXAMPLE)
+                .replace("{reference_glossary_section}", &reference)
+                .replace("{text_to_process}", &joined);
+            let pace = Arc::clone(&session.pace);
+            let stop_ref = Arc::clone(&stop_shared);
+            let send = tx.clone();
+            let index = total;
+            total += 1;
+            outstanding += 1;
+            workers.submit(Box::new(move || {
+                // The desktop provider owns the independent terminology
+                // rate limit and inflight budget. Its limits can differ
+                // from the body channel's. Legacy jobs use their gate.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _guard = if desktop {
+                        None
+                    } else {
+                        Some(pace.gate.acquire(&stop_ref)?)
+                    };
+                    if stop_ref.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let t0 = Instant::now();
+                    let reply = match pace.translator.llm_translate_terms(&prompt, ignore_cache) {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            // An immutable endpoint or credential failure applies to
+                            // the entire channel. Do not keep scanning later pages
+                            // or submit the same failing prompt on every OCR group.
+                            if matches!(
+                                error.error_type.as_str(),
+                                "AuthenticationError"
+                                    | "PaymentRequiredError"
+                                    | "PermissionDeniedError"
+                                    | "NotFoundError"
+                                    | "ConfigurationError"
+                            ) {
+                                stop_ref.store(true, Ordering::Relaxed);
+                            }
+                            return None;
+                        }
+                    };
+                    let parsed = term_reply(&reply).ok()?;
+                    if !desktop {
+                        pace.replied(t0.elapsed().as_secs_f64());
+                    }
+                    Some(parsed)
+                }))
+                .unwrap_or(None);
+                let _ = send.send((index, outcome));
+            }));
+        }
         if stop.load(Ordering::Relaxed) {
             stop_shared.store(true, Ordering::Relaxed);
             workers.shutdown();
-            let spent = diff_usage(session.translator.token_usage(), before_usage);
-            session.record_term_usage(spent);
+            session.record_term_usage(diff_usage(session.translator.token_usage(), before));
             return Err(BridgeError::Cancelled);
         }
-        match rx.recv_timeout(WAIT_POLL) {
-            Ok((idx, pairs, secs)) => {
-                pending.remove(&idx);
-                replies.insert(idx, (pairs, secs));
-                while let Ok((idx2, pairs2, secs2)) = rx.try_recv() {
-                    pending.remove(&idx2);
-                    replies.insert(idx2, (pairs2, secs2));
+        if outstanding == 0 {
+            break;
+        }
+        match rx.recv_timeout(CANCEL_POLL) {
+            Ok((index, result)) => {
+                outstanding -= 1;
+                if let Some(pairs) = result {
+                    votes.record(index, pairs);
+                } else {
+                    failed += 1;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-
-        let took: Vec<f64> = replies
-            .values()
-            .filter_map(|(terms, secs)| terms.as_ref().map(|_| *secs))
-            .collect();
-        if !pending.is_empty() && !took.is_empty() && 2 * replies.len() >= total_batches {
-            let patience = HEDGE_AFTER_SECONDS.max(HEDGE_FACTOR * median_f64(&took));
-            let now = Instant::now();
-            let started_map = started
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            pending.retain(|idx| {
-                started_map
-                    .get(idx)
-                    .is_none_or(|t0| now.duration_since(*t0).as_secs_f64() <= patience)
-            });
-        }
     }
-
     workers.shutdown();
-    let spent = diff_usage(session.translator.token_usage(), before_usage);
-    session.record_term_usage(spent);
-
-    // Deterministic voting: highest vote count wins; ties broken by first request order.
-    let mut order: Vec<String> = Vec::new();
-    let mut spelled: HashMap<String, String> = HashMap::new();
-    let mut counts: HashMap<String, Vec<(String, usize)>> = HashMap::new();
-
-    for idx in 0..total_batches {
-        if let Some((Some(pairs), _)) = replies.get(&idx) {
-            for (src, tgt) in pairs {
-                let key = Glossary::normalize_source(src);
-                if !spelled.contains_key(&key) {
-                    order.push(key.clone());
-                    spelled.insert(key.clone(), src.clone());
-                }
-                let list = counts.entry(key).or_default();
-                if let Some(entry) = list.iter_mut().find(|(t, _)| t == tgt) {
-                    entry.1 += 1;
-                } else {
-                    list.push((tgt.clone(), 1));
-                }
-            }
-        }
+    session.record_term_usage(diff_usage(session.translator.token_usage(), before));
+    if stop_shared.load(Ordering::Relaxed) {
+        session
+            .page_terms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .stopped = true;
     }
-
-    let mut result = Vec::with_capacity(order.len());
-    for key in order {
-        if let Some(list) = counts.get(&key)
-            && let Some((best_tgt, _)) = list.iter().max_by_key(|(_, c)| *c)
-        {
-            result.push((spelled[&key].clone(), best_tgt.clone()));
-        }
+    if failed + outstanding > 0 {
+        crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
     }
+    let terms = votes.finish();
     eprintln!(
-        "INFO terms: {} requests, {} given up, {} failed, {} terms, {:.1} s",
-        total_batches,
-        total_batches.saturating_sub(replies.len()),
-        replies.values().filter(|(t, _)| t.is_none()).count(),
-        result.len(),
+        "INFO terms: {total} requests, {outstanding} given up, {failed} failed, {} terms, {:.1} s",
+        terms.len(),
         began.elapsed().as_secs_f64(),
     );
-    Ok(result)
+    Ok(terms)
 }
 
 pub(super) fn build_term_reference(user: &[Glossary], joined: &str) -> String {
@@ -328,47 +533,43 @@ pub(super) fn build_term_reference(user: &[Glossary], joined: &str) -> String {
 }
 
 pub(super) fn term_reply(reply: &str) -> Result<Vec<(String, String)>, String> {
-    let mut data: Value =
+    let parsed: Value =
         serde_json::from_str(unfence(reply)).map_err(|e| format!("JSONDecodeError: {e}"))?;
-    if let Value::Object(map) = data {
-        let lists: Vec<&Vec<Value>> = map.values().filter_map(Value::as_array).collect();
-        data = if lists.len() == 1 {
-            Value::Array(lists[0].clone())
-        } else {
-            Value::Array(vec![Value::Object(map)])
-        };
-    }
+    let items = match parsed {
+        Value::Array(items) => items,
+        Value::Object(map) if map.contains_key("error") || map.contains_key("errors") => {
+            return Err("terminology endpoint returned an error object".into());
+        }
+        Value::Object(map) if map.values().filter(|v| v.is_array()).count() == 1 => {
+            let Some(Value::Array(list)) = map.into_values().find(Value::is_array) else {
+                unreachable!();
+            };
+            list
+        }
+        Value::Object(map) => vec![Value::Object(map)],
+        _ => return Err("expected a terminology list".into()),
+    };
     let mut pairs = Vec::new();
-    if let Value::Array(items) = data {
-        for item in items {
-            if let Value::Object(obj) = item
-                && let (Some(src_v), Some(tgt_v)) = (obj.get("src"), obj.get("tgt"))
-            {
-                let src = json_scalar_str(src_v).trim().to_string();
-                let tgt = json_scalar_str(tgt_v).trim().to_string();
-                let src_len = src.chars().count();
-                if !src.is_empty()
-                    && !tgt.is_empty()
-                    && src_len < 100
-                    && !(src == tgt && src_len < 3)
-                {
-                    pairs.push((src, tgt));
-                }
-            }
+    let mut valid = items.is_empty();
+    for item in items {
+        let (Some(src), Some(tgt)) = (item["src"].as_str(), item["tgt"].as_str()) else {
+            continue;
+        };
+        let (src, tgt) = (src.trim(), tgt.trim());
+        if src.is_empty() || tgt.is_empty() || src.contains('\u{fffd}') || tgt.contains('\u{fffd}')
+        {
+            continue;
+        }
+        valid = true;
+        let count = src.chars().count();
+        if count < 100 && !(src == tgt && count < 3) {
+            pairs.push((src.to_owned(), tgt.to_owned()));
         }
     }
-    Ok(pairs)
-}
-
-pub(super) fn json_scalar_str(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Null => "None".to_string(),
-        other => other.to_string(),
+    if !valid {
+        return Err("no valid term objects".into());
     }
+    Ok(pairs)
 }
 
 // ============================================================================
@@ -387,15 +588,13 @@ pub struct Brief {
 impl Brief {
     /// Renders the brief prompt section, yielding precedence to user glossary terms.
     pub fn section(&self, user: &[Glossary]) -> String {
-        let taken: HashSet<String> = user
-            .iter()
-            .flat_map(|g| g.entries.iter())
-            .map(|e| Glossary::normalize_source(&e.source))
-            .collect();
         let rows: Vec<&(String, String, String)> = self
             .terms
             .iter()
-            .filter(|(src, _, _)| !taken.contains(&Glossary::normalize_source(src)))
+            .filter(|(src, _, _)| {
+                let key = Glossary::normalize_source(src);
+                !user.iter().any(|g| g.contains_key(&key))
+            })
             .collect();
 
         let mut lines = vec![
@@ -922,6 +1121,396 @@ mod tests {
             }
             Ok("中文翻译".to_string())
         }
+    }
+
+    #[test]
+    fn term_votes_follow_source_order_even_when_replies_arrive_out_of_order() {
+        let mut votes = TermVotes::default();
+        votes.record(2, vec![("Language model".into(), "语言模型".into())]);
+        votes.record(
+            1,
+            vec![
+                ("AI".into(), "智能".into()),
+                ("language   MODEL".into(), "语言模型".into()),
+            ],
+        );
+        votes.record(
+            0,
+            vec![
+                ("Language Model".into(), "语文模型".into()),
+                ("AI".into(), "人工智能".into()),
+            ],
+        );
+        assert_eq!(
+            votes.finish(),
+            [
+                ("Language Model".to_string(), "语言模型".to_string()),
+                ("AI".to_string(), "人工智能".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn terms_keep_page_boundaries_limits_and_user_references() {
+        let sampled = vec!["word".to_string(); 26];
+        let batches = term_batches(&sampled, |_| true);
+        assert_eq!(batches.len(), 2);
+        assert!(batches.iter().all(|b| b.split("\n\n").count() == 13));
+        let long = vec!["图".repeat(601), "rest".into()];
+        assert_eq!(term_batches(&long, |_| true), long);
+        let mock = Arc::new(MockTranslator::new().with_handler(|prompt| {
+            if !prompt.contains("attention → 注意力") {
+                return Err(EngineError::new(
+                    "InvalidPrompt",
+                    "missing reference glossary",
+                ));
+            }
+            Ok(r#"[{"src":"self-attention","tgt":"自注意力"}]"#.into())
+        }));
+        let mut session = Session::with_translator(mock.clone(), &test_settings(2), 2, "");
+        session.glossaries.push(Glossary::new(
+            "reference",
+            [GlossaryEntry::new("attention", "注意力", None)],
+        ));
+        let pages = vec![
+            vec!["attention on the first page".to_owned()],
+            vec!["attention on the second page".to_owned()],
+        ];
+        let terms = find_terms(&session, &pages, 2, false, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            terms,
+            [("self-attention".to_string(), "自注意力".to_string())]
+        );
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+        assert!(matches!(
+            find_terms(&session, &pages, 1, false, &AtomicBool::new(true)),
+            Err(BridgeError::Cancelled)
+        ));
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn invalid_term_key_stops_later_scans_but_does_not_disable_body_translation() {
+        let mock = Arc::new(
+            MockTranslator::new()
+                .with_handler(|_| Err(EngineError::new("AuthenticationError", "bad term key"))),
+        );
+        let session = Session::with_translator(mock.clone(), &test_settings(1), 1, "");
+        let cancel = AtomicBool::new(false);
+        let mut scanned = 0;
+        let pages = (0..1_000).map(|page| {
+            scanned += 1;
+            vec![format!("Article {page}")]
+        });
+        assert!(
+            find_terms(&session, pages, 1, true, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(scanned <= 2, "read {scanned} pages after key rejection");
+        let later = std::iter::once_with(|| -> Vec<String> { panic!("restarted term extraction") });
+        assert!(
+            find_terms(&session, later, 1, true, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            session.translator.translate("text", true).unwrap(),
+            "译文:text"
+        );
+    }
+
+    #[test]
+    fn live_glossary_snapshots_share_rows_and_compact_irregular_batches_in_order() {
+        let mut terms = PageTerms::default();
+        let mut total = 0;
+        let rows = |start: usize, count: usize| {
+            (start..start + count)
+                .map(|n| GlossaryEntry::new(format!("word-{n:04}"), format!("译文-{n}"), None))
+                .collect()
+        };
+        terms.append(rows(total, 16));
+        total += 16;
+        let reader = Arc::clone(&terms.additional);
+        terms.append(rows(total, 16));
+        total += 16;
+        assert_eq!(reader.len(), 1);
+        assert_eq!(terms.additional.len(), 2);
+        assert!(Arc::ptr_eq(
+            &reader[0].entries,
+            &terms.additional[0].entries
+        ));
+        assert!(
+            reader[0]
+                .get_active_entries_for_text("word-0017")
+                .is_empty()
+        );
+        drop(reader);
+
+        for n in [32, 17, 16, 15, 14, 13, 12, 9, 5, 3, 2, 1, 37, 4] {
+            terms.append(rows(total, n));
+            total += n;
+            assert!(
+                terms
+                    .additional
+                    .windows(2)
+                    .all(|pair| { pair[0].entries.len().ilog2() > pair[1].entries.len().ilog2() })
+            );
+        }
+        let rows: Vec<_> = terms
+            .additional
+            .iter()
+            .flat_map(|g| g.entries.iter())
+            .collect();
+        assert_eq!(rows.len(), total);
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(row.source, format!("word-{n:04}"));
+        }
+    }
+
+    #[test]
+    fn scanned_terms_reuse_recognized_blocks_and_export_one_ordered_csv() {
+        let mock = Arc::new(MockTranslator::new().with_handler(|prompt| {
+            if prompt.contains("Scanned article") {
+                Ok(r#"[{"src":"attention","tgt":"注意力"},{"src":"CPU","tgt":"错误"},{"src":"native","tgt":"重复"}]"#.into())
+            } else {
+                Ok(r#"[{"src":"context","tgt":"上下文"},{"src":"ATTENTION","tgt":"同义重复"}]"#.into())
+            }
+        }));
+        let mut session = Session::with_translator(mock.clone(), &test_settings(2), 2, "");
+        let user = Glossary::new("user", [GlossaryEntry::new("CPU", "处理器", None)]);
+        let native = Glossary::new("auto", [GlossaryEntry::new("native", "原生", None)]);
+        session.found = Some(native.clone());
+        session.glossaries = vec![user, native];
+        let item = |text: &str| TranslatableItem {
+            text: text.into(),
+            styled: text.into(),
+            translation: None,
+            note: String::new(),
+            limit: 0,
+            continues: false,
+        };
+        let first = vec![vec![item("Scanned article about attention and CPU")]];
+        let duplicate = vec![vec![
+            item("Scanned  article about attention\nand CPU"),
+            item("123.45"),
+        ]];
+        let next = vec![vec![item("More context for research about attention")]];
+        let cancel = AtomicBool::new(false);
+        for page in [&first, &duplicate, &next, &first] {
+            session.extract_ocr_terms(page, true, &cancel).unwrap();
+        }
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+        let extra = session.ocr_snapshot();
+        let active = glossary_prompt(
+            session.glossaries.iter().chain(extra.iter()),
+            "attention CPU native context",
+        );
+        for entry in [
+            "| CPU | 处理器 |",
+            "| native | 原生 |",
+            "| attention | 注意力 |",
+            "| context | 上下文 |",
+        ] {
+            assert!(active.contains(entry));
+        }
+        assert_eq!(
+            session.extracted_glossary_csv().unwrap(),
+            "source,target,tgt_lng\nnative,原生,\nattention,注意力,\ncontext,上下文,\n"
+        );
+        let usage = session.usage();
+        assert_eq!(usage["main"]["total"], 0);
+        assert_eq!(usage["term"]["total"], 30);
+    }
+
+    #[test]
+    fn invalid_structured_replies_are_never_reusable() {
+        let user = "## Here is the input:\n\n[{\"id\":0,\"input\":\"Scalar {v0}\"}]";
+        for bad in [
+            r#"{"error":"credentials"}"#,
+            r#"[{"id":0,"output":"标量"}]"#,
+            r#"[{"id":0,"output":"标量 {v0}"},{"id":0,"output":"标量 {v0}"}]"#,
+            r#"[{"id":1,"output":"标量 {v0}"}]"#,
+        ] {
+            assert!(!reusable_reply(user, bad, true, false), "{bad}");
+        }
+        assert!(reusable_reply(
+            user,
+            r#"{"items":[{"id":"0","output":"标量 {v0}"}]}"#,
+            true,
+            false
+        ));
+        for bad in [
+            "null",
+            r#"{"error":"invalid"}"#,
+            r#"[{"src":null,"tgt":"x"}]"#,
+        ] {
+            assert!(!reusable_reply("terms", bad, true, true));
+        }
+        assert!(reusable_reply("terms", "[]", true, true));
+        assert!(reusable_reply(
+            "terms",
+            r#"{"src":"name","tgt":"名称"}"#,
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn single_fallback_and_repair_reuse_the_first_glossary_context_and_markers() {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let observer = Arc::clone(&captured);
+        let mock = MockTranslator::new().with_handler(move |prompt| {
+            let mut requests = observer.lock().unwrap();
+            requests.push(prompt.to_owned());
+            if requests.len() == 1 {
+                Ok("语言模型".into())
+            } else {
+                Ok("语言<s1>模型</s1> {v0}".into())
+            }
+        });
+        let glossaries = [
+            Glossary::new(
+                "user",
+                [GlossaryEntry::new("Language model", "语言模型", None)],
+            ),
+            Glossary::new(
+                "auto",
+                [GlossaryEntry::new("language MODEL", "另一个术语", None)],
+            ),
+        ];
+        let (result, ok) = translate_single(
+            &mock,
+            "Language <s1>model</s1> {v0}",
+            false,
+            "Formal",
+            "Previous context",
+            &glossaries,
+            "Field: science",
+        );
+        assert!(ok);
+        assert_eq!(result.as_deref(), Some("语言<s1>模型</s1> {v0}"));
+        let prompts = captured.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        for prompt in prompts.iter() {
+            assert!(prompt.contains("| Language model | 语言模型 |"));
+            assert!(!prompt.contains("另一个术语"));
+            for required in [
+                "Formal",
+                "Previous context",
+                "Field: science",
+                "## Styles",
+                "{v0}",
+            ] {
+                assert!(prompt.contains(required));
+            }
+        }
+    }
+
+    #[test]
+    fn spacing_in_markers_is_repaired_but_malformed_tags_are_rejected() {
+        let mock = MockTranslator::new()
+            .with_handler(|_| Ok(r#"[{"id":0,"output":"< s 1 >标量< / s1 > { v 2 }"}]"#.into()));
+        let source = "<s1>Scalar</s1> {v2}";
+        let translated = translate_batch(
+            &mock,
+            &[source.into()],
+            "",
+            &[],
+            "",
+            false,
+            "",
+            &[false],
+            &[None],
+        );
+        assert_eq!(translated[0].as_deref(), Some("<s1>标量</s1> {v2}"));
+        assert!(batch_flaw(source, &json!("</s1>标量<s1> {v2}")).is_some());
+        assert!(batch_flaw(source, &json!("<s1>标量</s1> {v2} {v2}")).is_some());
+        assert!(batch_flaw(source, &json!("<s1>标量</s1> {v2} { v 2 }")).is_some());
+        assert!(batch_flaw(source, &json!("<s1>标量</s1>< s1>标量< /s1 > {v2}")).is_some());
+        let other = translate_batch(
+            &MockTranslator::new().with_handler(|_| {
+                Ok(r#"[{"id":0,"output":"{ v 93 } 和 {{ 42 }} 还有 { v 0 }"}]"#.into())
+            }),
+            &["{v0} and {{42}} then {v93}".into()],
+            "",
+            &[],
+            "",
+            false,
+            "",
+            &[false],
+            &[None],
+        );
+        assert_eq!(other[0].as_deref(), Some("{v93} 和 {{42}} 还有 {v0}"));
+    }
+
+    #[test]
+    fn timed_out_batch_is_not_replayed_as_single_requests_or_probe() {
+        let mock = Arc::new(
+            MockTranslator::new().with_handler(|_| Err(EngineError::new("APITimeoutError", "timeout"))),
+        );
+        let session = Arc::new(Session::with_translator(
+            mock.clone(),
+            &test_settings(2),
+            2,
+            "",
+        ));
+        let cancel = AtomicBool::new(false);
+        let mut requests = Requests::new(session, false, &cancel);
+        for word in ["First", "Second", "Third"] {
+            requests.add(TranslatableItem {
+                text: word.into(),
+                styled: word.into(),
+                translation: None,
+                note: String::new(),
+                limit: 0,
+                continues: false,
+            });
+        }
+        requests.flush();
+        let settled = requests.settle(Duration::from_secs(5)).unwrap();
+        assert_eq!(settled, [0, 1, 2]);
+        assert!(requests.out.is_empty());
+        assert!(requests.paragraphs.iter().all(|p| p.translation.is_none()));
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn panicking_backend_settles_once_and_worker_handles_the_next_batch() {
+        let first = AtomicBool::new(true);
+        let mock = Arc::new(MockTranslator::new().with_handler(move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                panic!("mock provider interrupted");
+            }
+            Ok(r#"[{"id":0,"output":"恢复翻译"}]"#.into())
+        }));
+        let session = Arc::new(Session::with_translator(
+            mock.clone(),
+            &test_settings(1),
+            1,
+            "",
+        ));
+        let cancel = AtomicBool::new(false);
+        let mut requests = Requests::new(session, false, &cancel);
+        for (index, word) in ["First", "Second"].into_iter().enumerate() {
+            requests.add(TranslatableItem {
+                text: word.into(),
+                styled: word.into(),
+                translation: None,
+                note: String::new(),
+                limit: 0,
+                continues: false,
+            });
+            requests.flush();
+            assert_eq!(requests.settle(Duration::from_secs(5)).unwrap(), [index]);
+            assert!(requests.out.is_empty());
+            assert!(requests.asks.is_empty());
+        }
+        assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+        assert!(requests.paragraphs[0].translation.is_none());
+        assert_eq!(requests.paragraphs[1].translation.as_deref(), Some("恢复翻译"));
     }
 
     #[test]

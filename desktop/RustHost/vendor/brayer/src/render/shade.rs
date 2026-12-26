@@ -3,7 +3,8 @@
 //! [OUTPUT]: provides `paint_shading` and `paint_shading_in_bounds` to rasterize PDF Shading
 //!           objects (Types 1-7: Function-based, Axial, Radial, Free-Form/Lattice Gouraud,
 //!           Coons Patch, and Tensor-Product Patch) onto a `tiny_skia::Pixmap` with CTM,
-//!           `/BBox`, `/Background`, `BlendMode`, alpha, clip mask, and clip pixel bounds
+//!           bounds, background, blend mode, alpha and clip mask, with bounded
+//!           scanline reuse for opaque, axis-aligned Type 1 shadings
 //! [POS]: shading rasterizer (ISO 32000-1 §8.7.4) invoked by `canvas` for the `sh` operator
 //!        and Type 2 shading patterns
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
@@ -140,37 +141,67 @@ impl GridLut2D {
     }
 
     #[inline]
+    fn coordinate(value: f32, min: f32, scale: f32) -> (usize, f32) {
+        let f = ((value - min) * scale).clamp(0.0, TYPE1_GRID_STEPS as f32);
+        let base = (f as usize).min(TYPE1_GRID_STEPS);
+        (base, f - base as f32)
+    }
+
+    #[inline]
+    fn interpolate(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+        std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+    }
+
+    #[inline]
+    fn horizontal(&self, u: f32, y: usize) -> [f32; 3] {
+        let (x, t) = Self::coordinate(u, self.u_min, self.inv_u_span);
+        let row = y * TYPE1_GRID_SIDE;
+        Self::interpolate(
+            self.entries[row + x],
+            self.entries[row + (x + 1).min(TYPE1_GRID_STEPS)],
+            t,
+        )
+    }
+
+    #[inline]
     fn sample(&self, u: f32, v: f32) -> [f32; 3] {
-        let max_f = TYPE1_GRID_STEPS as f32;
-        let fx = ((u - self.u_min) * self.inv_u_span).clamp(0.0, max_f);
-        let fy = ((v - self.v_min) * self.inv_v_span).clamp(0.0, max_f);
+        let (y, t) = Self::coordinate(v, self.v_min, self.inv_v_span);
+        Self::interpolate(
+            self.horizontal(u, y),
+            self.horizontal(u, (y + 1).min(TYPE1_GRID_STEPS)),
+            t,
+        )
+    }
 
-        let x0 = (fx as usize).min(TYPE1_GRID_STEPS);
-        let y0 = (fy as usize).min(TYPE1_GRID_STEPS);
-        let x1 = (x0 + 1).min(TYPE1_GRID_STEPS);
-        let y1 = (y0 + 1).min(TYPE1_GRID_STEPS);
-        let tx = fx - x0 as f32;
-        let ty = fy - y0 as f32;
-
-        let row0 = y0 * TYPE1_GRID_SIDE;
-        let row1 = y1 * TYPE1_GRID_SIDE;
-        let c00 = self.entries[row0 + x0];
-        let c10 = self.entries[row0 + x1];
-        let c01 = self.entries[row1 + x0];
-        let c11 = self.entries[row1 + x1];
-
-        let top0 = c00[0] + tx * (c10[0] - c00[0]);
-        let top1 = c00[1] + tx * (c10[1] - c00[1]);
-        let top2 = c00[2] + tx * (c10[2] - c00[2]);
-        let bot0 = c01[0] + tx * (c11[0] - c01[0]);
-        let bot1 = c01[1] + tx * (c11[1] - c01[1]);
-        let bot2 = c01[2] + tx * (c11[2] - c01[2]);
-
-        [
-            top0 + ty * (bot0 - top0),
-            top1 + ty * (bot1 - top1),
-            top2 + ty * (bot2 - top2),
-        ]
+    // The two interpolated horizontal grid rows are constant across
+    // several scanlines. Restrict scratch space to 6 KiB even for a poster.
+    fn paint_opaque(&self, inv: InvMatrix, bounds: PixelBounds, pixels: &mut Pixmap) {
+        const TILE: usize = 256;
+        let mut top = [[0.0; 3]; TILE];
+        let mut bottom = top;
+        let stride = pixels.width() as usize;
+        let data = pixels.data_mut();
+        for start in (bounds.x0..bounds.x1).step_by(TILE) {
+            let n = (bounds.x1 - start).min(TILE);
+            let mut previous = None;
+            for y in bounds.y0..bounds.y1 {
+                let v = inv.map(0.5, y as f64 + 0.5).1 as f32;
+                let (row, t) = Self::coordinate(v, self.v_min, self.inv_v_span);
+                if previous != Some(row) {
+                    for dx in 0..n {
+                        let u = inv.map((start + dx) as f64 + 0.5, 0.5).0 as f32;
+                        top[dx] = self.horizontal(u, row);
+                        bottom[dx] = self.horizontal(u, (row + 1).min(TYPE1_GRID_STEPS));
+                    }
+                    previous = Some(row);
+                }
+                let first = (y * stride + start) * 4;
+                for (i, dest) in data[first..first + n * 4].chunks_exact_mut(4).enumerate() {
+                    let [r, g, b] = Self::interpolate(top[i], bottom[i], t);
+                    dest.copy_from_slice(&[unit_to_u8(r), unit_to_u8(g), unit_to_u8(b), 255]);
+                }
+            }
+        }
     }
 }
 
@@ -628,6 +659,27 @@ fn paint_function_based(
     } else {
         None
     };
+
+    if let Some(ref g) = grid
+        && bounds.height() >= TYPE1_GRID_STEPS * 2
+        && inv_total.kx == 0.0 && inv_total.ky == 0.0
+        && clip_mask.is_none() && bbox.is_none()
+        && blend_mode == BlendMode::SourceOver && alpha == 1.0
+    {
+        // Monotone along each axis. Test both endpoints, including flips,
+        // so no pixel needs background blending or a separate domain check.
+        let domain = ShadingBBox { xmin, xmax, ymin, ymax };
+        let inside = |x, y| {
+            let (u, v) = inv_total.map(x, y);
+            domain.contains(u as f32, v as f32)
+        };
+        if inside(bounds.x0 as f64 + 0.5, bounds.y0 as f64 + 0.5)
+            && inside(bounds.x1 as f64 - 0.5, bounds.y1 as f64 - 0.5)
+        {
+            g.paint_opaque(inv_total, bounds, pixmap);
+            return;
+        }
+    }
 
     let pix_w = pixmap.width() as usize;
     let mask_info = clip_mask.map(|m| (m.data(), m.width() as usize, m.height() as usize));
@@ -2698,6 +2750,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pixel_rgba(&pixmap, 5, 5), [0, 255, 255, 255]);
+    }
+
+    #[test]
+    fn axis_aligned_tiles_match_per_pixel_sampling_including_a_flipped_edge() {
+        let mut image = Pixmap::new(297, 166).unwrap();
+        let bounds = PixelBounds { x0: 7, x1: 292, y0: 2, y1: 162 };
+        let inv = InvMatrix { sx: 0.003, sy: -0.005, kx: 0., ky: 0., tx: 0., ty: 0.92 };
+        let grid = GridLut2D {
+            entries: (0..TYPE1_GRID_SIDE.pow(2)).map(|i| {
+                [((i * 7) % 97) as f32 / 96., ((i * 103) % 41) as f32 / 40., 0.375]
+            }).collect(),
+            u_min: 0.03, v_min: 0.18, inv_u_span: 81., inv_v_span: 116.,
+        };
+        grid.paint_opaque(inv, bounds, &mut image);
+        for y in 0..166 {
+            for x in 0..297 {
+                let mut expected = [0; 4];
+                if (7..292).contains(&x) && (2..162).contains(&y) {
+                    let (u, v) = inv.map(x as f64 + 0.5, y as f64 + 0.5);
+                    let rgb = grid.sample(u as f32, v as f32);
+                    composite_pixel(&mut expected, rgb, 1., 255, BlendMode::SourceOver);
+                }
+                assert_eq!(pixel_rgba(&image, x, y), expected);
+            }
+        }
     }
 
     #[test]

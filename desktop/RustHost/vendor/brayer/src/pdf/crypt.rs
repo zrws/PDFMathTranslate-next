@@ -123,7 +123,7 @@ impl SecurityHandler {
         }
         let method = self.resolve_stream_method(&stream.dict);
         if method != CryptMethod::Identity {
-            stream.content = std::sync::Arc::from(self.decrypt_bytes(id, method, &stream.content));
+            stream.content = self.decrypt_bytes(id, method, &stream.content).into();
         }
     }
 

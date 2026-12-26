@@ -1,11 +1,13 @@
-//! [INPUT]: depends on `icu_segmenter`, `unicode_normalization`, `crate::ttf::{FontFace, FontRegistry}`, `crate::canvas::PageCanvas`, `crate::pdf::{Document, ObjectId}`, and `crate::engine::errors::BridgeError`
+//! [INPUT]: depends on `shaping`, `icu_segmenter`, `unicode_normalization`, `crate::ttf::{FontFace, FontRegistry}`, `crate::canvas::PageCanvas`, `crate::pdf::{Document, ObjectId}`, and `crate::engine::errors::BridgeError`
 //! [OUTPUT]: exports `MARK`, `MARKS`, `SENTINEL_START`, `SENTINEL_END`, `marked`, `is_sentinel`, `load_font_face`, `drawable`, `breakable`, `LineBreaks`, `advances`, `length`, `lines`, `wrap`, `lonely`, `company`, `fill`, and `fill_with_leading`
 //! [POS]: UAX #14 line breaking, glyph fallback, orphan-avoiding text wrapping, and overlay text placement shared by `text_engine` and `ocr_engine`, replacing `engine-bridge/pdf2zh_bridge/typeset.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
-use std::collections::{HashMap, HashSet};
+pub(crate) mod shaping;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use icu_segmenter::LineSegmenter;
 use unicode_normalization::UnicodeNormalization;
@@ -221,28 +223,36 @@ fn is_private_use(ch: char) -> bool {
 // Process-Wide Font Face Cache
 // ============================================================================
 
-/// Loads and caches a TrueType `FontFace` by path for the lifetime of the process.
+/// Preserve sharing across pens and page registries. A small working set
+/// keeps repeated width calculations from reopening a large fallback font.
+/// Other faces are released when the last page using them is released.
+#[derive(Default)]
+struct FaceCache {
+    faces: HashMap<PathBuf, Weak<FontFace>>,
+    recent: VecDeque<Arc<FontFace>>,
+}
+
 pub fn load_font_face(path: &Path) -> Result<Arc<FontFace>, BridgeError> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<FontFace>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-
-    {
-        let guard = cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(face) = guard.get(path) {
-            return Ok(Arc::clone(face));
-        }
-    }
-
-    let loaded = Arc::new(FontFace::from_file(path)?);
-    let mut guard = cache
+    static CACHE: OnceLock<Mutex<FaceCache>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Mutex::default)
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = guard
-        .entry(path.to_path_buf())
-        .or_insert_with(|| Arc::clone(&loaded));
-    Ok(Arc::clone(entry))
+        .unwrap_or_else(|p| p.into_inner());
+    if let Some(face) = cache.faces.get(path).and_then(Weak::upgrade) {
+        return Ok(face);
+    }
+    // Load under the cache lock to avoid simultaneous copies of the same
+    // 15 MB CJK font when several pages encounter it for the first time.
+    let face = Arc::new(FontFace::from_file(path)?);
+    cache.faces.insert(path.to_owned(), Arc::downgrade(&face));
+    cache.recent.push_front(Arc::clone(&face));
+    while cache.recent.len() > 1
+        && (cache.recent.len() > 4
+            || cache.recent.iter().map(|f| f.bytes().len()).sum::<usize>() > 32 * 1024 * 1024)
+    {
+        cache.recent.pop_back();
+    }
+    Ok(face)
 }
 
 // ============================================================================
@@ -252,9 +262,9 @@ pub fn load_font_face(path: &Path) -> Result<Arc<FontFace>, BridgeError> {
 /// Prepares `text` for drawing with `face`:
 /// - Collapses runs of whitespace (including line breaks) into single ASCII spaces.
 /// - Preserves style marks (`MARK..MARK + MARKS`) and formula sentinels (`0xE000..0xE800`).
-/// - Replaces characters missing from `face` via `TWINS`, NFKC, or NFKD base letters when
-///   `face` has glyphs for every character of the replacement; leaves unresolvable characters
-///   intact so `.notdef` remains detectable by the quality gate.
+/// - Preserves characters covered by installed fallback faces, then tries compatible
+///   `TWINS` and NFKC forms. Only synthetic test faces may drop combining marks.
+///   Unknown characters remain visible to the drawing preflight check.
 pub fn drawable(text: &str, face: &FontFace) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::with_capacity(collapsed.len());
@@ -263,12 +273,19 @@ pub fn drawable(text: &str, face: &FontFace) -> String {
         if (ch.is_control() && !ch.is_whitespace())
             || matches!(
                 ch,
-                '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{FEFF}'
+                '\u{00AD}' | '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}'
             )
         {
             continue;
         }
-        if ch.is_whitespace() || marked(ch) || is_sentinel(ch) || face.has_glyph(ch) != 0 {
+        if ch.is_whitespace()
+            || marked(ch)
+            || is_sentinel(ch)
+            || shaping::format_control(ch)
+            || crate::ttf::is_variation_selector(ch)
+            || face.has_glyph(ch) != 0
+            || shaping::has_fallback(face, ch)
+        {
             out.push(ch);
             continue;
         }
@@ -294,7 +311,8 @@ pub fn drawable(text: &str, face: &FontFace) -> String {
             .nfkd()
             .filter(|&c| canonical_combining_class(c) == 0)
             .collect();
-        if !bare.is_empty()
+        if face.source().is_none()
+            && !bare.is_empty()
             && !is_same_single_char(&bare, ch)
             && bare.chars().all(|c| face.has_glyph(c) != 0)
         {
@@ -549,6 +567,9 @@ pub fn advances(
     boxes: Option<&HashMap<char, f32>>,
     faces: Option<&HashMap<char, Arc<FontFace>>>,
 ) -> Vec<f32> {
+    if let Ok(Some(plan)) = shaping::plan(text, face, size, boxes, faces) {
+        return plan.advances;
+    }
     let mut out = Vec::with_capacity(text.chars().count());
     let mut current: &FontFace = face;
     for ch in text.chars() {
@@ -578,6 +599,9 @@ pub fn length(
     let has_marks = text.chars().any(marked);
     let has_boxes = boxes.is_some_and(|map| !map.is_empty() && text.chars().any(|c| map.contains_key(&c)));
     if !has_marks && !has_boxes {
+        if let Ok(Some(plan)) = shaping::plan(text, face, size, boxes, faces) {
+            return plan.advances.into_iter().sum();
+        }
         return face.text_length(text, size);
     }
     advances(text, face, size, boxes, faces).into_iter().sum()
@@ -719,6 +743,11 @@ pub fn wrap(
                 end = cut;
             }
         }
+        // A ligature or combining sequence occupies one measured cluster.
+        // Do not orphan its continuation characters at a hard wrap.
+        while end < chars.len() && widths[end] == 0.0 && !marked(chars[end]) {
+            end += 1;
+        }
         starts.push(start);
         start = end;
         while start < chars.len() && chars[start].is_whitespace() {
@@ -821,6 +850,10 @@ pub fn fill_with_leading(
         return Ok(());
     }
 
+    // Validate before clipping so unavailable glyphs cannot disappear
+    // merely because a paragraph was too large for its original box.
+    shaping::validate(&clean, &face, None, None)?;
+    let rtl = shaping::rtl(&clean);
     let mut cur_size = size;
     let mut wrapped = wrap(&clean, &face, cur_size, width, width, None, None);
     while (wrapped.len() as f32) * cur_size * leading > height && cur_size > MIN_FILL_SIZE {
@@ -829,12 +862,30 @@ pub fn fill_with_leading(
     }
 
     let font_name = resolve_overlay_font_name(registry, &face);
-    registry.use_on_page(doc, page_id, &font_name, Arc::clone(&face))?;
-
+    let mut registered = false;
     for (index, line) in wrapped.iter().enumerate() {
         let baseline = y0 + cur_size * (0.88 + (index as f32) * leading);
+        let x = if rtl {
+            x0 + (width - length(line, &face, cur_size, None, None)).max(0.0)
+        } else {
+            x0
+        };
+        if let Some(plan) = shaping::plan(line, &face, cur_size, None, None)? {
+            for part in plan.parts {
+                if let shaping::Part::Text(run) = part {
+                    run.draw(
+                        canvas, registry, doc, page_id, [x, baseline], &face, &font_name, cur_size, rgb,
+                    )?;
+                }
+            }
+            continue;
+        }
+        if !registered {
+            registry.use_on_page(doc, page_id, &font_name, Arc::clone(&face))?;
+            registered = true;
+        }
         let encoded = registry.encode_text(&font_name, line)?;
-        canvas.draw_text_hex([x0, baseline], &font_name, &encoded, cur_size, rgb, 0)?;
+        canvas.draw_text_hex([x, baseline], &font_name, &encoded, cur_size, rgb, 0)?;
     }
 
     Ok(())
@@ -1022,11 +1073,25 @@ mod tests {
         glyphs.push(('□', 1000));
         glyphs.push(('✓', 1000));
         // CJK sample chars and full-width punctuation: width 1000 (1.0 em)
-        for ch in "测验试控制研究的检验效能零假设译准确率为类工具有引用后面的字你好世界，。、（）“”".chars() {
+        for ch in "测验试控制研究的检验效能零假设译准确率为类工具有引用后面的字你好世界内容与，。、（）“”".chars() {
             glyphs.push((ch, 1000));
         }
         let bytes = build_synthetic_ttf(&glyphs);
         Arc::new(FontFace::from_bytes(Arc::from(bytes)).expect("valid synthetic TTF"))
+    }
+
+    #[test]
+    fn hidden_controls_are_ignored_but_unsupported_visible_glyphs_fail() {
+        let face = test_face();
+        let text = drawable("A\u{FEFF}\u{200B}\u{00AD}\u{2060}\u{2062}B", &face);
+        assert_eq!(text, "AB");
+        shaping::validate(&text, &face, None, None).unwrap();
+        let result = shaping::validate("ABC \u{10FFFF}", &face, None, None);
+        let Err(BridgeError::Engine(error)) = result else {
+            panic!("expected explicit missing glyph")
+        };
+        assert_eq!(error.error_type, "MissingGlyph");
+        assert!(error.message.contains("U+10FFFF"));
     }
 
     #[test]

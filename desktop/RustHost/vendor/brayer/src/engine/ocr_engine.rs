@@ -138,12 +138,8 @@ pub fn shutdown() {
 
 /// Resolves the Source Han Sans font path for `lang_out` under `~/.cache/brayer/fonts`.
 pub fn font_for_lang(lang_out: &str) -> Result<PathBuf, BridgeError> {
-    let name = if lang_out == "zh-CN" {
-        "SourceHanSansCN-Regular.ttf"
-    } else {
-        "SourceHanSansHK-Regular.ttf"
-    };
-    let path = assets::font_path(name);
+    let name = super::desktop::font_name(lang_out, false, false);
+    let path = assets::font_path(&name);
     if !path.is_file() {
         return Err(BridgeError::Engine(EngineError::new(
             "AssetMissing",
@@ -250,6 +246,16 @@ fn read_page(
 ) -> Result<(RenderedImage, f32, Vec<OcrLine>, Vec<(String, f32, Rect)>), BridgeError> {
     let page_rect = displayed_page_rect(doc, page_id);
     let page_width = page_rect[2] - page_rect[0];
+    if crate::engine::desktop::options().is_some() {
+        // Bound scans and posters before rendering. A4 at 150 dpi is unchanged.
+        let max_side = page_width.max(page_rect[3] - page_rect[1]).max(1.0);
+        let dpi = RENDER_DPI.min(72.0 * 3072.0 / max_side);
+        let (image, scale) = super::shared::render_for_vision_at_dpi(doc, page_index, page_width, dpi)?;
+        let lines = ocr_lines(&image, scale, Some((doc, page_id)), [0.0, 0.0])?;
+        let boxes = if lines.is_empty() { Vec::new() } else { layout_boxes(&image, scale)? };
+        let (lines, boxes) = clean_columns_and_gutters(&image, scale, Some((doc, page_id)), lines, boxes)?;
+        return Ok((image, scale, lines, boxes));
+    }
     let (image, scale) = render_for_vision(doc, page_index, page_width)?;
     // Run CPU PP-OCRv6 and GPU/CoreML DocLayout-YOLO concurrently on the same immutable image.
     let img_ref = &image;
@@ -1360,6 +1366,14 @@ fn paragraphs_with_obstacles(
             .total_cmp(&rb[1])
             .then_with(|| ra[0].total_cmp(&rb[0]))
     });
+    if let Some(options) = super::desktop::options() {
+        found.retain(|p| {
+            let take = (options.tables || p.label != "table")
+                && p.text().trim().chars().count() >= options.min_length;
+            if !take { extra_obstacles.push(p.rect()); }
+            take
+        });
+    }
     (found, extra_obstacles)
 }
 
@@ -1547,7 +1561,8 @@ pub fn read_pictures(
     page_id: ObjectId,
     number: usize,
 ) -> Result<OcrPage, BridgeError> {
-    if std::env::var("PDF2ZH_NO_IMAGE_OCR").ok().as_deref() == Some("1") {
+    if super::desktop::options().is_some_and(|job| !job.image_ocr)
+        || std::env::var("PDF2ZH_NO_IMAGE_OCR").ok().as_deref() == Some("1") {
         return Ok(OcrPage {
             number,
             lines: Vec::new(),
@@ -1754,6 +1769,9 @@ fn median_rgb(pixels: &[[u8; 3]]) -> [f64; 3] {
 /// When `label == true`, selects the dominant 16-bin quantized RGB mode in the padded box
 /// before taking the median background, matching `ocr_engine.py::_palette` byte-for-byte.
 fn palette(image: &RenderedImage, rect: Rect, scale: f32, label: bool) -> Palette {
+    if super::desktop::options().is_some_and(|o| o.ocr_workaround) {
+        return ([1.; 3], [0.; 3]);
+    }
     let width = image.width as usize;
     let height = image.height as usize;
     if width == 0
@@ -1945,6 +1963,11 @@ fn normalized_eq(a: &str, b: &str) -> bool {
 
 #[inline]
 fn is_shown(paragraph: &OcrParagraph) -> bool {
+    if super::translator::is_desktop() {
+        return paragraph.translation.as_deref().is_some_and(|s| {
+            !s.trim().is_empty() && !normalized_eq(s, &paragraph.text())
+        });
+    }
     if paragraph.label == "figure" {
         return paragraph
             .translation
@@ -2188,10 +2211,24 @@ impl OcrChunkDriver {
 
     /// Constructs an `OcrChunkDriver` reusing an already-opened shared `Arc<Document>`.
     pub fn from_doc(source: Arc<Document>, font_path: PathBuf, group: Group) -> Self {
-        let source_page_ids = Arc::new(source.get_pages().into_values().collect());
+        let index = pdf_ops::IndexedSource::new(source, Default::default());
+        Self::indexed_driver(&index, font_path, group)
+    }
+
+    /// Keep the same immutable page index as the native text groups.
+    pub fn from_indexed(
+        settings: &Settings,
+        index: &pdf_ops::IndexedSource,
+        group: Group,
+    ) -> Result<Self, BridgeError> {
+        let font = font_for_lang(&settings.translation.lang_out)?;
+        Ok(Self::indexed_driver(index, font, group))
+    }
+
+    fn indexed_driver(index: &pdf_ops::IndexedSource, font_path: PathBuf, group: Group) -> Self {
         Self {
-            source,
-            source_page_ids,
+            source: Arc::clone(&index.doc),
+            source_page_ids: Arc::clone(&index.pages),
             font_path,
             group,
             next_page: 0,
@@ -2221,8 +2258,8 @@ impl ChunkDriver for OcrChunkDriver {
                 let pages = self.group.pages.clone();
                 self.prefetch = Some(BoundedPrefetcher::spawn(
                     pages.len(),
-                    OCR_PREFETCH_WORKERS,
-                    OCR_PREFETCH_WINDOW,
+                    if super::desktop::options().is_some() { 1 } else { OCR_PREFETCH_WORKERS },
+                    super::desktop::threads(OCR_PREFETCH_WINDOW),
                     move |idx| analyse_ocr_page(&source, &page_ids, pages[idx]),
                 ));
             }
@@ -2354,9 +2391,14 @@ impl ChunkDriver for OcrChunkDriver {
             {
                 std::fs::create_dir_all(parent)?;
             }
-            let dual = edit::build_dual(&[&originals, &rights, &overlays], &specs)?;
-            dual.save_compact(&self.group.target)?;
-            Some(Arc::new(dual))
+            let sources = [&originals, &rights, &overlays];
+            if super::translator::is_desktop() {
+                Some(Arc::new(edit::build_translated(&sources, &specs)?))
+            } else {
+                let dual = edit::build_dual(&sources, &specs)?;
+                dual.save_compact(&self.group.target)?;
+                Some(Arc::new(dual))
+            }
         } else {
             None
         };

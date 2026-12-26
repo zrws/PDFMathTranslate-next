@@ -31,7 +31,7 @@ const PROVIDER_CPU: u8 = 0;
 const PROVIDER_COREML: u8 = 1;
 const PROVIDER_DML: u8 = 2;
 
-const DEFAULT_NAMES: &[&str] = &[
+pub const DEFAULT_NAMES: &[&str] = &[
     "title",
     "plain text",
     "abandon",
@@ -91,10 +91,13 @@ impl LayoutModel {
         explicit_ort_dylib: Option<&Path>,
     ) -> Result<Self, VisionError> {
         let (env, dylib_path) = init_ort(explicit_ort_dylib)?;
-        let no_gpu = std::env::var("PDF2ZH_NO_GPU").ok().as_deref() == Some("1");
+        let no_gpu = crate::engine::desktop::options().is_some()
+            || std::env::var("PDF2ZH_NO_GPU").ok().as_deref() == Some("1");
         let _ = (&dylib_path, no_gpu);
 
+        #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_mut))]
         let mut loaded: Option<(Session, u8, bool)> = None;
+        #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_mut))]
         let mut fallback_reason: Option<String> = None;
 
         #[cfg(target_os = "macos")]
@@ -191,6 +194,12 @@ impl LayoutModel {
         let orig_w = rgb.width;
         let orig_h = rgb.height;
 
+        // Inference is serialized. Only the active page needs a 12 MiB input tensor.
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         // Letterbox resize + pad (114, 114, 114) + HWC RGB -> CHW BGR [0, 1] in a single tensor pass.
         let r = (INPUT_SIZE as f64 / orig_h as f64).min(INPUT_SIZE as f64 / orig_w as f64);
         let resized_h = ((orig_h as f64 * r).round_ties_even() as usize).clamp(1, INPUT_SIZE);
@@ -207,11 +216,6 @@ impl LayoutModel {
             letterbox_rgb_to_bgr_chw_f32(resized.as_view(), top, left, INPUT_SIZE)
         };
         let input_tensor = Tensor::from_array(([1usize, 3, INPUT_SIZE, INPUT_SIZE], tensor_data))?;
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let raw_rows = run_with_dml_fallback(
             &mut guard,
@@ -334,6 +338,14 @@ fn build_directml_session(env: &Environment, model_path: &Path) -> ort::Result<S
 fn build_cpu_session(env: &Environment, model_path: &Path) -> ort::Result<Session> {
     let mut builder = Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
+        .with_intra_threads(crate::engine::desktop::options().map_or_else(
+            || std::env::var("RAYON_NUM_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2).clamp(1, 8),
+            |job| job.threads.clamp(1, 4),
+        ))?
+        .with_memory_pattern(false)?
+        .with_inter_threads(1)?
+        .with_intra_op_spinning(false)?
+        .with_inter_op_spinning(false)?
         .with_execution_providers([ep::CPU::default().build()])?;
     builder.commit_from_file(model_path)
 }
@@ -529,7 +541,7 @@ fn rgb_hwc_to_bgr_chw_f32(view: ImageView<'_>) -> Vec<f32> {
 
 /// Rescale `[x1, y1, x2, y2]` from padded model space `(img1_h, img1_w)` back to original image
 /// space `(img0_h, img0_w)` by removing letterbox padding and rescaling.
-fn scale_boxes(
+pub(crate) fn scale_boxes(
     xyxy: [f32; 4],
     img1_shape: (usize, usize),
     img0_shape: (usize, usize),
