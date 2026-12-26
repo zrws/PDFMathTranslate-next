@@ -6,6 +6,7 @@
 mod compact;
 mod font_rule;
 mod inline_math;
+mod operands;
 mod decorations;
 use decorations::PageLayout;
 mod extract;

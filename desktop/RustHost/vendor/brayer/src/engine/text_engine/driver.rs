@@ -997,6 +997,105 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mixed_tex_operands_stay_in_the_placeholder_without_grabbing_identifiers_or_prose() {
+        let run = |s: &str, x: f32, math| {
+            make_test_span(s, x, 10., x + 4. * s.chars().count() as f32, 20., 10., 18., false, 0, math, false)
+        };
+        for (left, right, value, rest) in [
+            (" q →", "1, we obtain", "1", ", we obtain"),
+            (" r >", " 1), assume", " 1", "), assume"),
+            ("n ≡", "0 mod n", "0", " mod n"),
+            ("x ≤", " −1.25e-3 in the", " −1.25e-3", " in the"),
+        ] {
+            let before = run(left, 0., true);
+            let after = run(right, before.rect[2] + 4.95, false);
+            let out = glue_formulas(vec![before, after]);
+            assert_eq!(out.len(), 3);
+            assert!(out[1].formula && !out[2].formula);
+            assert_eq!(out[1].text, value);
+            assert_eq!(out[2].text, rest);
+            assert_eq!(out[1].chars.len(), value.chars().count());
+        }
+        let out = glue_formulas(vec![
+            run("for 0", 0., false), run(" ≤ |", 20., true), run("k", 36., false),
+            run("| ≥", 40., true), run("0, we", 52., false)
+        ]);
+        let math: String = out.iter().filter(|s| s.formula).map(|s| s.text.as_str()).collect();
+        assert_eq!(math, "0 ≤ |k| ≥0");
+        let mut n = run("n", 20., true);
+        n.font = "ABCDEF+CMMI10".to_owned();
+        let out = glue_formulas(vec![run("by 2", 4., false), n.clone()]);
+        assert_eq!(out[1].text, "2");
+        assert!(out[1].formula);
+        let out = glue_formulas(vec![run("ISO2", 4., false), n]);
+        assert_eq!(out[0].text, "ISO2");
+        assert!(!out[0].formula);
+        for (pos, cell, text) in [(81., -1, "1 of these"), (24., 3, "1 of these"), (24., -1, "1st place")] {
+            let mut right = run(text, pos, false);
+            right.cell = cell;
+            let out = glue_formulas(vec![run("q →", 12., true), right]);
+            assert!(!out[1].formula);
+            assert_eq!(out[1].text, text);
+        }
+    }
+
+    #[test]
+    fn a_binomial_script_is_not_a_numbered_list() {
+        let upper = make_test_line(vec![
+            make_test_span("q", 330., 550., 337.6, 559.9, 10., 557.4, false, 0, true, true),
+            make_test_span("(", 337.6, 546.4, 341.4, 556.4, 10., 553.9, false, 0, true, true),
+            make_test_span("r", 341.4, 546., 344.7, 551., 5., 549.8, false, 0, true, true)
+        ], 557.4);
+        let lower = make_test_line(vec![
+            make_test_span("2", 341.5, 551.7, 344.9, 556.7, 5., 555.5, false, 0, false, false),
+            make_test_span(") ", 344.9, 546.4, 352.2, 556.4, 10., 553.9, false, 0, false, false),
+            make_test_span("<", 352.2, 550., 360., 559.9, 10., 557.4, false, 0, true, true),
+            make_test_span("b", 360., 550., 364., 559.9, 10., 557.4, false, 0, true, true)
+        ], 557.4);
+        assert!(is_listed(&lower));
+        let mut other = lower.clone();
+        other.body[0].cell = 1;
+        assert_eq!(join_rows(vec![upper.clone(), other]).len(), 2);
+        let mut other = lower.clone();
+        other.body[0].size = 10.;
+        assert_eq!(join_rows(vec![upper.clone(), other]).len(), 2);
+        let joined = join_rows(vec![upper, lower]);
+        assert_eq!(joined.len(), 1);
+        assert!(joined[0].body.iter().all(|s| s.formula));
+        assert_eq!(joined[0].text(), "q(r2) <b");
+    }
+
+    #[test]
+    fn a_separate_numerator_follows_the_inline_denominator() {
+        let numerator = make_test_line(vec![
+            make_test_span("−", 216.6, 143.9, 222.8, 150.9, 7., 149.2, false, 0, true, true),
+            make_test_span("B", 222.8, 143.7, 228.9, 150.7, 7., 149.2, false, 0, true, true),
+        ], 149.2);
+        let denominator = make_test_line(vec![
+            make_test_span("(A+C)", 200.4, 151.2, 245.3, 158.2, 7., 156.5, false, 0, true, true),
+            make_test_span(", respectively", 246.5, 145.5, 310., 155.5, 10., 153., false, 0, false, false),
+        ], 153.);
+        let bar = [200.4, 150.4, 245.3, 150.9];
+        let bounds = [200.4, 143.7, 310., 158.2];
+        let mut blocks = vec![(bounds, vec![numerator, denominator])];
+        // A nearby display formula can add a candidate from an entirely
+        // different block. Its row index cannot be used in this block.
+        assert_eq!(inline_denominator(&blocks[0].1, &[(3, 99, 0), (7, 0, 1)], &[(7, 1, 0)], bar), None);
+        let mut cells = blocks.clone();
+        cells[0].1[0].body[0].cell = 4;
+        promote_fraction_spans(&mut cells, &[bar]);
+        assert_eq!(cells[0].1.len(), 2);
+        promote_fraction_spans(&mut blocks, &[bar]);
+        let lines = blocks.pop().unwrap().1;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text(), "−B(A+C), respectively");
+        let mut para = TextParagraph::new(lines, bounds, false);
+        para.ensure_read();
+        assert_eq!(para.text(), "{v0}, respectively");
+        assert_eq!(para.placeholders.len(), 1);
+    }
+
     fn temp_dir_unique(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -228,6 +228,11 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
     }
 
     let len = spans.len();
+    for i in 1..len.saturating_sub(1) {
+        if operands::enclosed(&spans[i - 1], &spans[i], &spans[i + 1]) {
+            spans[i].formula = true;
+        }
+    }
     // TeX can draw "2.4 °C" in five different font runs, with only
     // the decimal point and degree sign marked as math. A preceding
     // "The value is 2" must not leave its 2 outside the placeholder.
@@ -241,7 +246,8 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
             _ => false,
         };
         let close = i > 0 && (s.rect[0] - spans[i - 1].rect[2]).abs() <= 0.4 * s.size;
-        (s.formula, numeric_suffix && close)
+        let suffix = spans.get(i + 1).and_then(|right| operands::suffix(s, right));
+        (s.formula, numeric_suffix && close, suffix)
     }).collect();
     let mut out: Vec<Span> = Vec::with_capacity(len);
 
@@ -347,9 +353,14 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
             {
                 start += 1;
             }
+            if start == 0 {
+                start = out.last().and_then(|left| operands::prefix(left, &span)).unwrap_or(0);
+            }
         }
         if after {
-            if is_formula_orig[index + 1].1 {
+            if let Some(suffix) = is_formula_orig[index].2 {
+                end = suffix.max(start);
+            } else if is_formula_orig[index + 1].1 {
                 let old_end = end;
                 while end > start && chars[end - 1].is_ascii_digit() {
                     end -= 1;
@@ -618,7 +629,7 @@ pub(super) fn join_rows_with_witnesses(
 
             let ok = !gutter
                 && line.marker.is_none()
-                && !is_listed(&line)
+                && (!is_listed(&line) || (stacked && operands::binomial(previous, &line)))
                 && !prev_is_lone_marker
                 && ((line.baseline - previous.baseline).abs() < 0.2 * prev_size
                     || script
@@ -1064,6 +1075,42 @@ pub(super) fn attach_markers(mut blocks: Vec<(Rect, Vec<TextLine>)>) -> Vec<(Rec
         .collect()
 }
 
+/// A small numerator can be the only run of one raw PDF line. Its
+/// denominator is then followed by the rest of the sentence on the next
+/// line, possibly starting with another operator. Keep both halves on that
+/// line so the numerator travels with the translated fraction. Require a
+/// complete, isolated numerator directly above a matching denominator in
+/// the same cell. Leave independent display equations and tables alone.
+pub(super) fn inline_denominator(
+    lines: &[TextLine],
+    above: &[(usize, usize, usize)],
+    below: &[(usize, usize, usize)],
+    bar: Rect,
+) -> Option<(usize, usize)> {
+    let &(block, row, _) = above.last()?;
+    let top = lines.get(row)?;
+    if top.marker.is_some() || top.body.len() != above.len()
+        || above.iter().any(|&(b, l, _)| (b, l) != (block, row))
+    {
+        return None;
+    }
+    let bottom = lines.get(row + 1)?;
+    let (_, _, start) = *below.iter().find(|&&(b, l, _)| (b, l) == (block, row + 1))?;
+    let den = bottom.body.get(start)?;
+    let size = top.size().max(den.size);
+    let gap = den.baseline - top.baseline;
+    if bottom.marker.is_some()
+        || !(0.45 * size..1.65 * size).contains(&gap)
+        || (top.baseline - bar[1]).abs() > 0.65 * size
+        || (den.rect[1] - bar[3]).abs() > 0.5 * size
+        || top.body.iter().chain(&bottom.body).any(|s| s.cell != den.cell)
+        || (bottom.rect[0] >= bar[0] - 0.5 * size && bottom.rect[2] <= bar[2] + 0.5 * size)
+    {
+        return None;
+    }
+    Some((row + 1, start))
+}
+
 /// Promotes non-prose numerator and denominator spans sandwiching a thin horizontal fraction bar
 /// (vector rule or 1x1 `/ImageMask` vinculum) to `formula = true` so Roman-font inline TeX
 /// fractions like `(\frac{10+20+120}{3} = 50)` stay atomic instead of stranding the denominator.
@@ -1122,6 +1169,16 @@ pub(super) fn promote_fraction_spans(blocks: &mut Vec<(Rect, Vec<TextLine>)>, ba
                 span.formula = true;
                 span.keep = true;
                 dirty_lines.insert((b_idx, l_idx));
+            }
+            if let Some((row, insert_at)) =
+                inline_denominator(&blocks[host_b].1, &above, &below, bar)
+            {
+                let lines = &mut blocks[host_b].1;
+                let num = std::mem::take(&mut lines[host_l].body);
+                lines[row].body.splice(insert_at..insert_at, num);
+                lines[row].rect = non_empty_rect_union(lines[row].rect, lines[host_l].rect);
+                removed[host_b][host_l] = true;
+                continue;
             }
             for &(b_idx, l_idx, _) in &below {
                 if b_idx != host_b
