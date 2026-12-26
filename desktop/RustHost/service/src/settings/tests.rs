@@ -496,7 +496,15 @@ fn moved_portable_profile_rebinds_only_its_verified_files() -> Result<()> {
     let mut moved = Store::open(&current, &tmp.path().join("downloads"))?;
     initialize(&mut moved)?;
     let record = &read_json(&marker)?["config"][0];
-    assert_eq!(record["target"], json!(current.join(CONFIG)));
+    assert_eq!(
+        record["target"],
+        json!(
+            current
+                .join(".config")
+                .join("pdf2zh")
+                .join("config.v3.toml")
+        )
+    );
     let backup = Path::new(record["backup"].as_str().unwrap());
     assert!(backup.starts_with(&current));
     assert_eq!(migrate::restore(&current, backup)?, OLD_CONFIG.as_bytes());

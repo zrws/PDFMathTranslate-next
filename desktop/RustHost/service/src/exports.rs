@@ -422,19 +422,16 @@ mod tests {
             export.save("job", home.to_str().unwrap(), key, alongside, None, false)
         };
         let first = save(&id, false)?;
-        assert_eq!(
-            first["saved_paths"],
-            json!([home.join("文档/文档_双语对照.pdf")])
-        );
+        let saved = home.join("文档").join("文档_双语对照.pdf");
+        assert_eq!(first["saved_paths"], json!([saved]));
         assert!(save(&id, true).is_err());
-        let saved = home.join("文档/文档_双语对照.pdf");
         fs::remove_file(&saved)?;
         assert_eq!(save(&id, false)?["saved_paths"], first["saved_paths"]);
         assert_eq!(fs::read(&saved)?, b"%PDF-original");
         let second = save(&Uuid::new_v4().to_string(), false)?;
         assert_eq!(
             second["saved_paths"][1],
-            json!(home.join("文档/文档_双语对照_第2版.pdf"))
+            json!(home.join("文档").join("文档_双语对照_第2版.pdf"))
         );
         fs::write(&saved, b"changed")?;
         assert!(save(&id, false).is_err());

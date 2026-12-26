@@ -260,7 +260,14 @@ mod tests {
         let store = Store::open(&home, &home.join("downloads"))?;
         assert!(!old.exists());
         let state = &store.state;
-        let source = home.join("work/uploads").join(id);
+        // Keep the old mixed-separator fixtures. Relocation rebuilds each
+        // component using the current platform's native separator.
+        let source = home.join("work").join("uploads").join(id);
+        let output = home.join("work").join("outputs").join("A").join("译文.pdf");
+        let relocated_terms = home
+            .join("work")
+            .join("glossary-snapshots")
+            .join(format!("{}.csv", files::digest(csv)));
         assert_eq!(
             state["prefs"]["download_dir"],
             json!(home.join("Downloads"))
@@ -280,10 +287,7 @@ mod tests {
         });
         for row in [&state["tasks"]["A"], restored[0], restored[1]] {
             assert_eq!(row["file_path"], json!(source));
-            assert_eq!(
-                row["outputs"]["mono"]["path"],
-                json!(home.join("work/outputs/A/译文.pdf"))
-            );
+            assert_eq!(row["outputs"]["mono"]["path"], json!(output));
             assert_eq!(row["saved_paths"], json!([external]));
             let opts = &row["options"];
             assert_eq!(opts["auto_export"], false);
@@ -291,11 +295,11 @@ mod tests {
             assert_eq!(opts["source_directory"], json!(external));
             assert_eq!(
                 opts["glossary_fingerprints"][0]["path"],
-                json!(home.join(&terms))
+                json!(relocated_terms)
             );
             assert_eq!(
                 opts["settings_snapshot"]["translation"]["glossaries"],
-                json!(home.join(&terms))
+                json!(relocated_terms)
             );
             assert_eq!(
                 opts["settings_fingerprint"],

@@ -427,7 +427,10 @@ mod tests {
         let row = &store.state["tasks"]["old"];
         assert_eq!(row["legacy_web"], true);
         assert_eq!(row["status"], "cancelled");
-        assert_eq!(row["file_path"], json!(home.join("work/uploads").join(id)));
+        assert_eq!(
+            row["file_path"],
+            json!(home.join("work").join("uploads").join(id))
+        );
         assert_eq!(row["file_sha256"], files::identity(&file)?["sha256"]);
         assert_eq!(
             row["options"],

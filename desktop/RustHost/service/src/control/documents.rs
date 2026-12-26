@@ -209,11 +209,14 @@ fn filename(raw: &str) -> String {
 
 fn file_id(filename: &str) -> String {
     let stem = &filename[..filename.len() - 4];
+    // An upload and its .meta.json sidecar may move between NTFS, a
+    // network share and a UTF-8 filesystem. Keep both limits on every host.
+    // The full display name stays in metadata and existing IDs remain valid.
     let mut name = String::new();
-    for ch in stem.chars().take(176) {
-        if (!cfg!(windows) && name.len() + ch.len_utf8() > 225)
-            || (cfg!(windows) && name.encode_utf16().count() + ch.len_utf16() > 176)
-        {
+    let mut units = 0;
+    for ch in stem.chars() {
+        units += ch.len_utf16();
+        if name.len() + ch.len_utf8() > 225 || units > 176 {
             break;
         }
         name.push(ch);
@@ -570,14 +573,27 @@ mod tests {
     fn bounded_unicode_uploads_and_no_escape() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
-        fs::create_dir_all(root.join("work/uploads"))?;
-        let raw = format!("{}.pdf", "论".repeat(190));
-        let encoded = format!("=?UTF-8?B?{}?=", STANDARD.encode(raw.as_bytes()));
-        assert_eq!(filename(&encoded), raw);
-        let id = file_id(&raw);
-        let path = root.join("work/uploads").join(&id);
-        fs::write(&path, b"test")?;
-        assert_eq!(upload_path(root, &id).unwrap(), path);
+        let uploads = root.join("work").join("uploads");
+        fs::create_dir_all(&uploads)?;
+        for (stem, kept) in [
+            ("论".repeat(190), "论".repeat(75)),
+            ("a".repeat(190), "a".repeat(176)),
+            ("🧮".repeat(70), "🧮".repeat(56)),
+            ("x".repeat(173) + "🧮🧮", "x".repeat(173) + "🧮"),
+        ] {
+            let raw = format!("{stem}.pdf");
+            let encoded = format!("=?UTF-8?B?{}?=", STANDARD.encode(raw.as_bytes()));
+            assert_eq!(filename(&encoded), raw);
+            let id = file_id(&raw);
+            assert!(upload_id(&id));
+            assert_eq!(id[10..], format!("{kept}.pdf"));
+            let path = uploads.join(&id);
+            fs::write(&path, b"test")?;
+            assert_eq!(upload_path(root, &id).unwrap(), path);
+            let row = json!({"file_id":id,"path":path,"filename":raw,"page_count":1});
+            files::atomic_json(&path.with_extension("meta.json"), &row)?;
+            assert_eq!(metadata(root, &id).unwrap(), row);
+        }
         for id in [
             "../bad.pdf",
             "12345678__../x.pdf",
