@@ -1067,6 +1067,47 @@ mod tests {
     }
 
     #[test]
+    fn multi_font_binomial_and_sum_follow_the_rest_of_the_formula() {
+        let run = |s: &str, x: f32, w: f32, size: f32, y: f32, formula| {
+            make_test_span(s, x, y - 0.8 * size, x + w, y + 0.2 * size, size, y, false, 0, formula, formula)
+        };
+        let mut det = run("use det", 10., 32., 10., 90., false);
+        det.font = "CMR10".into();
+        let mut matrix = run(" M(", 42., 14., 10., 90., true);
+        matrix.font = "CMMI10".into();
+        let parts = glue_formulas(vec![
+            det, matrix, run(" .", 56., 5., 10., 90., true), run(" ) then", 61., 30., 10., 90., false),
+        ]);
+        assert_eq!(parts.iter().filter(|s| s.formula).map(|s| s.text.as_str()).collect::<String>(), "det M( . )");
+        let mut operator = run("P", 10., 10., 10., 92., true);
+        operator.font = "ABCDEF+CMEX10".into();
+        let op = make_test_line(vec![operator], 92.);
+        let start = make_test_line(vec![
+            run("i", 20., 3., 7., 103., true), run("m", 23., 6., 10., 100., true),
+            run(" then", 29., 22., 10., 100., false), run(" q", 51., 8., 10., 100., true),
+            run("(", 59., 4., 10., 96., true), run("|", 63., 2., 5., 92., true),
+            run("k", 65., 4., 5., 92., true), run("|", 69., 2., 5., 92., true),
+        ], 100.);
+        let second = make_test_line(vec![
+            run("2 ", 65., 4., 5., 98., false), run(")", 71., 4., 10., 96., false),
+            run("+", 75., 5., 7., 96., true), run("(", 80., 4., 10., 96., true),
+            run("ki", 84., 7., 5., 92., true),
+        ], 96.);
+        let end = make_test_line(vec![
+            run("2 ", 85., 4., 5., 98., false), run(") ", 91., 6., 10., 96., false),
+            run("by", 97., 11., 10., 100., false),
+        ], 100.);
+        let bounds = [10., 80., 110., 108.];
+        let mut blocks = vec![(op.rect, vec![op]), (bounds, join_rows(vec![start, second, end]))];
+        operands::attach_leading_operators(&mut blocks);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].1.len(), 1);
+        let mut para = TextParagraph::new(blocks.pop().unwrap().1, bounds, false);
+        para.ensure_read();
+        assert_eq!(para.text(), "{v0} then {v1} by");
+    }
+
+    #[test]
     fn a_separate_numerator_follows_the_inline_denominator() {
         let numerator = make_test_line(vec![
             make_test_span("−", 216.6, 143.9, 222.8, 150.9, 7., 149.2, false, 0, true, true),

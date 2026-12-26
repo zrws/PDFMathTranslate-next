@@ -354,7 +354,8 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
                 start += 1;
             }
             if start == 0 {
-                start = out.last().and_then(|left| operands::prefix(left, &span)).unwrap_or(0);
+                start = out.last().and_then(|left| operands::prefix(left, &span))
+                    .or_else(|| operands::spaced_close(&out, &chars, &span)).unwrap_or(0);
             }
         }
         if after {
@@ -372,6 +373,11 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
             while end > start && FORMULA_OPEN.contains(chars[end - 1]) {
                 end -= 1;
             }
+        }
+        if before && after && (start > 0 || end < chars.len()) && chars[start..end].iter().all(|c| c.is_whitespace()) {
+            span.formula = true;
+            out.push(span);
+            continue;
         }
         for (a, b, f) in [(0, start, true), (start, end, false), (end, chars.len(), true)] {
             if b > a {
@@ -629,7 +635,7 @@ pub(super) fn join_rows_with_witnesses(
 
             let ok = !gutter
                 && line.marker.is_none()
-                && (!is_listed(&line) || (stacked && operands::binomial(previous, &line)))
+                && !is_listed(&line)
                 && !prev_is_lone_marker
                 && ((line.baseline - previous.baseline).abs() < 0.2 * prev_size
                     || script
@@ -700,6 +706,18 @@ pub(super) fn join_rows_with_witnesses(
             joined.push(line);
         }
     }
+    // Wait until both halves have acquired their scripts: a single row
+    // can contain several adjacent binomials separated by a stacked sum.
+    joined.dedup_by(|lower, upper| {
+        if !operands::binomial(upper, lower) {
+            return false;
+        }
+        upper.rect = non_empty_rect_union(upper.rect, lower.rect);
+        upper.body.append(&mut lower.body);
+        upper.body = glue_formulas(std::mem::take(&mut upper.body));
+        upper.baseline = line_baseline(&upper.body);
+        true
+    });
     joined
 }
 
@@ -1317,10 +1335,11 @@ pub(super) fn read_lines(
         .collect();
     promote_fraction_spans(&mut blocks, &fraction_bars);
     let page_apart = collect_column_witnesses(&blocks);
-    let blocks: Vec<(Rect, Vec<TextLine>)> = blocks
+    let mut blocks: Vec<(Rect, Vec<TextLine>)> = blocks
         .into_iter()
         .map(|(bbox, lines)| (bbox, join_rows_with_witnesses(lines, &page_apart)))
         .collect();
+    operands::attach_leading_operators(&mut blocks);
     Ok(attach_markers(coalesce_same_baseline_lines(blocks)))
 }
 
