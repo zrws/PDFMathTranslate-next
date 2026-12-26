@@ -324,13 +324,14 @@ fn uri_edge(row: &[Letter], start: usize, end: usize) -> bool {
             return false;
         }
     }
-    if let Some(&after) = row.get(end) {
-        if touches(row[end - 1], after) && !delimiter(after.ch) {
-            return ".,;:!".contains(after.ch)
-                && !row
-                    .get(end + 1)
-                    .is_some_and(|&n| touches(after, n) && !delimiter(n.ch));
-        }
+    if let Some(&after) = row.get(end)
+        && touches(row[end - 1], after)
+        && !delimiter(after.ch)
+    {
+        return ".,;:!".contains(after.ch)
+            && !row
+                .get(end + 1)
+                .is_some_and(|&n| touches(after, n) && !delimiter(n.ch));
     }
     true
 }
