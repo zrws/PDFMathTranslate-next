@@ -176,8 +176,8 @@ impl GridLut2D {
     // The two interpolated horizontal grid rows are constant across
     // several scanlines. Restrict scratch space to 6 KiB even for a poster.
     fn paint_opaque(&self, inv: InvMatrix, bounds: PixelBounds, pixels: &mut Pixmap) {
-        const TILE: usize = 256;
-        let mut top = [[0.0; 3]; TILE];
+        const TILE: usize = 192;
+        let mut top = [0.0; 4 * TILE];
         let mut bottom = top;
         let stride = pixels.width() as usize;
         let data = pixels.data_mut();
@@ -190,17 +190,60 @@ impl GridLut2D {
                 if previous != Some(row) {
                     for dx in 0..n {
                         let u = inv.map((start + dx) as f64 + 0.5, 0.5).0 as f32;
-                        top[dx] = self.horizontal(u, row);
-                        bottom[dx] = self.horizontal(u, (row + 1).min(TYPE1_GRID_STEPS));
+                        let [a, b, c] = self.horizontal(u, row);
+                        let [d, e, f] = self.horizontal(u, (row + 1).min(TYPE1_GRID_STEPS));
+                        top[4 * dx..4 * dx + 4].copy_from_slice(&[a, b, c, 1.0]);
+                        bottom[4 * dx..4 * dx + 4].copy_from_slice(&[d, e, f, 1.0]);
                     }
                     previous = Some(row);
                 }
                 let first = (y * stride + start) * 4;
-                for (i, dest) in data[first..first + n * 4].chunks_exact_mut(4).enumerate() {
-                    let [r, g, b] = Self::interpolate(top[i], bottom[i], t);
-                    dest.copy_from_slice(&[unit_to_u8(r), unit_to_u8(g), unit_to_u8(b), 255]);
+                Self::blend_row(
+                    &top[..n * 4],
+                    &bottom[..n * 4],
+                    t,
+                    &mut data[first..first + n * 4],
+                );
+            }
+        }
+    }
+    /// Channels in the lookup table are already clamped to [0,1].
+    /// Quantize four full RGBA pixels at a time on x86-64. Always use
+    /// the same order of operations as interpolate() and unit_to_u8().
+    #[inline]
+    fn blend_row(top: &[f32], bottom: &[f32], t: f32, dst: &mut [u8]) {
+        assert_eq!(top.len(), dst.len());
+        assert_eq!(bottom.len(), dst.len());
+        #[cfg(not(target_arch = "x86_64"))]
+        let x = 0;
+        #[cfg(target_arch = "x86_64")]
+        let x = {
+            let mut x = 0;
+            use std::arch::x86_64::*;
+            // SAFETY: SSE2 is part of the x86-64 baseline. The three
+            // disjoint slices contain at least x+16 elements on each
+            // iteration. Loads and stores allow arbitrary alignment.
+            unsafe {
+                let frac = _mm_set1_ps(t);
+                let scale = _mm_set1_ps(255.0);
+                let half = _mm_set1_ps(0.5);
+                while x + 16 <= dst.len() {
+                    let pixel = |i| {
+                        let a = _mm_loadu_ps(top.as_ptr().add(i));
+                        let b = _mm_loadu_ps(bottom.as_ptr().add(i));
+                        let v = _mm_add_ps(a, _mm_mul_ps(frac, _mm_sub_ps(b, a)));
+                        _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(v, scale), half))
+                    };
+                    let ab = _mm_packs_epi32(pixel(x), pixel(x + 4));
+                    let cd = _mm_packs_epi32(pixel(x + 8), pixel(x + 12));
+                    _mm_storeu_si128(dst.as_mut_ptr().add(x).cast(), _mm_packus_epi16(ab, cd));
+                    x += 16;
                 }
             }
+            x
+        };
+        for i in x..dst.len() {
+            dst[i] = unit_to_u8(top[i] + t * (bottom[i] - top[i]));
         }
     }
 }
@@ -2773,6 +2816,22 @@ mod tests {
                     composite_pixel(&mut expected, rgb, 1., 255, BlendMode::SourceOver);
                 }
                 assert_eq!(pixel_rgba(&image, x, y), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn rgba_rows_match_scalar_rounding_at_vector_boundaries() {
+        let row = |n: usize| (0..n).map(|i| ((i * 53) % 256) as f32 / 255.).collect::<Vec<_>>();
+        for n in [0, 4, 12, 16, 20, 255 * 4, 256 * 4, 257 * 4] {
+            let a = row(n);
+            let b: Vec<_> = a.iter().copied().rev().collect();
+            let mut actual = vec![0u8; n];
+            for t in [0., 0.001, 0.25, 0.5, 0.7654, 0.999, 1.] {
+                GridLut2D::blend_row(&a, &b, t, &mut actual);
+                for i in 0..n {
+                    assert_eq!(actual[i], unit_to_u8(a[i] + t * (b[i] - a[i])));
+                }
             }
         }
     }
