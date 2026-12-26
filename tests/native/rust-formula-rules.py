@@ -38,6 +38,9 @@ CLUSTERS = {
     # CMEX summation glyphs have no Unicode on these pages. The glyph
     # ID below is essential for distinguishing them from other operators.
     ("0302270", 11): [
+        # This power occurs twice. The intact display near the top of the
+        # page cannot also stand in for the inline copy in a later sentence.
+        ((257, 215, 334, 228), "q−(|k|2)+r\ufffdri=1(ki2)"),
         ((124, 459, 172, 480), "\ufffdi≤l<jml"),
         ((311, 460, 393, 474), "q−(|k|2)+r\ufffdri=1(ki2)"),
     ],
@@ -103,8 +106,8 @@ def check_clusters(page, spread, cases, faults):
             # A repeated formula on the same page requires its own location.
             anchor = (
                 expected,
-                round(dx + bounds[0] * scale),
-                round(dy + bounds[1] * scale),
+                round(dx + group[0][1] * scale),
+                round(dy + group[0][2] * scale),
             )
             if anchor not in used:
                 used.add(anchor)
