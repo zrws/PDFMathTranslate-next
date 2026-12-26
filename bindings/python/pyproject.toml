@@ -1,0 +1,38 @@
+[project]
+name = "pdf2zh-next-native"
+version = "2.11.0"
+description = "Optional Python API for the Rust PDFMathTranslate executable"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-only"
+dependencies = ["pydantic>=2.10.6,<3", "tomlkit>=0.13,<1"]
+
+# The native program owns "pdf2zh". Never shadow it with another launcher.
+[project.scripts]
+pdf2zh2 = "_pdf2zh_native_cli:cli"
+pdf2zh_next = "_pdf2zh_native_cli:cli"
+
+[project.optional-dependencies]
+babeldoc = ["babeldoc==0.6.2"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pdf2zh_next"]
+
+# Use the original public types, including provider-specific settings, without
+# installing any of the old engine, model, Gradio or service dependencies.
+[tool.hatch.build.targets.wheel.force-include]
+"_pdf2zh_native_cli.py" = "_pdf2zh_native_cli.py"
+"../../source/pdf2zh_next/config/__init__.py" = "pdf2zh_next/config/__init__.py"
+"../../source/pdf2zh_next/config/main.py" = "pdf2zh_next/config/main.py"
+"../../source/pdf2zh_next/config/cli_env_model.py" = "pdf2zh_next/config/cli_env_model.py"
+"../../source/pdf2zh_next/config/model.py" = "pdf2zh_next/config/model.py"
+"../../source/pdf2zh_next/config/translate_engine_model.py" = "pdf2zh_next/config/translate_engine_model.py"
+"../../source/pdf2zh_next/const.py" = "pdf2zh_next/const.py"
+# Preserve the standalone public limiter without shipping any Python SDK.
+"../../source/pdf2zh_next/translator/base_rate_limiter.py" = "pdf2zh_next/translator/base_rate_limiter.py"
+"../../source/pdf2zh_next/translator/rate_limiter/qps_rate_limiter.py" = "pdf2zh_next/translator/rate_limiter/qps_rate_limiter.py"
+"../../source/LICENSE" = "pdf2zh_next/LICENSE"

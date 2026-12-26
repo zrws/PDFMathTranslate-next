@@ -1,0 +1,390 @@
+"""Offline subprocess protocol, failure handling and memory tests for the wheel.
+
+Run with Python in the same isolated installation as rust-bindings.py.
+Both fake CLIs are local scripts launched by the current Python interpreter.
+"""
+
+import asyncio
+import gc
+import os
+import pickle
+import sys
+import tempfile
+import time
+import tracemalloc
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import pdf2zh_next as api
+from pdf2zh_next import high_level as pdf
+from pdf2zh_next import native_translator as text
+
+_FAKE = r"""
+import json, os, sys, time
+from pathlib import Path
+
+mode = Path("mode").read_text()
+if mode == "stall":
+    time.sleep(90)
+    sys.exit(1)
+
+request = json.loads(sys.stdin.buffer.readline())
+assert request["cancel_on_eof"]
+assert "PDF2ZH_OPENAI_API_KEY" not in os.environ
+assert "dummy-main-secret" not in str(sys.argv)
+settings = request["settings"]
+assert not settings["basic"]["input_files"]
+body = settings["translate_engine_settings"]
+terms = settings["term_extraction_engine_settings"]
+assert body["translate_engine_type"] == terms["translate_engine_type"] == "DeepSeek"
+assert body["deepseek_thinking_mode"] == "enabled"
+assert body["deepseek_reasoning_effort"] == "max"
+assert terms["deepseek_thinking_mode"] == "disabled"
+assert body["deepseek_api_key"] == "dummy-main-secret"
+assert terms["deepseek_api_key"] == "dummy-term-secret"
+
+def send(**frame):
+    print(json.dumps(frame), flush=True)
+
+if "file" in request:
+    if mode == "malformed":
+        send(type="finish", file=request["file"], outputs=[], total_seconds=0)
+    elif mode == "oversized":
+        send(type="progress_update", padding="z" * (2**21))
+    elif mode == "eof":
+        sys.stdout.close()
+        sys.exit(27)
+    elif "bad" in Path(request["file"]).name:
+        send(type="error", error="Bad PDF")
+    else:
+        send(type="progress_start", stage="Extract")
+        if mode == "finish":
+            send(type="finish", file=request["file"],
+                outputs={"mono":"mono.pdf", "glossary":"terms.csv"},
+                total_seconds=1.25, peak_rss_bytes=2**21,
+                total_valid_character_count=37, total_valid_text_token_count=13)
+        sys.stdin.buffer.read()
+        if mode == "flood":
+            for _ in range(192):
+                sys.stdout.buffer.write(b"z"*65536)
+            sys.stdout.buffer.flush()
+        elif mode == "ignore":
+            time.sleep(90)
+        Path("closed").touch()
+else:
+    options = {} if mode == "legacy" else {"supports_term_text":True}
+    send(type="ready", supports_prompt=True, term_supports_prompt=True, **options)
+    if mode == "ignore":
+        time.sleep(90)
+    for line in sys.stdin.buffer:
+        req = json.loads(line)
+        if mode == "memory":
+            Path("pending").touch()
+            while not Path("release").exists():
+                time.sleep(.01)
+        if mode == "malformed":
+            send(id=True, output="dummy-main-secret")
+        elif mode == "oversized":
+            send(id=req["id"], output="z"*65536)
+        elif mode in {"terms","legacy"}:
+            send(id=req["id"], output=req["kind"], token_usage={"main":{"total":9}, "term":{"total":23}})
+        else:
+            send(id=req["id"], output=req["text"])
+    Path("closed").touch()
+"""
+
+
+def wait_for(predicate):
+    deadline = time.monotonic() + 30
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("Timed out waiting for local test process")
+        time.sleep(0.01)
+
+
+class Contracts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+        self.mode = Path("mode")
+        self.mode.write_text("finish")
+        for cli in ("provider-json", "translate-json"):
+            Path(cli).write_text(_FAKE, encoding="utf-8")
+        env = patch.dict(
+            os.environ,
+            PDF2ZH_NATIVE_EXE=sys.executable,
+            PDF2ZH_OPENAI_API_KEY="unrelated-test-value",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.file = Path("good.pdf")
+        self.file.write_bytes(b"%PDF-")
+        self.settings = api.SettingsModel(
+            translate_engine_settings=api.DeepSeekSettings(
+                deepseek_model="deepseek-v4-pro",
+                deepseek_api_key="dummy-main-secret",
+                deepseek_thinking_mode="enabled",
+                deepseek_reasoning_effort="max",
+                deepseek_enable_json_mode=True,
+            ),
+            term_extraction_engine_settings=api.DeepSeekSettings(
+                deepseek_model="deepseek-v4-flash",
+                deepseek_api_key="dummy-term-secret",
+                deepseek_thinking_mode="disabled",
+            ),
+        )
+        self.settings.basic.input_files = {str(self.file)}
+        self.settings.validate_settings()
+
+    def test_validated_settings_reversible_without_mutating_endpoints(self):
+        request = api.create_native_request(self.settings, self.file)
+        self.assertTrue(
+            request["settings"]["translate_engine_settings"][
+                "deepseek_enable_json_mode"
+            ]
+        )
+        main = self.settings.translate_engine_settings
+        self.assertEqual(main.translate_engine_type, "OpenAI")
+        self.assertEqual(self.settings.basic.input_files, {str(self.file)})
+        main.openai_base_url = "http://127.0.0.1:1/unrelated/v1"
+        with self.assertRaisesRegex(ValueError, "safely") as caught:
+            api.create_native_request(self.settings, self.file)
+        self.assertNotIn("dummy-main-secret", str(caught.exception))
+        main._openai_extra_body = None
+        request = api.create_native_request(self.settings, self.file)
+        body = request["settings"]["translate_engine_settings"]
+        self.assertEqual(body["openai_base_url"], main.openai_base_url)
+
+    def test_reader_drops_large_frames_while_waiting_and_idle(self):
+        self.mode.write_text("memory")
+        value = "x" * 2**21
+        with api.NativeTranslator(self.settings) as tr, ThreadPoolExecutor(1) as worker:
+            tracemalloc.start()
+            self.addCleanup(tracemalloc.stop)
+            task = worker.submit(tr.translate, value)
+            try:
+                wait_for(Path("pending").exists)
+                wait_for(lambda: tracemalloc.get_traced_memory()[0] < 2**20)
+            finally:
+                Path("release").touch()
+            self.assertTrue(task.result(timeout=30) == value)
+            del task
+            gc.collect()
+            wait_for(lambda: tracemalloc.get_traced_memory()[0] < 2**20)
+
+    def test_term_translation_and_prompt_are_distinct(self):
+        self.mode.write_text("terms")
+        with api.NativeTranslator(self.settings, _terms=True) as tr:
+            self.assertEqual(tr.translate("x"), "term_text")
+            self.assertEqual(tr.llm_translate("x"), "term")
+            self.assertEqual(tr.token_count.value, 23)
+        self.mode.write_text("legacy")
+        with api.NativeTranslator(self.settings, _terms=True) as tr:
+            self.assertEqual(tr.llm_translate("x"), "term")
+            with self.assertRaisesRegex(pdf.SubprocessError, "Update"):
+                tr.translate("x")
+
+    def test_public_legacy_helpers(self):
+        from pdf2zh_next.high_level import get_term_translator, get_translator
+        from pdf2zh_next.translator import BaseTranslator, utils
+
+        self.assertIs(get_translator, utils.get_translator)
+        self.assertIs(get_term_translator, utils.get_term_translator)
+        self.assertEqual(len(api.config.TRANSLATION_ENGINE_METADATA), 24)
+        for meta in api.config.TRANSLATION_ENGINE_METADATA:
+            setting = meta.setting_model_type
+            self.assertIs(getattr(api, setting.__name__), setting)
+            self.assertIs(getattr(api.config, setting.__name__), setting)
+
+        class Plugin(BaseTranslator):
+            model = "tester"
+
+            def do_translate(self, value, rate_limit_params=None):
+                return self._remove_cot_content(value)
+
+        plugin = Plugin(self.settings)
+        self.assertEqual(plugin.translate("<think>hidden</think>ok"), "ok")
+        self.assertTrue(plugin.prompt("text")[0]["content"].endswith("\n\ntext"))
+        self.assertIn(plugin.lang_out, plugin.prompt("text")[0]["content"])
+        self.assertIn("tester", str(plugin))
+
+    def test_reader_thread_does_not_keep_an_abandoned_client_alive(self):
+        tr = api.NativeTranslator(self.settings)
+        child = tr._connection._child
+        del tr
+        gc.collect()
+        wait_for(lambda: child.poll() is not None)
+
+    def test_closing_during_a_write_allows_rust_to_clean_up(self):
+        tr = api.NativeTranslator(self.settings)
+        self.addCleanup(tr.close)
+        conn = tr._connection
+        with ThreadPoolExecutor(1) as worker:
+            # Hold the same lock as a frame writer until close has begun.
+            with conn._write:
+                closing = worker.submit(tr.close)
+                wait_for(lambda: not conn._stop.alive)
+            closing.result(timeout=15)
+        self.assertEqual(conn._child.returncode, 0)
+        self.assertTrue(Path("closed").exists())
+
+    def test_bad_replies_fail_without_disclosing_payloads(self):
+        for mode in ("malformed", "oversized"):
+            self.mode.write_text(mode)
+            with (
+                api.NativeTranslator(self.settings) as tr,
+                patch.object(text, "MAX_FRAME", 16384),
+            ):
+                with self.assertRaises(pdf.IPCError) as caught:
+                    tr.translate("x")
+                self.assertNotIn("dummy-main-secret", str(caught.exception))
+            self.assertIsNotNone(tr._connection._child.poll())
+
+    def test_startup_timeout_reaps_child_blocking_the_writer(self):
+        self.mode.write_text("stall")
+        self.settings.translation.custom_system_prompt = "x" * (2**21)
+        children = []
+        popen = text.subprocess.Popen
+
+        def start(*args, **kwargs):
+            proc = popen(*args, **kwargs)
+            children.append(proc)
+            return proc
+
+        with (
+            patch.object(text.subprocess, "Popen", start),
+            patch.object(text, "_STARTUP_TIMEOUT", 0.1),
+            patch.object(text, "_SHUTDOWN_TIMEOUT", 0.2),
+            self.assertRaisesRegex(pdf.IPCError, "Timed out"),
+        ):
+            api.NativeTranslator(self.settings)
+        self.assertIsNotNone(children[0].poll())
+
+    def test_interrupt_stops_text_requests(self):
+        tr = api.NativeTranslator(self.settings)
+        self.addCleanup(tr.close)
+        with (
+            patch.object(text.Future, "result", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            tr.translate("interrupted")
+        self.assertIsNotNone(tr._connection._child.poll())
+
+    def test_pdf_results_and_batch_failures(self):
+        async def run():
+            events = [
+                event
+                async for event in api.do_translate_async_stream(
+                    self.settings, self.file
+                )
+            ]
+            self.assertEqual([e["type"] for e in events], ["progress_start", "finish"])
+            result = events[-1]["translate_result"]
+            self.assertEqual(result.mono_pdf_path, Path("mono.pdf"))
+            self.assertEqual(result.no_watermark_mono_pdf_path, result.mono_pdf_path)
+            self.assertEqual(result.auto_extracted_glossary_path, Path("terms.csv"))
+            self.assertEqual(result.peak_memory_usage, 2)
+            self.assertEqual(result.total_valid_text_token_count, 13)
+            self.assertTrue(Path("closed").exists())
+            Path("bad.pdf").touch()
+            self.settings.basic.input_files.add("bad.pdf")
+            self.assertEqual(await api.do_translate_file_async(self.settings, True), 1)
+
+        asyncio.run(run())
+        with self.assertRaisesRegex(pdf.BabeldocError, "Bad PDF"):
+            api.do_translate_file(self.settings)
+
+    def test_pdf_malformed_and_crashed_workers(self):
+        async def run():
+            for mode in ("malformed", "oversized", "eof"):
+                self.mode.write_text(mode)
+                stream = api.do_translate_async_stream(self.settings, self.file)
+                failure = pdf.SubprocessCrashError if mode == "eof" else pdf.IPCError
+                self.assertEqual((await anext(stream))["error_type"], failure.__name__)
+                with self.assertRaises(failure) as caught:
+                    await anext(stream)
+                self.assertNotIn("dummy-main-secret", str(caught.exception))
+                if mode == "eof":
+                    self.assertEqual(caught.exception.exit_code, 27)
+
+        asyncio.run(run())
+
+    def test_async_cancel_drains_with_bounded_memory(self):
+        async def run():
+            self.mode.write_text("flood")
+            stream = api.do_translate_async_stream(self.settings, self.file)
+            await anext(stream)
+            reading = asyncio.create_task(anext(stream))
+            await asyncio.sleep(0)
+            tracemalloc.start()
+            try:
+                reading.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await reading
+                self.assertTrue(Path("closed").exists())
+                self.assertLess(tracemalloc.get_traced_memory()[1], 6 * 2**20)
+            finally:
+                tracemalloc.stop()
+
+        asyncio.run(run())
+
+    def test_pdf_close_reaps_uncooperative_child(self):
+        children = []
+        create = asyncio.create_subprocess_exec
+
+        async def start(*args, **kwargs):
+            child = await create(*args, **kwargs)
+            children.append(child)
+            return child
+
+        async def run():
+            self.mode.write_text("ignore")
+            stream = api.do_translate_async_stream(self.settings, self.file)
+            await anext(stream)
+            await stream.aclose()
+            self.assertIsNotNone(children[0].returncode)
+
+        with (
+            patch.object(asyncio, "create_subprocess_exec", start),
+            patch.object(pdf, "_SHUTDOWN_TIMEOUT", 0.15),
+        ):
+            asyncio.run(run())
+
+    def test_pdf_request_timeout_reaps_child_blocking_the_writer(self):
+        self.mode.write_text("stall")
+        self.settings.translation.custom_system_prompt = "x" * (2**21)
+        children = []
+        create = asyncio.create_subprocess_exec
+
+        async def start(*args, **kwargs):
+            child = await create(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with (
+            patch.object(asyncio, "create_subprocess_exec", start),
+            patch.object(pdf, "_WRITE_TIMEOUT", 0.1),
+            patch.object(pdf, "_SHUTDOWN_TIMEOUT", 0.2),
+            self.assertRaisesRegex(pdf.IPCError, "Timed out"),
+        ):
+            api.do_translate_file(self.settings)
+        self.assertIsNotNone(children[0].returncode)
+
+    def test_error_fields_survive_process_boundaries(self):
+        for error in (
+            pdf.BabeldocError("failed", "original"),
+            pdf.IPCError("failed", "details"),
+            pdf.SubprocessError("failed", "traceback"),
+            pdf.SubprocessCrashError("failed", 27),
+        ):
+            restored = pickle.loads(pickle.dumps(error))
+            self.assertEqual(vars(restored), vars(error))
+            self.assertEqual(str(restored), str(error))
+
+
+if __name__ == "__main__":
+    unittest.main()
