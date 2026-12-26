@@ -291,9 +291,14 @@ pub struct TranslatableItem {
     pub continues: bool,
 }
 
+/// One-based source pages and zero-based original /Annots indices.
+/// Coordinates are on the translated page before any spread transform.
+pub type LinkPlacements = Vec<(usize, Vec<(usize, Rect)>)>;
+
 /// Chunk execution statistics returned when a `ChunkDriver` finishes rendering a `Group`.
 #[derive(Clone, Default)]
 pub struct ChunkStats {
+    pub link_placements: LinkPlacements,
     pub extra: Map<String, Value>,
     pub kept: HashMap<usize, HashSet<String>>,
     pub missed: HashMap<usize, Vec<String>>,

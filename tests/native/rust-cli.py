@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -260,6 +261,66 @@ class CLI:
             flush=True,
         )
 
+    def single_han_labels(self, output):
+        import pymupdf
+
+        paper = self.root / "labels.pdf"
+        labels = {
+            "年": "year",
+            "月": "month",
+            "日": "day",
+            "癌": "cancer",
+            "年度": "annual",
+        }
+        protected = {"x", "A", "3"}
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=460, height=660)
+            for i, text in enumerate([*labels, *sorted(protected)]):
+                font = "helv" if text.isascii() else "china-s"
+                page.insert_text((60, 72 + i * 70), text, fontname=font, fontsize=18)
+            doc.save(paper)
+        log = self.root / "prompts.txt"
+        adapter = self.root / "local-labels.py"
+        adapter.write_text(
+            "import pathlib, sys\n"
+            "text = sys.stdin.buffer.read().decode('utf-8').strip()\n"
+            "with pathlib.Path(__file__).with_name('prompts.txt').open('a', encoding='utf-8') as f:\n"
+            "    print(text, file=f)\n"
+            f"print({labels!a}.get(text, 'unexpected'))\n",
+            encoding="ascii",
+        )
+        for minimum in (2, 1):
+            log.write_text("", encoding="utf-8")
+            call = self.run(
+                "--json",
+                "--output",
+                output,
+                "--clitranslator",
+                "--clitranslator-command",
+                shlex.join([sys.executable, str(adapter)]),
+                "--pool-max-workers=1",
+                "--lang-in=zh",
+                "--lang-out=en",
+                f"--min-text-length={minimum}",
+                "--no-dual",
+                "--no-auto-extract-glossary",
+                "--ignore-cache",
+                "--watermark-output-mode=no_watermark",
+                paper,
+                timeout=240,
+            )
+            expected = {s for s in labels if len(s) >= minimum}
+            sent = set(log.read_text(encoding="utf-8").splitlines())
+            assert sent == expected, (minimum, sent)
+            events = map(json.loads, call.stdout.splitlines())
+            path = next(e["outputs"]["mono"] for e in events if e["type"] == "finish")
+            with pymupdf.open(path) as result:
+                words = set(result[0].get_text().split())
+                assert protected <= words, words
+                for src, dst in labels.items():
+                    assert (src in words) == (src not in expected), words
+                    assert (dst in words) == (src in expected), words
+
     def translation(self, source):
         import pymupdf
 
@@ -279,6 +340,7 @@ class CLI:
         paper = documents.fixture(self.root)
         output = self.root / "结果"
         output.mkdir()
+        self.single_han_labels(output)
         # The output names must be versioned if an unowned file already exists.
         previous = output / (paper.stem + ".zh-CN.mono.pdf")
         previous.write_bytes(b"previous")

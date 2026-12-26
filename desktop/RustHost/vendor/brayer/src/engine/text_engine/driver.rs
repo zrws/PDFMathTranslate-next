@@ -384,7 +384,7 @@ impl TextChunkDriver {
         }
 
         // Release rawdict/trace memory before overlay typesetting.
-        self.texts.clear();
+        let mut references: Vec<_> = self.texts.drain(..).map(|t| t.references).collect();
 
         let mut overlays = Document::new();
         let mut stamps = Document::new();
@@ -453,6 +453,7 @@ impl TextChunkDriver {
                 &pad,
                 pad_page_ids[index],
                 &mut pad_grafter,
+                &mut references[index],
             )?;
             ink_canvas.commit(&mut overlays, overlay_pid)?;
 
@@ -615,6 +616,11 @@ impl TextChunkDriver {
             missed,
             unplaced: unplaced_sets,
             region_read,
+            link_placements: self.group.pages.iter().copied().zip(references)
+                .filter_map(|(number, refs)| {
+                    let rows = refs.finish();
+                    (!rows.is_empty()).then_some((number, rows))
+                }).collect(),
             doc: Some(Arc::new(dual_doc)),
         }))
     }
@@ -667,7 +673,12 @@ impl ChunkDriver for TextChunkDriver {
                 })??;
             (prefetched.text, prefetched.paras, prefetched.kept, prefetched.pic)
         } else {
-            let text = PageText::new(&self.rights, right_pid);
+            let mut text = PageText::new(&self.rights, right_pid);
+            // Page import strips annotations. Read the original indices even
+            // when a one-page job bypasses the source prefetcher.
+            text.references = References::read(
+                &self.source, source_page_id, &text.glyphs_order, &text.glyphs,
+            );
             let rights_ref = &self.rights;
             let source_ref = &self.source;
             let code_ref = self.code.as_ref();
@@ -936,6 +947,71 @@ mod tests {
         assert_eq!(unique_owner(&p, &HashMap::from([(a, 1)])), None);
         assert_eq!(unique_owner(&p, &HashMap::from([(a, 1), (b, 2)])), None);
         assert_eq!(unique_owner(&p, &HashMap::from([(a, 1), (b, 1)])), Some(1));
+    }
+
+    #[test]
+    fn only_numeric_internal_labels_are_carried_as_exact_annotation_placements() {
+        use crate::pdf::{Dictionary, Object};
+        let mut doc = Document::new();
+        let page = edit::new_page(&mut doc, 240., 130.).unwrap();
+        let array = |v: [i64; 4]| Object::Array(v.into_iter().map(Object::Integer).collect());
+        // Origin (10,120) in PDF coordinates; 10 pt wide characters.
+        doc.get_dictionary_mut(page).unwrap().set("CropBox", array([10, 20, 210, 120]));
+        let link = |x, w, action: &str| {
+            let mut dict = Dictionary::new();
+            dict.set("Subtype", Object::Name(b"Link".to_vec()));
+            dict.set("Rect", array([10 + x, 99, 10 + x + w, 111]));
+            if action.is_empty() {
+                dict.set("Dest", Object::Name(b"entry".to_vec()));
+            } else {
+                let mut a = Dictionary::new();
+                a.set("S", Object::Name(action.as_bytes().to_vec()));
+                a.set("D", Object::Name(b"entry".to_vec()));
+                dict.set("A", Object::Dictionary(a));
+            }
+            Object::Dictionary(dict)
+        };
+        let internal = doc.add_object(link(40, 20, "GoTo"));
+        let entries = doc.add_object(Object::Array(vec![
+            link(0, 30, ""), // prose
+            link(110, 20, "URI"),
+            Object::Reference(internal),
+            link(140, 10, ""),
+        ]));
+        doc.get_dictionary_mut(page).unwrap().set("Annots", Object::Reference(entries));
+        let span = make_test_span("See 12 and 23 4", 0., 10., 150., 20., 10., 18., false, 0, false, false);
+        let glyphs = span.at.iter().zip(&span.chars).map(|(&k,&bbox)| {
+            (k, GlyphInfo { bbox, origin: (bbox[0], 18.), size: 10. })
+        }).collect();
+        let read = |doc: &Document| References::read(doc, page, &span.at, &glyphs);
+        let mut refs = read(&doc);
+        let line = make_test_line(vec![span.clone()], 18.);
+        let mut para = TextParagraph::new(vec![line], span.rect, false);
+        refs.protect(&mut para);
+        para.ensure_read();
+        assert_eq!(para.text(), "See {v0} and 23 {v1}");
+        let mut region = Region::of(&[span.piece(4, 6, true)], None);
+        region.rect = [40., 10., 60., 20.];
+        // The 20 x 10 clip scales down to 10 x 5, centered vertically.
+        let stamp = [90., 40., 100., 51.];
+        refs.stamped(&region, stamp);
+        assert_eq!(refs.finish(), vec![(2, [90., 42.5, 100., 48.5])]);
+        let mut duplicate = read(&doc);
+        duplicate.stamped(&region, stamp);
+        duplicate.stamped(&region, stamp);
+        assert!(duplicate.finish().is_empty());
+        let mut split = read(&doc);
+        region.at.pop();
+        split.stamped(&region, stamp);
+        assert!(split.finish().is_empty());
+        doc.get_dictionary_mut(page).unwrap().set("Rotate", 90_i64);
+        let mut rotated = read(&doc);
+        let mut p = TextParagraph::new(vec![make_test_line(vec![span.clone()], 18.)], span.rect, false);
+        rotated.protect(&mut p);
+        p.ensure_read();
+        assert_eq!(p.text(), "See 12 and 23 4");
+        rotated.stamped(&region, stamp);
+        assert!(rotated.finish().is_empty());
     }
 
     fn fixture_math_pdf() -> PathBuf {
@@ -1470,6 +1546,7 @@ mod tests {
             bboxlog: Vec::new(),
             table_cells: Vec::new(),
             rules: Vec::new(),
+            references: References::default(),
             glyphs_order: Vec::new(),
             glyphs: HashMap::new(),
         };
@@ -2106,6 +2183,7 @@ mod tests {
             bboxlog: Vec::new(),
             table_cells: Vec::new(),
             rules: Vec::new(),
+            references: References::default(),
             glyphs_order: Vec::new(),
             glyphs: HashMap::new(),
         };
@@ -2244,6 +2322,7 @@ mod tests {
             ],
             table_cells: Vec::new(),
             rules: Vec::new(),
+            references: References::default(),
             glyphs_order: Vec::new(),
             glyphs: HashMap::new(),
         };

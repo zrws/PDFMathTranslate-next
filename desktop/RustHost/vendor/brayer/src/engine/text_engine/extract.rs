@@ -2009,6 +2009,7 @@ pub(super) fn read_page(
         detect_underlines(&mut found, &text.rules);
     }
     for paragraph in &mut found {
+        text.references.protect(paragraph);
         paragraph.ensure_read();
     }
     Ok(found)

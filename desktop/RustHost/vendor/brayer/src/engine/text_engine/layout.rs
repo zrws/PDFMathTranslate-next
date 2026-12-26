@@ -678,6 +678,7 @@ impl Pen {
         pad: &Document,
         pad_page_id: ObjectId,
         pad_grafter: &mut Grafter,
+        references: &mut References,
     ) -> Result<(), BridgeError> {
         let regions = paragraph_regions_map(paragraph);
         for (x, baseline, text, size) in &placed.lines {
@@ -735,6 +736,7 @@ impl Pen {
                                 Some(clip),
                                 true,
                             )?;
+                            references.stamped(regions[&ch], stamp);
                         }
                         let r = start + self.boxes[&ch] * *size;
                         (start, r, look)
@@ -1347,6 +1349,7 @@ impl Layout {
         pad: &Document,
         pad_page_id: ObjectId,
         pad_grafter: &mut Grafter,
+        references: &mut References,
     ) -> Result<usize, BridgeError> {
         let mut lost = 0usize;
         for idx in self.drawn() {
@@ -1371,6 +1374,7 @@ impl Layout {
                 pad,
                 pad_page_id,
                 pad_grafter,
+                references,
             )?;
         }
         Ok(lost)

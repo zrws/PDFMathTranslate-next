@@ -2,7 +2,7 @@
 //! contexts as soon as the current group has been imported.
 use super::{
     check,
-    navigation::{self, Format},
+    navigation::{self, Format, Layout},
 };
 use anyhow::{Context, Result, ensure};
 use brayer::{
@@ -28,6 +28,9 @@ pub(super) struct Pages {
     copy: Grafter,
     widths: edit::FontWidthIndex,
     translated: Document,
+    // Source page index. Unselected pass-through pages keep their original links.
+    rendered: Vec<bool>,
+    positions: navigation::Positions,
     order: Vec<usize>,
     /// Zero-based position in the output, not the original document.
     first: Option<usize>,
@@ -36,8 +39,11 @@ pub(super) struct Pages {
 
 impl Pages {
     pub fn new(source: Arc<Document>, only: bool, turns: HashMap<usize, i64>) -> Self {
+        let originals: Vec<_> = source.get_pages().into_values().collect();
         Self {
-            originals: source.get_pages().into_values().collect(),
+            rendered: vec![false; originals.len()],
+            positions: navigation::Positions::default(),
+            originals,
             copy: Grafter::new(&source),
             widths: edit::FontWidthIndex::default(),
             source,
@@ -66,14 +72,24 @@ impl Pages {
         }
         Ok(())
     }
+    /// Record in-process layout data before appending the corresponding chunk.
+    /// A baked rotation changes both geometry and, potentially, annotation order.
+    pub(super) fn note_links(&mut self, number: usize, rows: Vec<(usize, [f32; 4])>) {
+        if (1..=self.originals.len()).contains(&number) && !self.turns.contains_key(&number) {
+            self.positions.record(number, rows);
+        }
+    }
+
     pub fn append(&mut self, numbers: &[usize], chunk: &Document) -> Result<()> {
         let ids = chunk.get_pages();
         ensure!(numbers.len() == ids.len(), "翻译后页数不一致");
         let mut graft = self.widths.grafter(chunk, &self.translated);
         for (&num, id) in numbers.iter().zip(ids.into_values()) {
+            ensure!(num <= self.originals.len(), "无效的页顺序");
             self.fill_before(num)?;
             self.first.get_or_insert(self.order.len());
             graft.import_page(chunk, id, &mut self.translated)?;
+            self.rendered[num - 1] = true;
             self.order.push(num);
         }
         Ok(())
@@ -138,10 +154,16 @@ impl Pages {
             &self.originals,
             &self.order,
             &mut dual,
-            if alternating {
-                Format::Alternating
-            } else {
-                Format::Spread
+            Layout {
+                format: if alternating {
+                    Format::Alternating
+                } else {
+                    Format::Spread
+                },
+                translated_first: first,
+                rendered: &self.rendered,
+                positions: &self.positions,
+                cancel,
             },
         )?;
         if compact_output(options) {
@@ -169,7 +191,13 @@ impl Pages {
                 &self.originals,
                 &self.order,
                 &mut self.translated,
-                Format::Mono,
+                Layout {
+                    format: Format::Mono,
+                    translated_first: true,
+                    rendered: &self.rendered,
+                    positions: &self.positions,
+                    cancel,
+                },
             )?;
         }
         let mode = options["watermark_output_mode"]

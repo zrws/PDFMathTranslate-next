@@ -609,6 +609,9 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
         if let Some(trace) = &trace {
             trace.group(position.part, position.group, translated)?;
         }
+        for (number, rows) in chunk.link_placements {
+            result.note_links(number, rows);
+        }
         result.append(&group.pages, translated)?;
     }
     check(&cancel)?;

@@ -7,6 +7,8 @@ mod compact;
 mod font_rule;
 mod inline_math;
 mod operands;
+mod references;
+use references::References;
 mod decorations;
 use decorations::PageLayout;
 mod extract;
@@ -69,7 +71,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 40;
+pub const VERSION: u32 = 41;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[
@@ -427,6 +429,27 @@ fn number_row_re() -> &'static Regex {
         Regex::new(r"\A[-+\u{2212}]?\d[\d.,]*%?(?:\s+[-+\u{2212}]?\d[\d.,]*%?)+\z")
             .expect("number row regex")
     })
+}
+
+// With an explicitly lowered threshold a single Han ideograph can be a
+// complete label (年, 月, 日). Inspect the original paragraph so a variable
+// or a label adjoining protected content cannot enter via this exception.
+fn desktop_prose(text: &str, minimum: usize) -> bool {
+    let text = text.trim();
+    let length = text.chars().count();
+    if length < minimum {
+        return false;
+    }
+    if length == 1 {
+        return text.chars().next().is_some_and(pdf_ops::is_cjk);
+    }
+    placeholder_re()
+        .replace_all(text, "")
+        .chars()
+        .filter(|c| c.is_alphabetic())
+        .take(2)
+        .count()
+        >= 2
 }
 
 /// Standalone quantity columns may be extracted as several lines in
@@ -1190,12 +1213,11 @@ impl TextParagraph {
     }
 
     fn translatable(&self) -> bool {
-        let stripped = placeholder_re().replace_all(self.text(), "");
         if let Some(job) = crate::engine::desktop::options() {
-            if self.text().trim().chars().count() < job.min_length { return false; }
-            return stripped.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2
+            return desktop_prose(self.text(), job.min_length)
                 && !self.lines.iter().all(|line| measurement(&line.text()));
         }
+        let stripped = placeholder_re().replace_all(self.text(), "");
         latin_word_re().is_match(&stripped)
     }
 
@@ -1292,6 +1314,7 @@ struct GlyphInfo {
 }
 
 struct PageText {
+    references: References,
     rect: Rect,
     blocks: Vec<rawdict::Block>,
     ink_map: HashMap<GlyphKey, Rect>,
@@ -1393,6 +1416,7 @@ impl PageText {
         let (glyphs_order, glyphs) = extract_glyphs_ordered(&blocks);
 
         PageText {
+            references: References::read(doc, page_id, &glyphs_order, &glyphs),
             rect: page_rect,
             blocks,
             ink_map,

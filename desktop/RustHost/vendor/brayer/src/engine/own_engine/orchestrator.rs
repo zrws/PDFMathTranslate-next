@@ -606,6 +606,7 @@ pub(super) fn tail_chars(s: &str, max_chars: usize) -> String {
 /// Result statistics for one translated `Group` returned by [`run_groups`].
 #[derive(Debug, Clone)]
 pub struct ChunkRunResult {
+    pub link_placements: crate::engine::shared::LinkPlacements,
     pub dual: PathBuf,
     pub seconds: f64,
     pub engine_seconds: f64,
@@ -811,6 +812,7 @@ pub fn run_groups_with_read_complete(
                     missed: HashMap::new(),
                     unplaced: HashMap::new(),
                     region_read: None,
+                    link_placements: Vec::new(),
                     doc: None,
                 });
                 for (k, v) in reused {
@@ -1119,6 +1121,7 @@ pub fn run_groups_with_read_complete(
                                 missed: stats.missed,
                                 unplaced: stats.unplaced,
                                 region_read: stats.region_read,
+                                link_placements: stats.link_placements,
                                 doc: stats.doc,
                             });
                         }
@@ -1193,6 +1196,7 @@ pub fn run_groups_with_read_complete(
                 missed: HashMap::new(),
                 unplaced: HashMap::new(),
                 region_read: None,
+                link_placements: Vec::new(),
                 doc: None,
             })
         })

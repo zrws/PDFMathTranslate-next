@@ -2093,6 +2093,7 @@ mod tests {
                     missed: HashMap::new(),
                     unplaced: HashMap::new(),
                     region_read: None,
+                    link_placements: Vec::new(),
                     doc: None,
                 });
             }

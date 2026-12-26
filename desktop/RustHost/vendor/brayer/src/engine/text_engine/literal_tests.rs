@@ -2,6 +2,21 @@
 
 use super::*;
 
+#[test]
+fn explicit_single_han_labels_keep_the_variable_guard() {
+    for minimum in [0, 1] {
+        for text in ["年", " 月 ", "日", "癌"] {
+            assert!(desktop_prose(text, minimum), "{text}");
+            assert!(!desktop_prose(text, 2), "{text}");
+        }
+        for token in ["", " ", "x", "A", "λ", "∑", "17", "{v0}", "年{v0}", "x{v0}"] {
+            assert!(!desktop_prose(token, minimum), "{token}");
+        }
+    }
+    assert!(desktop_prose("年度", 2));
+    assert!(!desktop_prose("年度", 5));
+}
+
 fn paragraph(runs: &[&str]) -> TextParagraph {
     let mut x = 10.;
     let mut body = vec![];
