@@ -1,17 +1,21 @@
-//! [INPUT]: depends on `csv`, `encoding_rs`, `aho_corasick`, `std::{collections::HashSet, fs, path::Path}`,
+//! [INPUT]: depends on `csv`, `encoding_rs`, `aho_corasick`, `std::{collections::HashSet, fs, io, path::Path}`,
 //!          and `crate::engine::errors::BridgeError`
-//! [OUTPUT]: exports `GlossaryEntry` and `Glossary` (`new`, `normalize_source`, `from_csv`,
-//!           `get_active_entries_for_text`, `to_csv`)
+//! [OUTPUT]: shared streaming CSV input, row validation, glossary matching and ordered export
 //! [POS]: user CSV and auto-extracted term glossary matcher inside `engine/`,
 //!        mirroring `engine-bridge/pdf2zh_bridge/glossary.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
+mod encoding;
 mod index;
+mod rows;
+pub use encoding::csv_input;
+pub use rows::{CsvRow, CsvRows};
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -43,25 +47,6 @@ impl GlossaryEntry {
             target_language,
         }
     }
-}
-
-fn columns(headers: &csv::StringRecord) -> Result<(usize, usize, Option<usize>, usize), BridgeError> {
-    let column = |name: &str| {
-        headers
-            .iter()
-            .position(|h| h.trim().eq_ignore_ascii_case(name))
-    };
-    Ok(match (column("source"), column("target")) {
-        (Some(s), Some(t)) => (s, t, column("tgt_lng"), 1),
-        _ if super::translator::is_desktop() && (2..=3).contains(&headers.len()) => {
-            (0, 1, (headers.len() == 3).then_some(2), 0)
-        }
-        _ => {
-            return Err(BridgeError::Value(
-                "CSV requires 'source' and 'target' columns".to_string(),
-            ));
-        }
-    })
 }
 
 /// Deduplicated glossary of source terms matched case-insensitively anywhere in a text.
@@ -148,17 +133,9 @@ impl Glossary {
         const THRESHOLD: u64 = 1024 * 1024;
         let file = fs::File::open(path)?;
         if file.metadata()?.len() < THRESHOLD {
-            return Self::from_csv(path, target_lang);
+            return Self::from_file(file, path, target_lang, true);
         }
-        let index = match index::Index::load(file, target_lang)? {
-            Some(index) => index,
-            None => {
-                let bytes = fs::read(path)?;
-                let decoded = decode_csv_bytes(&bytes);
-                index::Index::load(decoded.as_bytes(), target_lang)?
-                    .ok_or_else(|| BridgeError::Value("invalid glossary encoding".into()))?
-            }
-        };
+        let index = parse_csv(file, |reader| index::Index::load(reader, target_lang))?;
         Ok(Self {
             name: path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned(),
             entries: Arc::default(),
@@ -180,61 +157,29 @@ impl Glossary {
 
     /// Loads glossary rows from a CSV file (`source,target[,tgt_lng]`) filtered for `target_lang`.
     ///
-    /// Decodes bytes trying UTF-8 (with optional BOM), GB18030, and Windows-1252 / Latin-1.
+    /// Recognize UTF-16 with a BOM, otherwise try UTF-8, GB18030 and Latin-1.
     pub fn from_csv(path: &Path, target_lang: &str) -> Result<Self, BridgeError> {
-        let content = fs::read(path)?;
-        let text = decode_csv_bytes(&content);
+        Self::from_file(fs::File::open(path)?, path, target_lang, super::translator::is_desktop())
+    }
 
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .double_quote(true)
-            .from_reader(text.as_bytes());
-
-        let headers = reader
-            .headers()
-            .map_err(|e| {
-                BridgeError::Value(format!(
-                    "failed to read CSV headers from {}: {e}",
-                    path.display()
-                ))
-            })?
-            .clone();
-
-        let (source_idx, target_idx, lang_idx, skip) = columns(&headers)?;
-        let wanted = normalize_lang(target_lang);
-        let mut entries = Vec::new();
-
-        for record in reader.records().skip(skip) {
-            let row = record.map_err(|e| {
-                BridgeError::Value(format!("invalid CSV row in {}: {e}", path.display()))
+    fn from_file(
+        file: fs::File,
+        path: &Path,
+        target_lang: &str,
+        allow_headerless: bool,
+    ) -> Result<Self, BridgeError> {
+        let mut entries = parse_csv(file, |reader| {
+            let mut entries = Vec::new();
+            let ok = read_terms(reader, target_lang, allow_headerless, |source, target, lang| {
+                entries.push(GlossaryEntry::new(
+                    source,
+                    target,
+                    (!lang.is_empty()).then(|| lang.to_owned()),
+                ));
+                Ok(())
             })?;
-            let language = lang_idx
-                .and_then(|i| row.get(i))
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !language.is_empty() && normalize_lang(&language) != wanted {
-                continue;
-            }
-            let source = row.get(source_idx).unwrap_or("").to_string();
-            let target = row.get(target_idx).unwrap_or("").to_string();
-            let target_language = if language.is_empty() {
-                None
-            } else {
-                Some(language)
-            };
-            entries.push(GlossaryEntry {
-                source,
-                target,
-                target_language,
-            });
-        }
-
-        // Free the raw CSV before constructing the search automaton.
-        drop(reader);
-        drop(text);
-        drop(content);
+            Ok(ok.then_some(entries))
+        })?;
         // BabelDOC keeps the first exact-language or untagged definition.
         // Accept aliases only for terms that would otherwise be missing.
         // Preserve the CSV order of the winning rows, including for export.
@@ -344,6 +289,57 @@ fn normalize_lang(code: &str) -> String {
     }
 }
 
+// Reuse one CSV record for both index strategies. Return false only for
+// an unmarked non-UTF-8 file, allowing parse_csv to try legacy encodings.
+fn read_terms(
+    input: impl Read,
+    target: &str,
+    allow_headerless: bool,
+    mut entry: impl FnMut(&str, &str, &str) -> Result<(), BridgeError>,
+) -> Result<bool, BridgeError> {
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(input);
+    let mut columns = CsvRows::new(allow_headerless);
+    let mut record = csv::StringRecord::new();
+    let wanted = normalize_lang(target);
+    loop {
+        match reader.read_record(&mut record) {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(err) if matches!(err.kind(), csv::ErrorKind::Utf8 { .. }) => return Ok(false),
+            Err(err) => return Err(BridgeError::Value(format!("invalid CSV row: {err}"))),
+        }
+        let Some(CsvRow::Term { source, target, language, .. }) = columns.read(&record)? else {
+            continue;
+        };
+        if language.is_empty() || normalize_lang(language) == wanted {
+            entry(source, target, language)?;
+        }
+    }
+    columns.check_header()?;
+    Ok(true)
+}
+
+// Both matchers read UTF-8 and BOM-marked UTF-16 incrementally. A CSV
+// UTF-8 error (and only that error) requests the older GB18030/Latin-1
+// fallback on the same open file. A bad UTF-16 sequence is an I/O error.
+fn parse_csv<T>(
+    mut file: fs::File,
+    parse: impl Fn(&mut dyn Read) -> Result<Option<T>, BridgeError>,
+) -> Result<T, BridgeError> {
+    if let Some(data) = parse(&mut csv_input(&mut file)?)? {
+        return Ok(data);
+    }
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = decode_csv_bytes(&bytes);
+    parse(&mut text.as_bytes())?
+        .ok_or_else(|| BridgeError::Value("invalid glossary encoding".into()))
+}
+
 /// Decodes raw CSV bytes using Python's fallback order: UTF-8-SIG -> GB18030 -> Latin-1.
 fn decode_csv_bytes(bytes: &[u8]) -> Cow<'_, str> {
     if let Ok(utf8) = std::str::from_utf8(bytes) {
@@ -442,6 +438,99 @@ mod tests {
         let index = index::Index::load(csv.as_bytes(), "zh").unwrap().unwrap();
         assert_eq!(generic.to_csv(), index.to_csv());
         assert_eq!(generic.get_active_entries_for_text("acid")[0].1, "duplicate");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn utf16_bom_with_aliases_and_quoted_fields_in_both_matchers() {
+        let csv = concat!(
+            "source,target,tgt_lng\r\n",
+            "\"Salt, test\",\"盐📖\n第二行\",ZH_cn\r\n",
+            "acid,fallback,zh\r\nacid,酸,zh-CN\r\nacid,France,fr\r\n"
+        );
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let mut data: Vec<_> = std::iter::once(0xfeff)
+                .chain(csv.encode_utf16())
+                .flat_map(bytes)
+                .collect();
+            let path = temp_csv("terms.csv", &data);
+            let small = Glossary::for_matching(&path, "zh-CN").unwrap();
+            assert!(small.compact.is_none());
+            let query = "acid and Salt, test";
+            let hits = small.get_active_entries_for_text(query);
+            assert_eq!(hits, [
+                ("acid".into(), "酸".into()),
+                ("Salt, test".into(), "盐📖\n第二行".into()),
+            ]);
+            let padding = format!("ignored,{},fr\r\n", "字".repeat(4096));
+            let line: Vec<_> = padding.encode_utf16().flat_map(bytes).collect();
+            while data.len() < 1024 * 1024 {
+                data.extend_from_slice(&line);
+            }
+            fs::write(&path, &data).unwrap();
+            let large = Glossary::for_matching(&path, "zh-CN").unwrap();
+            assert!(large.compact.is_some());
+            assert_eq!(large.to_csv(), small.to_csv());
+            assert_eq!(large.get_active_entries_for_text(query), hits);
+            assert_eq!(fs::read(&path).unwrap(), data);
+            data.pop();
+            fs::write(&path, data).unwrap();
+            assert!(Glossary::for_matching(&path, "zh-CN").is_err());
+            assert!(Glossary::from_csv(&path, "zh-CN").is_err());
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn matching_accepts_unlabelled_rows_without_a_desktop_job() {
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let text = "# note\n\n\"A, B\",第一行\nterm,translation\nsrc,tgt\n#tag,符号\n";
+            let mut data: Vec<_> = std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(bytes)
+                .collect();
+            let path = temp_csv("legacy.csv", &data);
+            let glossary = Glossary::for_matching(&path, "zh-CN").unwrap();
+            let query = "A, B term src #tag";
+            let hits = glossary.get_active_entries_for_text(query);
+            assert_eq!(hits, [
+                ("A, B".into(), "第一行".into()),
+                ("term".into(), "translation".into()),
+                ("src".into(), "tgt".into()),
+                ("#tag".into(), "符号".into()),
+            ]);
+            let pad: Vec<_> = format!("unused,{}\n", "字".repeat(4096))
+                .encode_utf16()
+                .flat_map(bytes)
+                .collect();
+            while data.len() < 1024 * 1024 {
+                data.extend_from_slice(&pad);
+            }
+            fs::write(&path, data).unwrap();
+            let large = Glossary::for_matching(&path, "zh-CN").unwrap();
+            assert!(large.compact.is_some());
+            assert_eq!(large.get_active_entries_for_text(query), hits);
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn user_csv_format_and_language_checks_match_for_both_index_sizes() {
+        for first in ["source,dst", "src,target", "a,b,tgt_lng", "source,target,source",
+                      "a,b\nmalformed", "a,\0b", "a,b\nc,\0d"] {
+            let path = temp_csv("bad.csv", format!("{first}\n").as_bytes());
+            assert!(Glossary::for_matching(&path, "zh-CN").is_err(), "{first:?}");
+            fs::OpenOptions::new().write(true).open(&path).unwrap()
+                .set_len(1024 * 1024).unwrap();
+            assert!(Glossary::for_matching(&path, "zh-CN").is_err(), "{first:?}");
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+        let rows = b"term,alias,zh\nterm,exact,zh_CN\nterm,wrong,fr\n";
+        let path = temp_csv("terms.csv", rows);
+        let small = Glossary::for_matching(&path, "zh-CN").unwrap();
+        let index = index::Index::load(&rows[..], "zh-CN").unwrap().unwrap();
+        assert_eq!(small.to_csv(), index.to_csv());
+        assert_eq!(small.get_active_entries_for_text("term")[0].1, "exact");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

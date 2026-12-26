@@ -7,6 +7,7 @@ use crate::{
     files::{fingerprint, identity, owned},
 };
 use anyhow::{Context, Result, ensure};
+use brayer::engine::glossary::{CsvRow, CsvRows, csv_input};
 use csv::{ReaderBuilder, StringRecord, WriterBuilder};
 use serde::ser::{SerializeSeq, Serializer};
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ const LARGE: &str = "术语表超过 20 MB，请精简后重试。";
 const MANUAL: &str = ".config/pdf2zh/glossaries";
 const SNAPSHOTS: &str = "work/glossary-snapshots";
 const PREFIX: &str = "manual-";
-const INVALID: &str = "请使用 UTF-8 编码的 CSV 术语表，每行包含原文和译文。";
+const INVALID: &str = "请使用 UTF-8 或带 BOM 的 UTF-16 编码的 CSV 术语表，每行包含原文和译文。";
 const CHANGED: Conflict = Conflict("术语快照已改变或不可用，请重新导入并创建任务。");
 
 fn name(path: &Path) -> Result<&str> {
@@ -72,18 +73,21 @@ fn open(home: &Path, path: &Path) -> Result<File> {
 }
 
 // Accept the two-column legacy format, and the source,target[,tgt_lng]
-// format with arbitrary column order, quoted newlines and a UTF-8 BOM.
+// format with arbitrary column order, quoted newlines and an optional BOM.
 fn read(
     input: impl Read,
     upload: bool,
     mut row: impl FnMut(&StringRecord, Option<(&str, &str)>) -> Result<()>,
 ) -> Result<()> {
+    // Limit the original file before decoding. stage() independently checks
+    // the size of the normalized private UTF-8 copy, including expansion.
+    let mut input = input.take(LIMIT + 1);
+    let source = csv_input(&mut input).context(INVALID)?;
     let mut csv = ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
-        .from_reader(input.take(LIMIT + 1));
-    let mut first = true;
-    let mut indices = (0, 1);
+        .from_reader(source);
+    let mut columns = CsvRows::user();
     // Reuse the parser's record buffer even when counting millions of rows
     // beyond the requested UI page.
     let mut record = StringRecord::new();
@@ -91,24 +95,12 @@ fn read(
         .read_record(&mut record)
         .map_err(|_| anyhow::anyhow!(INVALID))?
     {
-        let first_column = record.get(0).unwrap_or_default().trim();
-        // Preserve comment rows, but "#" and "#tag" are valid terms when
-        // a separate target column is present.
-        let comment = first_column
-            .strip_prefix('#')
-            .is_some_and(|rest| record.len() == 1 || rest.starts_with(char::is_whitespace));
-        if comment || record.iter().all(|s| s.trim().is_empty()) {
-            continue;
-        }
-        if first {
-            first = false;
-            let idx = |key: &str| {
-                record
-                    .iter()
-                    .position(|v| v.trim().eq_ignore_ascii_case(key))
-            };
-            if let (Some(src), Some(tgt)) = (idx("source"), idx("target")) {
-                indices = (src, tgt);
+        let (source, target, implicit_header) = match columns
+            .read(&record)
+            .map_err(|_| anyhow::anyhow!(INVALID))?
+        {
+            None => continue,
+            Some(CsvRow::Header) => {
                 let header = record
                     .iter()
                     .map(|v| match v.trim().to_ascii_lowercase().as_str() {
@@ -121,6 +113,14 @@ fn read(
                 row(&header, None)?;
                 continue;
             }
+            Some(CsvRow::Term {
+                source,
+                target,
+                implicit_header,
+                ..
+            }) => (source.trim(), target.trim(), implicit_header),
+        };
+        if implicit_header {
             let header = if record.len() >= 3 {
                 vec!["source", "target", "tgt_lng"]
             } else {
@@ -128,8 +128,6 @@ fn read(
             };
             row(&StringRecord::from(header), None)?;
         }
-        let source = record.get(indices.0).context(INVALID)?.trim();
-        let target = record.get(indices.1).context(INVALID)?.trim();
         if !source.is_empty() {
             // Preserve arbitrary metadata and older files. The limit applies
             // only to the two visible fields of a newly uploaded entry.
@@ -143,6 +141,8 @@ fn read(
             row(&record, Some((source, target)))?;
         }
     }
+    drop(csv);
+    ensure!(input.limit() != 0, LARGE);
     Ok(())
 }
 

@@ -697,6 +697,103 @@ fn csv_upload_delete_freeze_and_retry_detect_changes() -> Result<()> {
 }
 
 #[test]
+fn utf16_uploads_preserve_quotes_and_check_utf8_limits_before_rebinding() -> Result<()> {
+    for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+        let encode = |text: &str| {
+            std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(bytes)
+                .collect::<Vec<_>>()
+        };
+        let (_tmp, mut store) = fresh()?;
+        let exact = format!("{}ab", "中".repeat(2730));
+        let input = encode(&format!("\"A, B\",\"一📖\n二\"\r\nlarge,{exact}\r\n"));
+        let page = upload_glossary_page(&mut store, "two.csv", &input, 0, 2)?;
+        assert_eq!(page["rows"][0]["source"], "A, B");
+        assert_eq!(page["rows"][0]["target"], "一📖\n二");
+        assert_eq!(page["rows"][1]["target"], exact);
+        let bad = encode(&format!("oversize,{exact}a\n"));
+        assert!(
+            upload_glossary(&mut store, "two.csv", &bad)
+                .unwrap_err()
+                .to_string()
+                .contains("8192")
+        );
+        let mut opposite = input.clone();
+        opposite.swap(0, 1);
+        let mut malformed = vec![
+            opposite,
+            input[..input.len() - 1].to_vec(),
+            [input.as_slice(), &bytes(0xd800)].concat(),
+            [input.as_slice(), &bytes(0xdc00)].concat(),
+            [input[..2].as_ref(), b"plain,bytes\n"].concat(),
+        ];
+        for text in [
+            "source,tgt\n",
+            "src,target\n",
+            "source,target,source\n",
+            "a,b\nc,\0d\n",
+        ] {
+            malformed.push(encode(text));
+        }
+        for bad in malformed {
+            assert!(upload_glossary(&mut store, "two.csv", &bad).is_err());
+            assert_eq!(glossary_page(&store, 0, 2)?, page);
+        }
+        assert_eq!(
+            delete_glossary_page(&mut store, "large", None, 0, 2)?["total"],
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn utf16_external_glossaries_keep_the_original_bytes_in_task_snapshots() -> Result<()> {
+    for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+        let original: Vec<_> = std::iter::once(0xfeff)
+            .chain(
+                "target,tgt_lng,source\r\n盐,zh-CN,salt\r\nsel,fr,salt\r\nb,,keep\r\n"
+                    .encode_utf16(),
+            )
+            .flat_map(bytes)
+            .collect();
+        let tmp = tempdir()?;
+        let path = tmp.path().join("original.csv");
+        atomic_bytes(&path, &original)?;
+        atomic_bytes(
+            &tmp.path().join("home").join(CONFIG),
+            &schema::encode(&json!({"translation":{"glossaries":path}}))?,
+        )?;
+        let mut store = start(&tmp)?;
+        assert_eq!(glossary_page(&store, 0, 3)?["total"], 3);
+        let (opts, worker) = task(&store, &file(), &json!({}), None)?;
+        let frozen = Path::new(opts["glossary_fingerprints"][0]["path"].as_str().unwrap());
+        assert_ne!(frozen, path);
+        assert_eq!(fs::read(frozen)?, original);
+        let terms = brayer::engine::glossary::Glossary::for_matching(frozen, "zh-CN").unwrap();
+        assert_eq!(terms.get_active_entries_for_text("salt")[0].1, "盐");
+        let rows = delete_glossary(&mut store, "salt", None)?;
+        assert_eq!(
+            rows,
+            json!([{"source":"keep","target":"b","file":"original.csv"}])
+        );
+        assert_eq!(fs::read(&path)?, original);
+        let old = json!({"options":opts});
+        assert_eq!(task(&store, &file(), &json!({}), Some(&old))?.1, worker);
+        let mut changed = original;
+        changed.swap(0, 1);
+        atomic_bytes(frozen, &changed)?;
+        assert!(
+            task(&store, &file(), &json!({}), Some(&old))
+                .unwrap_err()
+                .is::<Conflict>()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn deleting_external_glossary_row_never_overwrites_original() -> Result<()> {
     let tmp = tempdir()?;
     let original = tmp.path().join("original.csv");

@@ -2,6 +2,8 @@
 
 Complements rust-cli-glossary.py, which measures UI paging and CSV search.
 Only a temporary loopback adapter receives the generated text.
+Use --rows 42000 --encoding utf-16-le --no-header to check a legacy file.
+The default 700,000-row UTF-8 benchmark remains byte-for-byte unchanged.
 """
 
 import argparse
@@ -57,11 +59,14 @@ def send(proc, msg):
     return value
 
 
-def run(bin_path, server, size):
+def run(bin_path, server, size, encoding="utf-8", no_header=False):
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "user.csv"
-        with path.open("w", encoding="utf8", newline="") as out:
-            out.write("source,target,tgt_lng\n")
+        with path.open("w", encoding=encoding, newline="") as out:
+            if encoding != "utf-8":
+                out.write("\ufeff")
+            if not no_header:
+                out.write("source,target,tgt_lng\n")
             for n in range(size):
                 out.write(f"Source {n:06},Target {n:06},\n")
             out.write("SOURCE 000000,Duplicate,\n")
@@ -142,6 +147,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, type=Path)
     parser.add_argument("--rows", default=700_000, type=int)
+    parser.add_argument(
+        "--encoding", choices=("utf-8", "utf-16-le", "utf-16-be"), default="utf-8"
+    )
+    parser.add_argument("--no-header", action="store_true")
     args = parser.parse_args()
     if args.rows < 3:
         parser.error("--rows must be at least three")
@@ -149,6 +158,12 @@ if __name__ == "__main__":
         server.prompts = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run(args.bin.resolve(strict=True), server, args.rows)
+            run(
+                args.bin.resolve(strict=True),
+                server,
+                args.rows,
+                args.encoding,
+                args.no_header,
+            )
         finally:
             server.shutdown()

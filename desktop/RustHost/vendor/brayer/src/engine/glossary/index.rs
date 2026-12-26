@@ -1,7 +1,7 @@
 //! Large manual CSVs use one UTF-8 buffer, plus sorted offsets. Building
 //! a trie for hundreds of thousands of phrases can cost several times the
 //! entire document. Only matched rows allocate individual result strings.
-use super::{BridgeError, Glossary, columns, language_alias, normalize_lang};
+use super::{BridgeError, Glossary, language_alias, read_terms};
 use std::collections::HashSet;
 use std::io::Read;
 
@@ -48,46 +48,17 @@ impl Index {
     /// None requests the legacy encoding fallback. Other parse and IO
     /// errors are real failures. Reuse the CSV reader's UTF-8 row buffer.
     pub fn load(reader: impl Read, target: &str) -> Result<Option<Self>, BridgeError> {
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(reader);
         let mut data = String::new();
         let mut rows = Vec::new();
-        let mut record = csv::StringRecord::new();
-        let mut indices = None;
-        let wanted = normalize_lang(target);
-        loop {
-            match reader.read_record(&mut record) {
-                Ok(false) => break,
-                Ok(true) => {}
-                Err(err) if matches!(err.kind(), csv::ErrorKind::Utf8 { .. }) => return Ok(None),
-                Err(err) => return Err(BridgeError::Value(format!("invalid CSV row: {err}"))),
-            }
-            let (source, translation, lang) = match indices {
-                Some(value) => value,
-                None => {
-                    let (s, t, l, skip) = columns(&record)?;
-                    indices = Some((s, t, l));
-                    if skip != 0 {
-                        continue;
-                    }
-                    (s, t, l)
-                }
-            };
-            let language = lang.and_then(|i| record.get(i)).unwrap_or("").trim();
-            if !language.is_empty() && normalize_lang(language) != wanted {
-                continue;
-            }
-            let source = record.get(source).unwrap_or("");
+        let ok = read_terms(reader, target, true, |source, translation, language| {
             let key = Glossary::normalize_source(source);
             if key.is_empty() {
-                continue;
+                return Ok(());
             }
             let start = data.len() as u32;
             data.push_str(source);
             let source_end = data.len() as u32;
-            data.push_str(record.get(translation).unwrap_or(""));
+            data.push_str(translation);
             let target_end = data.len() as u32;
             data.push_str(language);
             let lang_end = data.len() as u32;
@@ -104,9 +75,10 @@ impl Index {
                 lang_end,
                 end,
             });
-        }
-        if indices.is_none() {
-            return Err(BridgeError::Value("CSV has no rows".into()));
+            Ok(())
+        })?;
+        if !ok {
+            return Ok(None);
         }
         rows.sort_unstable_by(|a, b| {
             a.key(&data)
