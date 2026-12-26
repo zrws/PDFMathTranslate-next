@@ -221,14 +221,17 @@ fn file_id(filename: &str) -> String {
     format!("{}__{name}.pdf", &Uuid::new_v4().simple().to_string()[..8])
 }
 
+pub(super) fn upload_id(id: &str) -> bool {
+    id.len() >= 15
+        && !id.contains(['/', '\\', '\0', ':'])
+        && id.as_bytes()[..8].iter().all(u8::is_ascii_hexdigit)
+        && id[8..].starts_with("__")
+        && id.to_ascii_lowercase().ends_with(".pdf")
+}
+
 pub(super) fn upload_path(home: &Path, id: &str) -> ApiResult<PathBuf> {
     let invalid = || ApiError::missing("文件不存在，请重新导入。");
-    if id.len() < 15
-        || id.contains(['/', '\\', '\0', ':'])
-        || !id.as_bytes()[..8].iter().all(u8::is_ascii_hexdigit)
-        || !id[8..].starts_with("__")
-        || !id.to_ascii_lowercase().ends_with(".pdf")
-    {
+    if !upload_id(id) {
         return Err(invalid());
     }
     let path = files::owned(home, &home.join("work/uploads").join(id)).map_err(|_| invalid())?;
@@ -472,6 +475,17 @@ pub(super) async fn source_preview(
         return Err(ApiError::missing("原文不可用，请重新导入。"));
     }
     opts.preview(&app, &path).await
+}
+
+/// Historical Web uploads were originally parsed by a different renderer.
+/// Check the saved count in our isolated PDF child when the user reopens one.
+pub(super) async fn validate_pages(app: &App, path: &Path, pages: &Value) -> ApiResult<()> {
+    if pages.as_u64() != Some(u64::from(render(app, path, 1, 0).await?.count)) {
+        return Err(ApiError::conflict(
+            "原文页数与历史记录不符，请重新导入 PDF。",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn download(

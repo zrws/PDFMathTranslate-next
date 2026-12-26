@@ -1,7 +1,7 @@
 //! Large manual CSVs use one UTF-8 buffer, plus sorted offsets. Building
 //! a trie for hundreds of thousands of phrases can cost several times the
 //! entire document. Only matched rows allocate individual result strings.
-use super::{BridgeError, Glossary, columns, normalize_lang};
+use super::{BridgeError, Glossary, columns, language_alias, normalize_lang};
 use std::collections::HashSet;
 use std::io::Read;
 
@@ -111,9 +111,13 @@ impl Index {
         rows.sort_unstable_by(|a, b| {
             a.key(&data)
                 .cmp(b.key(&data))
+                .then_with(|| {
+                    language_alias(a.language(&data), target)
+                        .cmp(&language_alias(b.language(&data), target))
+                })
                 .then_with(|| a.start.cmp(&b.start))
         });
-        // Sorting by the original offset retains the first definition.
+        // For equal language priority retain the first definition.
         rows.dedup_by(|a, b| a.key(&data) == b.key(&data));
         let mut start = [0; 257];
         for row in &rows {

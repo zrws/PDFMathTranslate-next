@@ -6,6 +6,16 @@ to support offline builds and the local desktop adaptations. Its standalone
 executables and CLI/server modules are omitted. The workspace owns the lockfile.
 See LICENSE-MIT, LICENSE-APACHE and NOTICE for upstream terms and attributions.
 
+## Additional sources
+
+The application distributes this adapted build under AGPL-3.0-only.
+The upstream library retains its original dual license. The explicit
+font rule in [font_rule.rs](src/engine/text_engine/font_rule.rs) is a
+Rust adaptation of the classification from the BabelDOC contributors,
+[version 0.6.2](https://pypi.org/project/BabelDOC/0.6.2/), module
+`babeldoc.format.pdf.document_il.utils.formular_helper`, AGPL-3.0.
+See [the application license](../../../../source/LICENSE).
+
 ## Desktop integration
 
 The unmodified library subset and the local changes are separate commits in
@@ -38,7 +48,31 @@ in this tree include the following.
   navigation, watermark versions and publication. Numeric references and
   URLs are protected in prose. Leading footnote numbers remain at their
   source coordinates. Opaque axis-aligned Type 1 shadings reuse horizontal
-  grid samples in fixed-size tiles.
+  grid samples in fixed-size tiles. Numeric cells with measurement units
+  keep their original positions. The PDF interpreter respects the
+  document's default optional content settings, including nested visibility
+  expressions. The translator checks for suspicious echoes and truncated
+  prose before caching responses. Inline math in ordinary text fonts
+  is detected across style runs. Original source strings resembling
+  protocol markers are protected separately. Only visible text is
+  considered for native translation and terminology extraction. The
+  checks handle common opaque rectangular covers, text rendering modes
+  and alpha, not arbitrary PDF compositing or secure redaction.
+- The worker can release OCR and page analysis sessions after the final
+  read, without waiting for model replies, typesetting or PDF assembly.
+  Repeated large streams compare in windows over the immutable snapshot.
+  Content arrays are joined without retaining extra raw copies.
+- The renderer clips off-page images early and limits the decoded image
+  cache by total pixel count. Eligible opaque RGB and grayscale scans use
+  horizontal bands. Unfiltered data uses source windows. Flate streams
+  are length checked and inflated into rolling rows. Sequential JPEG can
+  use scanline decoding. For supported progressive images, the banded
+  renderer uses the component planes from zune-jpeg 0.5.19 and matches
+  its integer chroma interpolation and color rounding. Recheck pixel
+  equivalence against the ordinary decoder when updating that dependency.
+  Unusual sampling, masking and color conversion use the general renderer.
+  See [scan.rs](src/render/canvas/scan.rs) and
+  [the preview comparison](../../../../tests/native/rust-render-memory.py).
 - ONNX Runtime is loaded dynamically. CPU inference is selected in the
   desktop worker. Thread counts, lookahead and OCR image dimensions are
   bounded. The optional runtime, model and font licenses are documented

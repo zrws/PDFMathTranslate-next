@@ -39,7 +39,7 @@ use crate::{draw, font, geom, interp, metrics, rawdict};
 // ============================================================================
 
 /// Bump whenever identical inputs would produce different OCR output (part of chunk cache key).
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 22;
 
 /// Progress stage weights matching `ocr_engine._STAGES`.
 pub const STAGES: &[(&str, f64)] = &[
@@ -178,22 +178,15 @@ fn page_rotation_matrix(doc: &Document, page_id: ObjectId) -> [f32; 6] {
 }
 
 /// Extracts words `(rect, text)` from a page's PDF text layer in reading order `(bno, lno, wno)`.
-fn page_words(doc: &Document, page_id: ObjectId, apply_rotation: bool) -> Vec<(Rect, String)> {
+fn page_words(doc: &Document, page_id: ObjectId, correct_scan: bool) -> Vec<(Rect, String)> {
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-    let trace = interp::Tracer::new(doc).page(page_id);
-    let blocks = rawdict::page_with_options(
-        &trace.glyphs,
-        &trace.rules,
-        &trace.metatext,
-        trace.size.0 as f32,
-        trace.size.1 as f32,
-        false,
-    );
-    let rot_mat = if apply_rotation {
-        Some(page_rotation_matrix(doc, page_id))
+    let trace = interp::Tracer::for_translation(doc).page(page_id);
+    let blocks = if correct_scan {
+        rawdict::ocr_search_layer(&trace)
     } else {
-        None
+        rawdict::translation_page(&trace, false)
     };
+    let rot_mat = page_rotation_matrix(doc, page_id);
 
     let mut out = Vec::new();
     for block in &blocks {
@@ -208,10 +201,7 @@ fn page_words(doc: &Document, page_id: ObjectId, apply_rotation: bool) -> Vec<(R
                     let c = char::from_u32(ch.c).unwrap_or('\u{fffd}');
                     if c.is_whitespace() {
                         if !cur.is_empty() {
-                            let mut rect = [x0, y0, x1, y1];
-                            if let Some(m) = rot_mat {
-                                rect = geom::transform(rect, &m);
-                            }
+                            let rect = geom::transform([x0, y0, x1, y1], &rot_mat);
                             out.push((rect, std::mem::take(&mut cur)));
                             x0 = f32::INFINITY;
                             y0 = f32::INFINITY;
@@ -228,15 +218,19 @@ fn page_words(doc: &Document, page_id: ObjectId, apply_rotation: bool) -> Vec<(R
                 }
             }
             if !cur.is_empty() {
-                let mut rect = [x0, y0, x1, y1];
-                if let Some(m) = rot_mat {
-                    rect = geom::transform(rect, &m);
-                }
+                let rect = geom::transform([x0, y0, x1, y1], &rot_mat);
                 out.push((rect, cur));
             }
         }
     }
     out
+}
+
+/// Scan and picture OCR use the same maximum raster size. Standard A4
+/// and Letter pages keep the full 150 DPI, even in a very large poster.
+fn ocr_dpi(rect: Rect) -> f32 {
+    let max_side = (rect[2] - rect[0]).max(rect[3] - rect[1]).max(1.0);
+    RENDER_DPI.min(72.0 * 3072.0 / max_side)
 }
 
 fn read_page(
@@ -248,8 +242,7 @@ fn read_page(
     let page_width = page_rect[2] - page_rect[0];
     if crate::engine::desktop::options().is_some() {
         // Bound scans and posters before rendering. A4 at 150 dpi is unchanged.
-        let max_side = page_width.max(page_rect[3] - page_rect[1]).max(1.0);
-        let dpi = RENDER_DPI.min(72.0 * 3072.0 / max_side);
+        let dpi = ocr_dpi(page_rect);
         let (image, scale) = super::shared::render_for_vision_at_dpi(doc, page_index, page_width, dpi)?;
         let lines = ocr_lines(&image, scale, Some((doc, page_id)), [0.0, 0.0])?;
         let boxes = if lines.is_empty() { Vec::new() } else { layout_boxes(&image, scale)? };
@@ -687,8 +680,8 @@ fn ocr_lines(
             } else {
                 String::new()
             };
-            sure = !layer.is_empty();
-            text = if !layer.is_empty() {
+            sure = ocr_layer_agrees(&text, &layer);
+            text = if sure {
                 layer
             } else if text.chars().count() < 3 {
                 String::new()
@@ -703,6 +696,30 @@ fn ocr_lines(
     }
 
     Ok(lines)
+}
+
+/// A low-confidence raster detection may be corrected by its coincident
+/// search layer. Never let hidden words replace an unrelated raster hit or
+/// silently change a number. Allow one misread letter in a longer line.
+fn ocr_layer_agrees(raster: &str, layer: &str) -> bool {
+    fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+        text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase)
+    }
+    let mut raster = folded(raster);
+    let mut layer = folded(layer);
+    let mut length = 0;
+    let mut changed = false;
+    loop {
+        match (raster.next(), layer.next()) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) if !changed && a.is_alphabetic() && b.is_alphabetic() => {
+                changed = true;
+            }
+            (None, None) => return length > 0 && (!changed || length >= 6),
+            _ => return false,
+        }
+        length += 1;
+    }
 }
 
 fn text_layer(rect: Rect, words: &[(Rect, String)]) -> String {
@@ -880,7 +897,10 @@ pub fn is_ocr_formula(text: &str) -> bool {
         .count();
     // Skip lines that are already Chinese (e.g. calligraphy university logos) unless they carry
     // substantial English prose alongside CJK.
-    if pdf_ops::count_cjk(trimmed) >= 2 && real_prose_count < 2 {
+    if real_prose_count < 2
+        && (pdf_ops::count_cjk(trimmed) >= 2
+            || trimmed.chars().any(|c| is_kana(c) || ('가'..='힣').contains(&c)))
+    {
         return true;
     }
     if real_prose_count > 0 {
@@ -914,15 +934,112 @@ fn is_diagonal_quad(pts: [[f32; 2]; 4]) -> bool {
     dy > 0.27 * dx && dx > 0.27 * dy
 }
 
+#[inline]
+fn is_kana(ch: char) -> bool {
+    matches!(ch, 'ぁ'..='ゖ' | 'ァ'..='ヺ')
+}
+
+// The pinned PP-OCRv6 small recognizer has Han and kana in its character
+// dictionary, but no Hangul syllables. Only opt into scripts it can read.
+#[derive(Clone, Copy, PartialEq)]
+enum SourceScript {
+    Han,
+    Japanese,
+}
+
+impl SourceScript {
+    fn for_languages(input: &str, output: &str) -> Option<Self> {
+        let primary = |s: &str| s.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        let target = primary(output);
+        if matches!(target.as_str(), "" | "auto" | "und") {
+            return None;
+        }
+        let chinese = |lang: &str| matches!(lang, "zh" | "cmn" | "yue");
+        match primary(input).as_str() {
+            lang if chinese(lang) && !chinese(&target) => Some(Self::Han),
+            "ja" if target != "ja" => Some(Self::Japanese),
+            _ => None,
+        }
+    }
+
+    fn prose(self, text: &str) -> bool {
+        let mut han = 0;
+        let mut kana = 0;
+        for c in text.chars() {
+            if is_math_indicator(c) || matches!(c, '+' | '*' | '/' | '＝' | '＋' | '／') {
+                return false;
+            }
+            han += usize::from(pdf_ops::is_cjk(c));
+            kana += usize::from(is_kana(c));
+        }
+        // Keep tiny stamps such as 西交, logos and mathematical fragments.
+        if han + kana < 3 || has_call_notation(text)
+            || (han <= 10 && text.trim_end().ends_with("大学"))
+        {
+            return false;
+        }
+        match self {
+            Self::Han => kana == 0,
+            Self::Japanese => kana > 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OcrRules {
+    source: Option<SourceScript>,
+    short_line_factor: Option<f32>,
+    min_length: usize,
+    tables: bool,
+}
+
+impl OcrRules {
+    fn current() -> Self {
+        match super::desktop::options() {
+            Some(job) => Self {
+                source: SourceScript::for_languages(&job.lang_in, &job.lang_out),
+                short_line_factor: job.short_line_factor,
+                min_length: job.min_length,
+                tables: job.tables,
+            },
+            None => Self { source: None, short_line_factor: None, min_length: 0, tables: true },
+        }
+    }
+
+    fn source_prose(self, row: &OcrLine) -> bool {
+        row.sure && self.source.is_some_and(|s| s.prose(&row.text))
+    }
+
+    fn translatable(self, row: &OcrLine) -> bool {
+        letter_re().is_match(&row.text)
+            && (!is_ocr_formula(&row.text) || self.source_prose(row))
+    }
+
+    fn label(self, row: &OcrLine) -> bool {
+        let trimmed = row.text.trim_start();
+        let is_shell_comment = trimmed.starts_with('#') || trimmed.starts_with("$ ");
+        row.sure
+            && ((pdf_ops::has_prose_word(&row.text) && !is_ocr_formula(&row.text))
+                || (self.source_prose(row) && !is_garbled_ocr(row)))
+            && ((!pdf_ops::is_code_line(&row.text) && !is_shell_comment)
+                || function_word_re().find_iter(&row.text).count() >= SENTENCE_WORDS)
+    }
+
+    fn retain(self, paragraphs: &mut Vec<OcrParagraph>, obstacles: &mut Vec<Rect>) {
+        paragraphs.retain(|p| {
+            let take = (self.tables || p.label != "table")
+                && (self.min_length == 0 || p.text().trim().chars().count() >= self.min_length);
+            if !take {
+                obstacles.push(p.rect());
+            }
+            take
+        });
+    }
+}
+
 /// Returns whether an OCR line inside a figure should be translated.
 pub fn is_label(row: &OcrLine) -> bool {
-    let trimmed = row.text.trim_start();
-    let is_shell_comment = trimmed.starts_with('#') || trimmed.starts_with("$ ");
-    row.sure
-        && pdf_ops::has_prose_word(&row.text)
-        && !is_ocr_formula(&row.text)
-        && ((!pdf_ops::is_code_line(&row.text) && !is_shell_comment)
-            || function_word_re().find_iter(&row.text).count() >= SENTENCE_WORDS)
+    OcrRules::current().label(row)
 }
 
 /// Returns `true` when an OCR line is visibly corrupted (watermark gibberish, low-confidence
@@ -1012,8 +1129,15 @@ fn has_adjacent_inline_fragment(row: &OcrLine, skipped_frags: &[(Rect, bool)]) -
     false
 }
 
-fn split_paragraphs(lines: &[OcrLine], label: &str) -> Vec<OcrParagraph> {
-    split_paragraphs_guarded(lines, label, &[], &mut Vec::new())
+fn split_paragraphs(
+    lines: &[OcrLine],
+    label: &str,
+    rules: OcrRules,
+    obstacles: &mut Vec<Rect>,
+) -> Vec<OcrParagraph> {
+    let mut found = split_paragraphs_guarded(lines, label, &[], obstacles, rules);
+    rules.retain(&mut found, obstacles);
+    found
 }
 
 fn split_paragraphs_guarded(
@@ -1021,6 +1145,7 @@ fn split_paragraphs_guarded(
     label: &str,
     skipped_frags: &[(Rect, bool)],
     preserved_obstacles: &mut Vec<Rect>,
+    rules: OcrRules,
 ) -> Vec<OcrParagraph> {
     let mut tails: HashSet<usize> = HashSet::new();
     let rows: Vec<OcrLine> = if label == "figure" {
@@ -1032,7 +1157,7 @@ fn split_paragraphs_guarded(
         });
         let mut kept = Vec::new();
         for row in sorted {
-            if is_label(&row) {
+            if rules.label(&row) {
                 kept.push(row);
             } else if row.sure && pdf_ops::has_prose_word(&row.text) {
                 tails.insert(kept.len());
@@ -1043,7 +1168,7 @@ fn split_paragraphs_guarded(
     } else {
         let mut kept = Vec::new();
         for row in merge_rows(lines) {
-            if !letter_re().is_match(&row.text) || is_ocr_formula(&row.text) {
+            if !rules.translatable(&row) {
                 continue;
             }
             if is_garbled_ocr(&row) || has_adjacent_inline_fragment(&row, skipped_frags) {
@@ -1061,6 +1186,10 @@ fn split_paragraphs_guarded(
 
     let heights: Vec<f32> = rows.iter().map(|r| r.rect[3] - r.rect[1]).collect();
     let height = median_f32(&heights);
+    let short_width = rules.short_line_factor.map(|factor| {
+        let widths: Vec<f32> = rows.iter().map(|r| r.rect[2] - r.rect[0]).collect();
+        median_f32(&widths) * factor
+    });
     let word_counts: Vec<f32> = rows
         .iter()
         .map(|r| r.text.split_whitespace().count() as f32)
@@ -1100,20 +1229,24 @@ fn split_paragraphs_guarded(
 
         let previous = paragraphs[p_idx].lines.last().expect("non-empty paragraph");
         let prev_row_idx = last_row_indices[p_idx];
-        let widest = rows
-            .iter()
-            .filter(|other| overlap(other.rect, previous.rect) > 0.0)
-            .map(|other| other.rect[2] - other.rect[0])
-            .fold(0.0f32, f32::max);
         let prev_width = previous.rect[2] - previous.rect[0];
         let row_width = row.rect[2] - row.rect[0];
 
-        let short_end = prev_width < 0.8 * widest
-            && row.text.chars().next().is_some_and(char::is_uppercase)
-            && !previous
-                .text
-                .trim_end()
-                .ends_with(|c| matches!(c, ',' | ';' | '-'));
+        let short_end = if let Some(width) = short_width {
+            prev_width < width
+        } else {
+            let widest = rows
+                .iter()
+                .filter(|other| overlap(other.rect, previous.rect) > 0.0)
+                .map(|other| other.rect[2] - other.rect[0])
+                .fold(0.0f32, f32::max);
+            prev_width < 0.8 * widest
+                && row.text.chars().next().is_some_and(char::is_uppercase)
+                && !previous
+                    .text
+                    .trim_end()
+                    .ends_with(|c| matches!(c, ',' | ';' | '-'))
+        };
         let gap = row.rect[1] - previous.rect[3];
         let prose = !labels
             || (previous.text.split_whitespace().count() >= PROSE_WORDS
@@ -1131,6 +1264,7 @@ fn split_paragraphs_guarded(
         };
 
         if !would_collide
+            && (short_width.is_none() || !short_end)
             && label == "figure"
             && paragraphs[p_idx].lines.len() == 1
             && !tails.contains(&row_idx)
@@ -1211,6 +1345,14 @@ fn paragraphs_with_obstacles(
     lines: &[OcrLine],
     boxes: &[(String, f32, Rect)],
 ) -> (Vec<OcrParagraph>, Vec<Rect>) {
+    paragraphs_for(lines, boxes, OcrRules::current())
+}
+
+fn paragraphs_for(
+    lines: &[OcrLine],
+    boxes: &[(String, f32, Rect)],
+    rules: OcrRules,
+) -> (Vec<OcrParagraph>, Vec<Rect>) {
     let mut grouped: HashMap<usize, Vec<OcrLine>> = HashMap::new();
     let mut group_order: Vec<usize> = Vec::new();
     let mut loose: Vec<OcrLine> = Vec::new();
@@ -1229,7 +1371,7 @@ fn paragraphs_with_obstacles(
             skipped_frags.push((line.rect, true));
             continue;
         }
-        if !letter_re().is_match(&line.text) || is_ocr_formula(&line.text) {
+        if !rules.translatable(line) {
             skipped_frags.push((line.rect, false));
         }
         // Guard against any unsplit line that still straddles two horizontally disjoint column
@@ -1331,6 +1473,7 @@ fn paragraphs_with_obstacles(
                     label,
                     &skipped_frags,
                     &mut extra_obstacles,
+                    rules,
                 ));
             } else {
                 found.extend(split_paragraphs_guarded(
@@ -1338,14 +1481,14 @@ fn paragraphs_with_obstacles(
                     label,
                     &skipped_frags,
                     &mut extra_obstacles,
+                    rules,
                 ));
             }
         }
     }
     for line in remaining_loose {
         if line.sure
-            && letter_re().is_match(&line.text)
-            && !is_ocr_formula(&line.text)
+            && rules.translatable(&line)
             && !is_garbled_ocr(&line)
             && !has_adjacent_inline_fragment(&line, &skipped_frags)
         {
@@ -1366,14 +1509,7 @@ fn paragraphs_with_obstacles(
             .total_cmp(&rb[1])
             .then_with(|| ra[0].total_cmp(&rb[0]))
     });
-    if let Some(options) = super::desktop::options() {
-        found.retain(|p| {
-            let take = (options.tables || p.label != "table")
-                && p.text().trim().chars().count() >= options.min_length;
-            if !take { extra_obstacles.push(p.rect()); }
-            take
-        });
-    }
+    rules.retain(&mut found, &mut extra_obstacles);
     (found, extra_obstacles)
 }
 
@@ -1388,7 +1524,7 @@ fn pictures(doc: &Document, page_id: ObjectId) -> Vec<Rect> {
         return Vec::new();
     }
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-    let trace = interp::Tracer::new(doc).with_bake_rotation(true).page(page_id);
+    let trace = interp::Tracer::for_translation(doc).with_bake_rotation(true).page(page_id);
     let trace_rect: Rect = [0.0, 0.0, trace.size.0 as f32, trace.size.1 as f32];
 
     let mut rects: Vec<Rect> = Vec::new();
@@ -1426,8 +1562,9 @@ fn raster_clip(
     page_index: usize,
     clip: Rect,
 ) -> Result<(RenderedImage, f32, [f32; 2]), BridgeError> {
-    let image = render::render_page_rgb(doc, page_index, RENDER_DPI, Some(clip))?;
-    let scale = 72.0 / RENDER_DPI;
+    let dpi = ocr_dpi(clip);
+    let image = render::render_page_rgb(doc, page_index, dpi, Some(clip))?;
+    let scale = 72.0 / dpi;
     let origin = [image.origin_x as f32 * scale, image.origin_y as f32 * scale];
     Ok((image, scale, origin))
 }
@@ -1520,6 +1657,23 @@ fn is_flat_image(image: &RenderedImage) -> bool {
         return false;
     }
     let stride = w * 3;
+    // A fractional clip can leave a high-contrast outer row or column
+    // around a solid fill. This is particularly common on multi-panel
+    // posters. Check the exact interior before sampling edge density:
+    // even a single non-uniform interior pixel keeps the usual test.
+    const RIM: usize = 2;
+    if w >= 64 && h >= 64 {
+        let left = RIM * 3;
+        let right = stride - left;
+        let first = RIM * stride + left;
+        let color = &image.rgb[first..first + 3];
+        if image.rgb[RIM * stride..(h - RIM) * stride]
+            .chunks_exact(stride)
+            .all(|row| row[left..right].chunks_exact(3).all(|p| p == color))
+        {
+            return true;
+        }
+    }
     let step = 4usize;
     let mut samples = 0usize;
     let mut edges = 0usize;
@@ -1571,31 +1725,35 @@ pub fn read_pictures(
             obstacles: Vec::new(),
         });
     }
+    let cancel = super::desktop::options().map(|job| &job.cancel);
+    let check_cancel = || {
+        if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+            Err(BridgeError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
     let clips = pictures(doc, page_id);
     let words: Vec<Rect> = if clips.is_empty() {
         Vec::new()
     } else {
-        page_words(doc, page_id, true)
+        page_words(doc, page_id, false)
             .into_iter()
             .map(|(r, _)| r)
             .collect()
     };
 
-    let rasterized: Vec<_> = if clips.len() > 1 {
-        pdf_ops::par_map_bounded(&clips, 4, |&clip| {
-            (clip, raster_clip(doc, page_index, clip))
-        })
-    } else {
-        clips
-            .into_iter()
-            .map(|clip| (clip, raster_clip(doc, page_index, clip)))
-            .collect()
-    };
-
+    let rules = OcrRules::current();
+    let mut obstacles = Vec::new();
     let mut found: Vec<(OcrParagraph, Palette)> = Vec::new();
-    for (clip, raster_res) in rasterized {
-        let (image, scale, origin) = match raster_res {
+    // Only keep one decoded raster alive per page. A bounded thread pool
+    // collecting all images would still retain every pixel until OCR runs.
+    for clip in clips {
+        check_cancel()?;
+        let (image, scale, origin) = match raster_clip(doc, page_index, clip) {
             Ok(v) => v,
+            Err(BridgeError::Cancelled) => return Err(BridgeError::Cancelled),
             Err(err) => {
                 eprintln!(
                     "WARNING OCR raster failed on figure {:?} of page {number}: {err}; skipping figure",
@@ -1604,11 +1762,13 @@ pub fn read_pictures(
                 continue;
             }
         };
+        check_cancel()?;
         if is_flat_image(&image) {
             continue;
         }
         let ocr_hits = match ocr_lines(&image, scale, None, origin) {
             Ok(hits) => hits,
+            Err(BridgeError::Cancelled) => return Err(BridgeError::Cancelled),
             Err(err) => {
                 eprintln!(
                     "WARNING OCR failed on figure {:?} of page {number}: {err}; skipping figure",
@@ -1617,6 +1777,7 @@ pub fn read_pictures(
                 continue;
             }
         };
+        check_cancel()?;
         let read: Vec<OcrLine> = ocr_hits
             .into_iter()
             .filter(|line| !on_text(line, &words))
@@ -1624,13 +1785,14 @@ pub fn read_pictures(
         if is_crowded(&read) || is_terminal_screenshot(&image, &read) {
             continue;
         }
-        for p in split_paragraphs(&read, "figure") {
+        for p in split_paragraphs(&read, "figure", rules, &mut obstacles) {
             let local_rect = shift_rect(p.rect(), -origin[0], -origin[1]);
             let pal = palette(&image, local_rect, scale, true);
             found.push((p, pal));
         }
     }
 
+    check_cancel()?;
     found.sort_by(|(a, _), (b, _)| {
         let ra = a.rect();
         let rb = b.rect();
@@ -1645,7 +1807,7 @@ pub fn read_pictures(
         lines: Vec::new(),
         paragraphs,
         palettes,
-        obstacles: Vec::new(),
+        obstacles,
     })
 }
 
@@ -1698,11 +1860,13 @@ pub fn read_region(
         })
         .collect();
 
-    let found = split_paragraphs(&sure, "plain text");
+    let rules = OcrRules::current();
+    let found = split_paragraphs(&sure, "plain text", rules, &mut Vec::new());
     let mut paragraphs = Vec::new();
     let mut palettes = Vec::new();
     for mut p in found {
-        if !pdf_ops::has_prose_word(&p.text()) {
+        let text = p.text();
+        if !pdf_ops::has_prose_word(&text) && !rules.source.is_some_and(|s| s.prose(&text)) {
             continue;
         }
         p.label = "figure".to_string();
@@ -2090,7 +2254,7 @@ fn draw_source(
 
 /// Drops a scanner's invisible (`Tr 3`) OCR text layer when ALL text on the page is invisible.
 fn strip_hidden_text(doc: &mut Document, page_id: ObjectId) -> Result<(), BridgeError> {
-    let trace = interp::Tracer::new(doc).page(page_id);
+    let trace = interp::Tracer::for_translation(doc).page(page_id);
     let mut saw_text = false;
     let mut all_hidden = true;
     for event in &trace.events {
@@ -2118,7 +2282,7 @@ fn strip_covered_text(
     if paragraphs.is_empty() {
         return Ok(());
     }
-    let trace = interp::Tracer::new(doc).page(page_id);
+    let trace = interp::Tracer::for_translation(doc).page(page_id);
     let has_text = trace
         .events
         .iter()
@@ -2498,11 +2662,112 @@ pub fn translate_pages(
 mod tests {
     use super::*;
 
+    #[test]
+    fn figure_sampling_is_bounded_for_posters_and_independent_of_page_offset() {
+        assert_eq!(ocr_dpi([900., 2100., 1495., 2942.]), RENDER_DPI);
+        for rect in [[0., 0., 12000., 4200.], [17., 27., 1389., 12027.]] {
+            let dpi = ocr_dpi(rect);
+            assert!((12000. * dpi / 72. - 3072.).abs() < 0.01);
+        }
+    }
+
+
     fn line(x0: f32, y0: f32, x1: f32, y1: f32, text: &str) -> OcrLine {
         OcrLine {
             rect: [x0, y0, x1, y1],
             text: text.to_string(),
             sure: true,
+        }
+    }
+
+    #[test]
+    fn cjk_scans_follow_recognizer_scripts_and_explicit_language_pair() {
+        let phrase = "实验测量的结果表明误差减小";
+        let sentence = "実験の結果を示します";
+        let rules = |input: &str, output: &str| OcrRules {
+            source: SourceScript::for_languages(input, output),
+            short_line_factor: None,
+            min_length: 1,
+            tables: true,
+        };
+        let row = line(10.0, 10.0, 150.0, 22.0, phrase);
+        let translated = |row: &OcrLine, rules: OcrRules, label: &str| {
+            let boxes = if label.is_empty() {
+                Vec::new()
+            } else {
+                vec![(label.to_owned(), 0.9, [5.0, 5.0, 160.0, 30.0])]
+            };
+            !paragraphs_for(std::slice::from_ref(row), &boxes, rules).0.is_empty()
+        };
+        let zh = rules("ZH_cn", "en-US");
+        let ja = rules("ja-JP", "en");
+        let mut japanese = row.clone();
+        japanese.text = sentence.to_owned();
+        for label in ["plain text", "figure", "table", ""] {
+            assert!(translated(&row, zh, label));
+            assert!(translated(&japanese, ja, label));
+            assert!(!translated(&row, rules("en", "zh-CN"), label));
+            assert!(!translated(&row, rules("zh", "zh-TW"), label));
+            assert!(!translated(&row, rules("auto", "en"), label));
+            assert!(!translated(&japanese, rules("ja", "ja-JP"), label));
+            assert!(!translated(&japanese, zh, label));
+            assert!(!translated(&row, ja, label));
+        }
+        let mut korean = row.clone();
+        korean.text = "실험 결과를 확인합니다".to_owned();
+        assert!(!translated(&korean, rules("ko", "en"), "plain text"));
+        assert!(!translated(&row, zh, "isolate_formula"));
+        assert!(!translated(&row, zh, "abandon"));
+        let mut unsure = row.clone();
+        unsure.sure = false;
+        assert!(!translated(&unsure, zh, "plain text"));
+        for protected in ["西交", "西安交通大学", "公式示意 x(t)", "变量关系 x=y", "积分值∫"] {
+            let protected = line(10.0, 10.0, 150.0, 22.0, protected);
+            assert!(!translated(&protected, zh, "plain text"));
+            assert!(!translated(&protected, zh, "figure"));
+        }
+    }
+
+    #[test]
+    fn embedded_minimum_uses_unicode_paragraph_length_and_protects_skipped_boxes() {
+        let row = line(10.0, 10.0, 150.0, 22.0, "实验结果");
+        let rules = OcrRules {
+            source: Some(SourceScript::Han),
+            min_length: 4,
+            short_line_factor: None,
+            tables: true,
+        };
+        let mut obstacles = Vec::new();
+        let lines = std::slice::from_ref(&row);
+        assert_eq!(split_paragraphs(lines, "figure", rules, &mut obstacles).len(), 1);
+        assert!(obstacles.is_empty());
+        let strict = OcrRules { min_length: 5, ..rules };
+        assert!(split_paragraphs(lines, "figure", strict, &mut obstacles).is_empty());
+        assert_eq!(obstacles, vec![row.rect]);
+        let table = [("table".to_string(), 0.9, [0.0, 0.0, 160.0, 30.0])];
+        let disabled = OcrRules { tables: false, ..rules };
+        let (kept, obstacles) = paragraphs_for(lines, &table, disabled);
+        assert!(kept.is_empty());
+        assert_eq!(obstacles, vec![row.rect]);
+    }
+
+    #[test]
+    fn explicit_ocr_short_lines_use_strict_median_width_including_figure_cells() {
+        let rows = [
+            line(10.0, 10.0, 110.0, 22.0, "Methods improve the experiment"),
+            line(10.0, 24.0, 110.0, 36.0, "these results are stable"),
+        ];
+        for label in ["plain text", "figure"] {
+            for (factor, expected) in [(None, 1), (Some(1.0), 1), (Some(1.2), 2)] {
+                let rules = OcrRules {
+                    source: None,
+                    short_line_factor: factor,
+                    min_length: 0,
+                    tables: true,
+                };
+                let grouped = split_paragraphs(&rows, label, rules, &mut Vec::new());
+                assert_eq!(grouped.len(), expected, "{label} {factor:?}");
+            }
         }
     }
 
@@ -2529,7 +2794,7 @@ mod tests {
             line(100.0, 10.0, 150.0, 22.0, "Number"),
             line(100.0, 24.0, 130.0, 36.0, "Left"),
         ];
-        let header_paras = split_paragraphs(&header_lines, "figure");
+        let header_paras = split_paragraphs(&header_lines, "figure", OcrRules::current(), &mut Vec::new());
         assert_eq!(header_paras.len(), 1);
         assert_eq!(header_paras[0].text(), "Number Left");
 
@@ -2539,7 +2804,7 @@ mod tests {
             line(100.0, 24.0, 160.0, 36.0, "Pool Layer"),
             line(100.0, 38.0, 160.0, 50.0, "Dense Layer"),
         ];
-        let stack_paras = split_paragraphs(&stack_lines, "figure");
+        let stack_paras = split_paragraphs(&stack_lines, "figure", OcrRules::current(), &mut Vec::new());
         assert_eq!(stack_paras.len(), 3);
 
         // Prose line followed by code-like tail with prose word ("individuals with X=0")
@@ -2548,12 +2813,34 @@ mod tests {
             line(10.0, 10.0, 260.0, 24.0, "a fixed proportion of the hazard of"),
             line(10.0, 27.0, 240.0, 41.0, "individuals with X=0 model"),
         ];
-        let paras = split_paragraphs(&prose_and_tail, "figure");
+        let paras = split_paragraphs(&prose_and_tail, "figure", OcrRules::current(), &mut Vec::new());
         assert_eq!(paras.len(), 1);
         assert_eq!(
             paras[0].text(),
             "a fixed proportion of the hazard of individuals with X=0 model"
         );
+    }
+
+    #[test]
+    fn clipped_solid_panels_skip_ocr_but_text_inside_still_runs() {
+        let mut panel = RenderedImage {
+            rgb: vec![80; 300 * 240 * 3],
+            width: 300,
+            height: 240,
+            origin_x: 12,
+            origin_y: 100,
+        };
+        for row in panel.rgb.chunks_exact_mut(300 * 3) {
+            row[..3].fill(250);
+        }
+        panel.rgb[..300 * 3].fill(255);
+        assert!(is_flat_image(&panel));
+        for y in 28..44 {
+            for x in [16, 24, 36, 52, 72] {
+                panel.rgb[(y * 300 + x) * 3..(y * 300 + x + 2) * 3].fill(224);
+            }
+        }
+        assert!(!is_flat_image(&panel));
     }
 
     #[test]
@@ -2737,6 +3024,30 @@ mod tests {
     }
 
     #[test]
+    fn scan_layer_requires_a_matching_raster_hit_and_never_hides_pictures() {
+        let mut doc = Document::new();
+        let page = edit::new_page(&mut doc, 320.0, 260.0).unwrap();
+        let mut registry = FontRegistry::new();
+        registry.ensure_helvetica(&mut doc, page, "helv").unwrap();
+        let mut canvas = PageCanvas::new(320.0, 260.0).unwrap();
+        canvas.draw_text_literal([10.0, 50.0], "helv", b"Scanned OCR", 12.0, [0.0; 3], 3).unwrap();
+        canvas.draw_text_literal([10.0, 140.0], "helv", b"Native caption", 12.0, [0.0; 3], 0).unwrap();
+        canvas.commit(&mut doc, page).unwrap();
+        let words = |allow_ocr| page_words(&doc, page, allow_ocr)
+            .into_iter().map(|(_, w)| w).collect::<Vec<_>>();
+        assert_eq!(words(false), ["Native", "caption"]);
+        assert_eq!(words(true), ["Scanned", "OCR", "Native", "caption"]);
+        assert!(ocr_layer_agrees("scanned0", "Scanned 0"));
+        assert!(ocr_layer_agrees("Scannad OCR", "Scanned OCR"));
+        assert!(ocr_layer_agrees("日 本 語", "日本語"));
+        assert!(!ocr_layer_agrees("Scanned OCR", "Other words"));
+        assert!(!ocr_layer_agrees("Scanned 8", "Scanned 9"));
+        assert!(!ocr_layer_agrees("cat", "cap"));
+        assert!(!ocr_layer_agrees("caption", "caption hidden"));
+        assert!(!ocr_layer_agrees("", ""));
+    }
+
+    #[test]
     fn strip_hidden_text_removes_all_invisible_text_but_preserves_visible_text() {
         let mut doc = Document::new();
         let hidden_page = edit::new_page(&mut doc, 200.0, 200.0).unwrap();
@@ -2814,7 +3125,7 @@ mod tests {
             line(100.0, 10.0, 170.0, 24.0, "Right heading"),
             line(12.0, 26.0, 170.0, 40.0, "Wide line spanning both columns"),
         ];
-        let paras = split_paragraphs(&lines, "plain text");
+        let paras = split_paragraphs(&lines, "plain text", OcrRules::current(), &mut Vec::new());
         assert_eq!(paras.len(), 3, "must not merge wide lower line across sibling column");
 
         // Same-row right neighbor clips left paragraph's right boundary.

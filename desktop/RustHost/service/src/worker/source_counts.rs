@@ -42,7 +42,11 @@ pub(super) fn prepare(
     let tokens = AtomicUsize::new(0);
     let count = |trace: &Trace| {
         let mut page = String::with_capacity(trace.glyphs.len());
-        for glyph in &trace.glyphs {
+        let shown = brayer::rawdict::translation_visibility(trace);
+        for (glyph, visible) in trace.glyphs.iter().zip(shown) {
+            if !visible {
+                continue;
+            }
             page.extend(
                 std::iter::once(glyph.code)
                     .chain(glyph.extra.iter().copied())

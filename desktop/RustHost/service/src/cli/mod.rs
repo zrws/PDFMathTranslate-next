@@ -164,14 +164,7 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
     }
     if basic["gui"] == true {
         interrupted_task.abort();
-        let root = match options.legacy_root {
-            Some(root) => root,
-            None => env::current_exe()?
-                .parent()
-                .context("找不到程序目录")?
-                .to_owned(),
-        };
-        return control::web(home, &root, raw).await;
+        return control::web(home, &options.legacy_root, raw).await;
     }
     let inputs = collect(home, &basic["input_files"])?;
     let model = command_line_model(options.config, env::var_os("OPENAI_BASE_URL").as_deref())?;
@@ -444,7 +437,7 @@ async fn execute(
         &Uuid::new_v4().simple().to_string()[..16]
     );
     let prefix = format!("PDF2ZH_EVENT {nonce} ");
-    let mut boot = json!({"settings":settings,"file":src,"policy":policy,"event_nonce":nonce});
+    let mut boot = json!({"settings":settings,"file":src,"policy":policy,"event_nonce":nonce,"supervisor_pid":std::process::id()});
     boot["settings"]["translation"]["output"] = json!(staging.path());
     boot["count_source_text"] = json!(as_json);
     let mut cmd = Command::new(env::current_exe()?);

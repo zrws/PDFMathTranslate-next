@@ -156,7 +156,26 @@ fn retained(task: &Value) -> Value {
     result
 }
 
-fn record(store: &mut Store, group: &str, key: &str, value: Value) -> Result<()> {
+/// Keep one sanitized recovery copy per task. Every version and every
+/// individual receipt still owns its original identity, path and digest.
+/// The controller never expires these records. Re-verifying the first
+/// receipt or adding another file must not remove its recovery copy.
+fn record(store: &mut Store, group: &str, key: &str, mut value: Value, task: &Value) -> Result<()> {
+    let id = text(&task["id"]);
+    ensure!(!id.is_empty(), "保存任务缺少标识。");
+    let old = &store.state[group][key];
+    if let Some(snapshot) = old.get("task").filter(|v| v.is_object()) {
+        ensure!(snapshot["id"] == id, "保存标识已关联其他任务。");
+        value["task"] = snapshot.clone();
+    } else if store.export_snapshot(id).is_none() {
+        value["task"] = retained(task);
+    } else {
+        value
+            .as_object_mut()
+            .context("保存记录损坏。")?
+            .remove("task");
+        value["task_id"] = json!(id);
+    }
     let prev = store.state[group]
         .as_object_mut()
         .context("保存记录损坏。")?
@@ -240,9 +259,7 @@ impl Exports {
         };
         let result =
             json!({"export_id":key,"identity":immutable,"status":status,"saved_at":saved_at});
-        let mut private = result.clone();
-        private["task"] = retained(&task);
-        record(&mut store, "receipts", key, private)?;
+        record(&mut store, "receipts", key, result.clone(), &task)?;
         if matches {
             let mut paths = task["saved_paths"].as_array().cloned().unwrap_or_default();
             if !paths.contains(&json!(path)) {
@@ -315,8 +332,8 @@ impl Exports {
                 );
                 old.clone()
             } else {
-                let op = json!({"fingerprint":hash,"files":{},"task":retained(&task)});
-                record(&mut store, "exports", export_id, op.clone())?;
+                let op = json!({"fingerprint":hash,"files":{}});
+                record(&mut store, "exports", export_id, op.clone(), &task)?;
                 op
             }
         };
@@ -344,7 +361,13 @@ impl Exports {
             } else {
                 let (path, lock) = reserve(&folder, &base, kind, export_id)?;
                 operation["files"][kind] = json!(path);
-                record(&mut *self.state()?, "exports", export_id, operation.clone())?;
+                record(
+                    &mut *self.state()?,
+                    "exports",
+                    export_id,
+                    operation.clone(),
+                    &task,
+                )?;
                 (path, Some(lock))
             };
             if path.try_exists()? {

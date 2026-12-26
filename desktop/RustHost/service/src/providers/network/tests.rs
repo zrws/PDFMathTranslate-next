@@ -9,7 +9,7 @@ impl Network {
         self.url.set_scheme("http").unwrap();
         self.url.set_host(Some("127.0.0.1")).unwrap();
         self.url.set_port(origin.port()).unwrap();
-        self.client = client(&self.url, 5.0).unwrap();
+        self.client = client(&self.url, 5.0, HeaderMap::new()).unwrap();
         if let Protocol::Free { alternate, .. } = &mut self.protocol {
             *alternate = endpoint(&format!("{base}/backup")).unwrap();
         }
@@ -98,4 +98,38 @@ fn opencode_session_is_scoped_to_the_exact_host() {
             assert!(session.is_none());
         }
     }
+}
+
+#[test]
+fn sdk_billing_context_is_private_to_the_official_origin() -> Result<()> {
+    let official = endpoint("https://api.openai.com:443/v1/chat/completions")?;
+    let (headers, scope) = openai_identity("OpenAI", &official, |name| Some(name.to_owned()))?;
+    assert_eq!(headers["openai-organization"], "OPENAI_ORG_ID");
+    assert_eq!(headers["openai-project"], "OPENAI_PROJECT_ID");
+    assert!(headers["openai-project"].is_sensitive());
+    let account = scope.unwrap();
+    assert!(!account.contains("OPENAI"));
+    assert_eq!(openai_identity("OpenAI", &official, |_| None)?.1, None);
+    assert_ne!(
+        openai_identity("OpenAI", &official, |_| Some("other".into()))?
+            .1
+            .as_deref(),
+        Some(account.as_str())
+    );
+    assert!(openai_identity("OpenAI", &official, |_| Some("bad\r\nx: private".into())).is_err());
+    for (service, address) in [
+        ("OpenAI", "http://api.openai.com/v1"),
+        ("OpenAI", "https://api.openai.com:8443/v1"),
+        ("OpenAI", "https://api.openai.com.example.org/v1"),
+        ("OpenAI", "http://127.0.0.1/v1"),
+        ("OpenAICompatible", "https://api.openai.com/v1"),
+        ("AzureOpenAI", "https://api.openai.com/v1"),
+    ] {
+        let (headers, scope) = openai_identity(service, &endpoint(address)?, |_| {
+            panic!("unexpected env read")
+        })?;
+        assert!(headers.is_empty());
+        assert!(scope.is_none());
+    }
+    Ok(())
 }

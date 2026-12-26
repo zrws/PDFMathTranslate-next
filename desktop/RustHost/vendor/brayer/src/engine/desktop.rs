@@ -11,6 +11,7 @@ pub struct Options {
     pub predict: Option<Predict>,
     pub threads: usize,
     pub lang_in: String,
+    pub lang_out: String,
     pub min_length: usize,
     pub primary_font: String,
     pub tables: bool,

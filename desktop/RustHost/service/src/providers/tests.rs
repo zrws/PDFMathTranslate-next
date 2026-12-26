@@ -429,6 +429,25 @@ fn free_proxy_discovers_healthy_server_once_and_forwards_json_option() {
 }
 
 #[test]
+fn deepl_latin_american_spanish_survives_validation_and_dispatch() {
+    let mut config =
+        settings(json!({"translate_engine_type":"DeepL","deepl_auth_key":"sample:fx"}));
+    config["translation"]["lang_out"] = json!("ES-419");
+    crate::settings::validate_model(&mut config).unwrap();
+    assert_eq!(config["translation"]["lang_out"], "es-419");
+    let server = Mock::answer(r#"{"translations":[{"text":"Hola"}]}"#);
+    let (mut adapter, _) = backend(&config);
+    server.redirect(&mut adapter);
+    assert_eq!(adapter.translate("Hello", false).unwrap(), "Hola");
+    assert_eq!(server.next().json()["target_lang"], "ES-419");
+
+    for invalid in ["es-41", "es-999", "es-419-"] {
+        config["translation"]["lang_out"] = json!(invalid);
+        assert!(crate::settings::validate_model(&mut config).is_err());
+    }
+}
+
+#[test]
 fn machine_translation_wire_contracts() {
     let server = Mock::answer(&completion("你好"));
     let (adapter, _) = backend(&settings(json!({
@@ -1283,6 +1302,48 @@ fn direct_translation_reads_only_matching_user_terms_and_keeps_the_custom_role()
 }
 
 #[test]
+fn glossary_language_precedence_changes_the_final_prompt_and_cache_key() {
+    let server = Mock::new(|_, request| {
+        let data = request.json();
+        let prompt = data["messages"][0]["content"].as_str().unwrap();
+        let target = if prompt.contains("| salt | 食盐 |") {
+            "食盐"
+        } else {
+            "盐"
+        };
+        response(200, completion(target))
+    });
+    let home = TempDir::new().unwrap();
+    let first = home.path().join("first.csv");
+    let second = home.path().join("second.csv");
+    let initial = "source,target,tgt_lng\nsalt,盐,zh\n";
+    std::fs::write(&first, initial).unwrap();
+    std::fs::write(&second, "source,target,tgt_lng\nsalt,后续词表,zh-CN\n").unwrap();
+    let mut config = server.openai();
+    config["translation"]["ignore_cache"] = json!(false);
+    config["translation"]["glossaries"] =
+        json!(format!("{};{}", first.display(), second.display()));
+    let translated = || {
+        let (adapter, _) = backend_at(&config, &Value::Null, home.path());
+        adapter.translate("salt", false).unwrap()
+    };
+    assert_eq!(translated(), "盐");
+    assert_eq!(translated(), "盐");
+    // Simulate a new document task after editing the first file in place.
+    std::fs::write(&first, format!("{initial}salt,食盐,ZH_cn\n")).unwrap();
+    assert_eq!(translated(), "食盐");
+    assert_eq!(translated(), "食盐");
+    let requests: Vec<_> = server.seen.try_iter().collect();
+    assert_eq!(requests.len(), 2);
+    for (request, expected) in requests.iter().zip(["盐", "食盐"]) {
+        let data = request.json();
+        let prompt = data["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains(&format!("| salt | {expected} |")));
+        assert!(!prompt.contains("后续词表"));
+    }
+}
+
+#[test]
 fn valid_json_with_invalid_fields_never_poisons_body_or_term_caches() {
     let server = Mock::new(|index, _| {
         response(
@@ -1317,6 +1378,73 @@ fn valid_json_with_invalid_fields_never_poisons_body_or_term_caches() {
     assert!(terms().contains("标量"));
     assert!(terms().contains("标量"));
     assert_eq!(server.seen.try_iter().count(), 4);
+}
+
+#[test]
+fn prose_cache_checks_cover_batch_plain_and_raw_machine_input() {
+    const TEXT: &str = "Several independent experiments confirmed that adding a small amount of salt to the mixture changes the initial speed of the chemical reaction.";
+    const FRENCH: &str = "Plusieurs expériences ont confirmé que le sel modifie la vitesse initiale de la réaction chimique.";
+    let server = Mock::new(|index, _| {
+        let reply = match index {
+            0 => "Oui.".to_owned(),
+            1 | 2 => FRENCH.to_owned(),
+            3 => json!([{"id":0,"output":TEXT.replace('.', "!")}]).to_string(),
+            4 => json!([{"id":0,"output":FRENCH}]).to_string(),
+            _ => TEXT.to_owned(),
+        };
+        response(200, completion(&reply))
+    });
+    let home = TempDir::new().unwrap();
+    let mut config = server.openai();
+    config["translation"]["ignore_cache"] = json!(false);
+    config["translation"]["lang_in"] = json!("auto");
+    config["translation"]["lang_out"] = json!("fr");
+    let (adapter, _) = backend_at(&config, &Value::Null, home.path());
+    // The direct API delivers the original response. The PDF dispatcher
+    // owns any fallback, and the cache cannot poison later calls.
+    assert_eq!(adapter.translate(TEXT, false).unwrap(), "Oui.");
+    assert_eq!(adapter.translate(TEXT, false).unwrap(), FRENCH);
+    assert_eq!(adapter.translate(TEXT, false).unwrap(), FRENCH);
+    // Revalidate an existing SQLite entry written by an older version.
+    let path = home.path().join(".cache/pdf2zh/translations.v1.db");
+    let db = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        db.execute("UPDATE reply SET text='Oui.' WHERE text=?1", [FRENCH])
+            .unwrap(),
+        1
+    );
+    assert_eq!(adapter.translate(TEXT, false).unwrap(), FRENCH);
+    assert_eq!(adapter.translate(TEXT, false).unwrap(), FRENCH);
+    let prompt = format!(
+        "## Here is the input:\n\n{}",
+        json!([{"id":0,"input":TEXT}])
+    );
+    let batch = || adapter.llm_translate(&prompt, false, true).unwrap();
+    assert!(batch().contains("reaction!"));
+    assert!(batch().contains(FRENCH));
+    assert!(batch().contains(FRENCH));
+
+    config["translation"]["lang_out"] = json!("en-US");
+    let (english, _) = backend_at(&config, &Value::Null, home.path());
+    assert_eq!(english.translate(TEXT, false).unwrap(), TEXT);
+    assert_eq!(english.translate(TEXT, false).unwrap(), TEXT);
+    assert_eq!(server.seen.try_iter().count(), 6);
+
+    let google = Mock::new(|index, _| {
+        let value = if index == 0 { TEXT } else { FRENCH };
+        response(
+            200,
+            format!("<div class=\"result-container\">{value}</div>"),
+        )
+    });
+    config["translation"]["lang_out"] = json!("fr");
+    config["translate_engine_settings"] = json!({"translate_engine_type":"Google"});
+    let (mut machine, _) = backend_at(&config, &Value::Null, home.path());
+    google.redirect(&mut machine);
+    assert_eq!(machine.translate(TEXT, false).unwrap(), TEXT);
+    assert_eq!(machine.translate(TEXT, false).unwrap(), FRENCH);
+    assert_eq!(machine.translate(TEXT, false).unwrap(), FRENCH);
+    assert_eq!(google.seen.try_iter().count(), 2);
 }
 
 #[test]

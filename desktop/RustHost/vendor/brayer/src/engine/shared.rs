@@ -143,6 +143,13 @@ impl GlyphOrder {
     /// Builds `GlyphOrder` directly from an `interp::Trace`, deduplicating fill+stroke pairs
     /// and folding multi-codepoint ligature continuations (`gid < 0`) into their base glyph.
     pub fn of_trace(trace: &Trace) -> Self {
+        Self::with_visibility(trace, None)
+    }
+
+    /// Retain the complete stream index sequence for redaction. Duplicate
+    /// origins in transparent OCR or covered layers must not take precedence
+    /// over the character that was actually extracted.
+    pub(super) fn with_visibility(trace: &Trace, visible: Option<&[bool]>) -> Self {
         // In our Rust Tracer, each glyph in `trace.glyphs` already represents one content-stream
         // glyph invocation (fill+stroke `Tr 2` is a single entry in `trace.glyphs`, and ligatures
         // carry all code points in `g.chars`). Match `texttrace_to_json` / `GlyphOrder.of` exactly:
@@ -153,6 +160,9 @@ impl GlyphOrder {
         for g in &trace.glyphs {
             let idx = codes.len();
             codes.push(g.code);
+            if visible.is_some_and(|shown| shown.get(idx) != Some(&true)) {
+                continue;
+            }
             let place = (round_tenth_i32(g.x as f32), round_tenth_i32(g.y as f32));
             let entry = places.entry(place).or_default();
             if !entry.contains(&idx) {

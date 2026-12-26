@@ -958,6 +958,21 @@ fn page_and_cache_switches_can_be_saved_or_overridden_per_task() -> Result<()> {
 }
 
 #[test]
+fn legacy_zero_page_count_means_no_explicit_split() -> Result<()> {
+    for literal in ["0", "'0'"] {
+        let toml = format!("google=true\n[pdf]\nmax_pages_per_part={literal}\n");
+        let cfg = schema::parse(toml.as_bytes())?;
+        assert!(model(&cfg)?["pdf"]["max_pages_per_part"].is_null());
+    }
+    for count in [1, 49, 50, 100] {
+        let cfg = json!({"google":true,"pdf":{"max_pages_per_part":count}});
+        assert_eq!(model(&cfg)?["pdf"]["max_pages_per_part"], count);
+    }
+    assert!(model(&json!({"google":true,"pdf":{"max_pages_per_part":-1}})).is_err());
+    Ok(())
+}
+
+#[test]
 fn advanced_translation_and_pdf_options_are_typed_and_validated() -> Result<()> {
     let (_tmp, mut store) = fresh()?;
     let changes = json!({"min_text_length":0,"term_qps":3,"term_pool_max_workers":0,"max_pages_per_part":15,
@@ -1349,6 +1364,76 @@ fn original_gradio_language_names_can_be_used_in_toml_and_cli() -> Result<()> {
     )?;
     assert_eq!(model["translation"]["lang_in"], "pt-BR");
     assert_eq!(model["translation"]["lang_out"], "tl");
+    Ok(())
+}
+
+#[test]
+fn layout_url_is_local_settings_only_and_retry_needs_current_authorization() -> Result<()> {
+    let (tmp, mut store) = fresh()?;
+    let url = "https://layout.invalid/api";
+    let empty = json!({});
+    let local = json!({"options":task(&store, &file(), &empty, None)?.0});
+    let input = json!({"rpc_doclayout":format!(" {url} ")});
+    assert!(task(&store, &file(), &input, None).is_err());
+    let saved = put(&mut store, &input)?;
+    assert_eq!(saved["rpc_doclayout"], url);
+    assert_eq!(saved["rpc_doclayout_enabled"], true);
+    assert_eq!(saved["rpc_doclayout_invalid"], false);
+    drop(store);
+    let mut store = start(&tmp)?;
+    assert_eq!(get(&store)?["rpc_doclayout"], url);
+    let (options, worker) = task(&store, &file(), &empty, None)?;
+    assert_eq!(worker["translation"]["rpc_doclayout"], url);
+    assert_eq!(
+        options["settings_snapshot"]["translation"]["rpc_doclayout"],
+        url
+    );
+    let remote = json!({"options":options});
+    let (_, retry) = task(&store, &file(), &empty, Some(&remote))?;
+    assert_eq!(retry["translation"]["rpc_doclayout"], url);
+    let (_, retry) = task(&store, &file(), &empty, Some(&local))?;
+    assert!(retry["translation"]["rpc_doclayout"].is_null());
+    for bad in [
+        json!(true),
+        json!("http://user:secret@layout.invalid"),
+        json!("https://layout.invalid?key=secret"),
+        json!("file:///secret"),
+    ] {
+        let err = put(&mut store, &json!({"rpc_doclayout":bad})).unwrap_err();
+        assert!(!err.to_string().contains("secret"));
+        assert_eq!(get(&store)?["rpc_doclayout"], url);
+    }
+    for address in [json!("https://other.invalid"), json!("  "), Value::Null] {
+        put(&mut store, &json!({"rpc_doclayout":address}))?;
+        let err = task(&store, &file(), &empty, Some(&remote)).unwrap_err();
+        assert!(err.is::<Conflict>() && !err.to_string().contains("layout.invalid"));
+    }
+    assert!(task(&store, &file(), &empty, None)?.1["translation"]["rpc_doclayout"].is_null());
+    assert!(read_config(&store.home.join(CONFIG))?["translation"]["rpc_doclayout"].is_null());
+    Ok(())
+}
+
+#[test]
+fn unsafe_legacy_layout_endpoint_is_hidden_but_removable() -> Result<()> {
+    let tmp = tempdir()?;
+    let bad = "https://user:secret@layout.invalid";
+    atomic_bytes(
+        &tmp.path().join("home").join(CONFIG),
+        format!("[translation]\nrpc_doclayout = '{bad}'\n").as_bytes(),
+    )?;
+    let mut store = start(&tmp)?;
+    let old = get(&store)?;
+    assert_eq!(old["rpc_doclayout_invalid"], true);
+    assert_eq!(old["rpc_doclayout_enabled"], false);
+    assert_eq!(old["rpc_doclayout"], "");
+    assert!(!old.to_string().contains(bad));
+    let mut snapshot = json!({"translation":{"rpc_doclayout":bad}});
+    redact_snapshot(&mut snapshot);
+    assert!(snapshot["translation"]["rpc_doclayout"].is_null());
+    assert!(task(&store, &file(), &json!({}), None).is_err());
+    let cleared = put(&mut store, &json!({"rpc_doclayout":""}))?;
+    assert_eq!(cleared["rpc_doclayout_invalid"], false);
+    assert!(task(&store, &file(), &json!({}), None)?.1["translation"]["rpc_doclayout"].is_null());
     Ok(())
 }
 

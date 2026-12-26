@@ -83,6 +83,11 @@ fn atomic_write(
         writer.flush()?;
     }
     tmp.as_file().sync_all()?;
+    persist_staged(tmp, path)
+}
+
+/// Publish a flushed and synced temporary file from the destination directory.
+pub(crate) fn persist_staged(mut tmp: NamedTempFile, path: &Path) -> Result<()> {
     // A Windows reader may briefly hold the previous version without
     // FILE_SHARE_DELETE. Retry only the rename, never replay the mutation.
     for millis in [10, 30, 80, 160, 0] {

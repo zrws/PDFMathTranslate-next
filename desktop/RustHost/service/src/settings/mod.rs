@@ -55,6 +55,9 @@ pub(crate) fn strip_launch_paths(model: &mut Value) {
 /// Apply the current redaction rules even to snapshots from older services.
 pub fn redact_snapshot(snapshot: &mut Value) {
     vault::scrub(snapshot, true);
+    if schema::layout_address(&snapshot["translation"]["rpc_doclayout"]).is_err() {
+        snapshot["translation"]["rpc_doclayout"] = Value::Null;
+    }
 }
 
 #[derive(Debug)]
@@ -155,6 +158,11 @@ fn task_fields(cfg: &Value, dest: &mut Value) {
 pub fn get(store: &Store) -> Result<Value> {
     let cfg = config(store)?;
     let tr = &cfg["translation"];
+    // An old URL containing credentials must remain editable (clear/replace)
+    // without ever forwarding the unvalidated string to a client.
+    let layout = schema::layout_address(&tr["rpc_doclayout"]);
+    let layout_invalid = layout.is_err();
+    let layout = layout.unwrap_or_default();
     let pdf = &cfg["pdf"];
     let prefs = &live(store)["prefs"];
     let selected = profile::public(profile::active(&live(store)["channels"])?);
@@ -172,6 +180,8 @@ pub fn get(store: &Store) -> Result<Value> {
         "qps":tr["qps"],"pool_max_workers":tr["pool_max_workers"],
         "primary_font_family":tr["primary_font_family"].as_str().unwrap_or_default(),
         "custom_system_prompt":tr["custom_system_prompt"].as_str().unwrap_or_default(),
+        "rpc_doclayout":layout.unwrap_or_default(),"rpc_doclayout_enabled":layout.is_some(),
+        "rpc_doclayout_invalid":layout_invalid,
         "lang_in":normalize_lang(tr["lang_in"].as_str().unwrap_or_default()),
         "lang_out":normalize_lang(tr["lang_out"].as_str().unwrap_or_default()),
         "ui_lang":cfg["gui_settings"]["ui_lang"],
@@ -304,6 +314,11 @@ pub fn put(store: &mut Store, payload: &Value) -> Result<Value> {
     }
     let mut cfg = config(store)?;
     apply_common(&mut cfg, payload)?;
+    // This setting authorizes sending page images. Never accept it as a
+    // per-document override in apply_common().
+    if let Some(v) = payload.get("rpc_doclayout") {
+        cfg["translation"]["rpc_doclayout"] = json!(schema::layout_address(v)?);
+    }
     let mut prefs = live(store)["prefs"].clone();
     if let Some(v) = payload.get("qps") {
         prefs["requested_qps"] = v.clone();

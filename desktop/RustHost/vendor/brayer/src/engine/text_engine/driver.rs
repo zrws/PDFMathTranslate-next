@@ -1218,6 +1218,7 @@ mod tests {
 
         let page_rect: Rect = [0.0, 0.0, 400.0, 300.0];
         let empty_text = PageText {
+            visible: Vec::new(),
             rect: page_rect,
             blocks: Vec::new(),
             ink_map: HashMap::new(),
@@ -1693,6 +1694,32 @@ mod tests {
     }
 
     #[test]
+    fn measurement_units_are_not_mistaken_for_prose() {
+        for input in ["2.40 ◦C", "1.20°C", "0.3 ° F", "2.30 kg", "−1.5 m/s²", "2±0.1 µm", "7.4e-2 Pa"] {
+            assert!(measurement(input), "{input:?}");
+        }
+        for input in ["2.40 °C per hour", "30 days", "2. Methods", "A", "72 km away", "10 samples"] {
+            assert!(!measurement(input), "{input:?}");
+        }
+        let mut x = 0.;
+        let mut span = |text: &str, math| {
+            let at = x;
+            x += 4.0 * text.chars().count() as f32;
+            make_test_span(text, at, 0., x, 11., 10., 8., false, 0, math, math)
+        };
+        let glued = glue_formulas(vec![
+            span("Keep at 2", false), span(".", true), span("4", false),
+            span("◦", true), span("C during calibration.", false),
+        ]);
+        let mut para = TextParagraph::new(
+            vec![make_test_line(glued, 8.)], [0., 0., x, 11.], false,
+        );
+        para.ensure_read();
+        assert_eq!(para.text(), "Keep at {v0} during calibration.");
+        assert_eq!(para.placeholders.len(), 1);
+    }
+
+    #[test]
     fn glue_formulas_promotes_tex_math_accents_and_line_baseline_ignores_subscripts() {
         // 1. CMR10 '¯' overlapping CMMI10 'N' glues into a single formula region.
         let s_where = make_test_span("where ", 126.7, 284.4, 154.0, 294.3, 10.0, 291.8, false, 0, false, false);
@@ -1785,6 +1812,7 @@ mod tests {
         };
 
         let page_text = PageText {
+            visible: Vec::new(),
             rect: [0.0, 0.0, 595.0, 841.0],
             blocks: vec![
                 // Word-spaced header with smaller whitespace-only spans ("NIST" + " " + "SP" + " " + "800-63B")
@@ -1829,6 +1857,7 @@ mod tests {
                 guessed: 0,
                 left_in_nested_forms: 0,
                 skipped_drops: 0,
+                opaque_fills: Vec::new(),
             },
             drawings: Vec::new(),
             bboxlog: Vec::new(),
@@ -1929,6 +1958,7 @@ mod tests {
         // Unrelated real diagram image elsewhere on the page
         let fig_rect: Rect = [100.0, 300.0, 260.0, 420.0];
         let page_text = PageText {
+            visible: Vec::new(),
             rect: [0.0, 0.0, 612.0, 792.0],
             blocks: Vec::new(),
             ink_map: HashMap::new(),
@@ -1962,6 +1992,7 @@ mod tests {
                 guessed: 0,
                 left_in_nested_forms: 0,
                 skipped_drops: 0,
+                opaque_fills: Vec::new(),
             },
             drawings: Vec::new(),
             bboxlog: vec![
@@ -2127,6 +2158,27 @@ mod tests {
         let author = make_test_span("John Jumper ✉, Richard Evans", 120.0, 100.0, 300.0, 110.0, 8.0, 108.0, false, 0, false, false);
         let split = split_symbols(vec![author]);
         assert!(split.iter().any(|s| s.text == "✉" && s.formula), "envelope icon must be preserved as stamped formula glyph");
+    }
+
+    #[test]
+    fn inline_formulas_cross_prose_styles_but_not_cells_or_columns() {
+        let spans = vec![
+            make_test_span("We have x ", 0., 0., 60., 14., 14., 12., false, 0, false, false),
+            make_test_span("≤ 0.", 60., 0., 86., 14., 14., 12., true, 0, false, false),
+            make_test_span("05 in this case.", 86., 0., 170., 14., 14., 12., false, 0, false, false),
+        ];
+        let split = split_symbols(spans.clone());
+        assert_eq!(split.iter().filter(|s| s.formula).map(|s| s.text.as_str()).collect::<String>(), "x ≤ 0.05");
+        assert!(split.iter().flat_map(|s| &s.at).eq(spans.iter().flat_map(|s| &s.at)));
+        assert!(split.iter().flat_map(|s| &s.ink).eq(spans.iter().flat_map(|s| &s.ink)));
+        assert!(split.iter().flat_map(|s| &s.chars).eq(spans.iter().flat_map(|s| &s.chars)));
+        for cell in [true, false] {
+            let mut separate = spans.clone();
+            if cell { separate[0].cell = 1; } else { separate[0].rect[2] = 20.; }
+            let out = split_symbols(separate);
+            assert!(!out[0].formula);
+            assert_eq!(out[0].text, "We have x ");
+        }
     }
 
     #[test]

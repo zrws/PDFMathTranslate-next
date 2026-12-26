@@ -150,6 +150,43 @@ pub(super) fn submit(
     submit_checked(app, payload, key, parent, |_| Ok(()))
 }
 
+fn namespace(key: &str, parent: Option<&str>) -> String {
+    parent.map_or_else(|| format!("create:{key}"), |id| format!("retry:{id}:{key}"))
+}
+
+/// Looking up a pending desktop operation must never enqueue it. A request
+/// without a live receipt could be an accepted operation older than 24h.
+pub(super) fn task_receipt(
+    store: &Store,
+    payload: &Value,
+    key: &str,
+    parent: Option<&str>,
+) -> ApiResult<Option<Value>> {
+    let Some((record, task)) = store.lookup(&namespace(key, parent)) else {
+        return Ok(None);
+    };
+    let file_id = text(&payload["file_id"]);
+    let same_file = Path::new(text(&task["file_path"]))
+        .file_name()
+        .and_then(|s| s.to_str())
+        == Some(file_id);
+    let hash = if parent.is_some() || same_file {
+        request_hash(payload, &task["file_sha256"], parent)
+    } else {
+        request_hash(
+            payload,
+            &documents::metadata(&store.home, file_id)?["sha256"],
+            parent,
+        )
+    };
+    if record["request_hash"] != hash {
+        return Err(ApiError::conflict(
+            "同一请求标识的内容已改变，请确认任务后重新提交。",
+        ));
+    }
+    Ok(Some(Store::public(task)))
+}
+
 pub(super) fn submit_checked(
     app: &App,
     payload: &Value,
@@ -157,30 +194,9 @@ pub(super) fn submit_checked(
     parent: Option<&str>,
     check: impl FnOnce(&mut Value) -> ApiResult<()>,
 ) -> ApiResult<Value> {
-    let namespace =
-        parent.map_or_else(|| format!("create:{key}"), |id| format!("retry:{id}:{key}"));
     let mut store = app.store();
-    let file_id = text(&payload["file_id"]);
-    if let Some((record, task)) = store.lookup(&namespace) {
-        let same_file = Path::new(text(&task["file_path"]))
-            .file_name()
-            .and_then(|s| s.to_str())
-            == Some(file_id);
-        let hash = if parent.is_some() || same_file {
-            request_hash(payload, &task["file_sha256"], parent)
-        } else {
-            request_hash(
-                payload,
-                &documents::metadata(&app.home, file_id)?["sha256"],
-                parent,
-            )
-        };
-        if record["request_hash"] != hash {
-            return Err(ApiError::conflict(
-                "同一请求标识的内容已改变，请确认任务后重新提交。",
-            ));
-        }
-        return Ok(Store::public(task));
+    if let Some(task) = task_receipt(&store, payload, key, parent)? {
+        return Ok(task);
     }
     let original = parent
         .map(|id| {
@@ -189,6 +205,11 @@ pub(super) fn submit_checked(
                 .ok_or_else(|| ApiError::missing("任务不存在。"))?;
             if !matches!(text(&row["status"]), "failed" | "cancelled") {
                 return Err(ApiError::conflict("只能重试失败或已取消的任务。"));
+            }
+            if super::migration::legacy(row) {
+                return Err(ApiError::conflict(
+                    "旧 Web 任务没有完整配置快照，请载入原文并核对当前设置后再提交。",
+                ));
             }
             Ok(row)
         })
@@ -206,12 +227,12 @@ pub(super) fn submit_checked(
             json!({"filename":row["filename"],"path":source(&app.home,row)?,"sha256":row["file_sha256"],
             "page_count":row["page_count"],"source_directory":row["options"]["source_directory"]})
         }
-        None => documents::metadata(&app.home, file_id)?,
+        None => documents::metadata(&app.home, text(&payload["file_id"]))?,
     };
     let (mut options, settings) = settings::task(&store, &file, payload, original)?;
     check(&mut options)?;
     let hash = request_hash(payload, &file["sha256"], parent);
-    let response = store.create(&namespace, &file, options, parent, hash)?;
+    let response = store.create(&namespace(key, parent), &file, options, parent, hash)?;
     app.queue.push(Job {
         id: text(&response["id"]).to_owned(),
         settings,
@@ -341,9 +362,12 @@ struct Report {
     exit: Option<i32>,
 }
 
-/// Copy only aggregate numeric counters. Never pass through an arbitrary
+/// Copy only aggregate counters and the completion flag. Never pass through an arbitrary
 /// provider response or an unknown field from a legacy token report.
 pub(super) fn add_metrics(target: &mut Value, source: &Value) {
+    if let Some(complete) = source["extraction_complete"].as_bool() {
+        target["extraction_complete"] = json!(complete);
+    }
     for name in [
         "peak_rss_bytes",
         "layout_cache_hits",
@@ -548,7 +572,7 @@ async fn exchange(
     );
     let prefix = format!("PDF2ZH_EVENT {nonce} ");
     let mut watchdog = Watchdog::new(&settings, Instant::now());
-    let mut request = json!({"file":task["file_path"],"policy":task["options"]["resource_policy"],"event_nonce":nonce});
+    let mut request = json!({"file":task["file_path"],"policy":task["options"]["resource_policy"],"event_nonce":nonce,"supervisor_pid":std::process::id()});
     request["settings"] = settings;
     let mut boot = serde_json::to_vec(&request)?;
     drop(request);
@@ -758,6 +782,16 @@ fn save(app: &App, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn reuse_glossary(settings: &mut Value, path: &Path) {
+    settings["translation"]["no_auto_extract_glossary"] = json!(true);
+    // A separate terminology model can produce a downloadable CSV even
+    // for a machine-translation backend. Only prompt-capable translators
+    // can apply it to the body. outputs() publishes the CSV in either case.
+    if settings["translate_engine_settings"]["support_llm"] == "yes" {
+        settings["translation"]["glossaries"] = json!(path);
+    }
+}
+
 async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<()> {
     let Job { id, mut settings } = job;
     let task = {
@@ -785,8 +819,7 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<()> {
         settings["translation"]["save_auto_extracted_glossary"] =
             json!(input.reused.is_none() && task["options"]["auto_term_extraction"] == true);
         if let Some((path, scope)) = &input.reused {
-            settings["translation"]["no_auto_extract_glossary"] = json!(true);
-            settings["translation"]["glossaries"] = json!(path);
+            reuse_glossary(&mut settings, path);
             app.store().update(&id,json!({"glossary_reused":true,"glossary_scope":scope,"stage":"复用论文术语表","message":"已加载本篇论文词表，跳过重复提取"}),true)?;
         }
         if !cancel.is_cancelled() && !app.stop.is_cancelled() {
@@ -878,6 +911,25 @@ mod tests {
     }
 
     #[test]
+    fn only_boolean_extraction_status_is_forwarded() {
+        for value in [json!(true), json!(false)] {
+            let mut result = json!({});
+            add_metrics(&mut result, &json!({"extraction_complete":value}));
+            assert_eq!(result["extraction_complete"], value);
+        }
+        for value in [
+            json!(1),
+            json!("true"),
+            Value::Null,
+            json!({"key":"private"}),
+        ] {
+            let mut result = json!({});
+            add_metrics(&mut result, &json!({"extraction_complete":value}));
+            assert_eq!(result, json!({}));
+        }
+    }
+
+    #[test]
     fn performance_counters_allow_numeric_fields_only() {
         let mut result = json!({"id":"job"});
         add_metrics(
@@ -954,6 +1006,47 @@ mod tests {
             prepare(home, &task).is_err(),
             "do not reuse an existing output directory"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn restored_terms_are_only_applied_to_prompt_capable_channels() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("auto_extracted_glossary.csv");
+        fs::write(&path, "source,target,tgt_lng\nanalysis,分析,zh-CN\n")?;
+        let terms = json!({
+            "translate_engine_type":"OpenAICompatible",
+            "openai_compatible_model":"terminology",
+            "openai_compatible_api_key":"test-only",
+            "openai_compatible_base_url":"http://127.0.0.1:9/v1",
+        });
+        for (main, prompt) in [
+            (
+                json!({"translate_engine_type":"Google","support_llm":"yes"}),
+                false,
+            ),
+            (
+                json!({"translate_engine_type":"QwenMt","qwenmt_api_key":"test-only",
+                "qwenmt_base_url":"http://127.0.0.1:9/v1"}),
+                false,
+            ),
+            (terms.clone(), true),
+        ] {
+            let mut settings = json!({
+                "translate_engine_settings":main,
+                "term_extraction_engine_settings":terms,
+                "translation":{"ignore_cache":true, "no_auto_extract_glossary":false}
+            });
+            // Use the real schema, including its canonical support_llm flag.
+            settings::validate_model(&mut settings)?;
+            assert_eq!(settings["translation"]["no_auto_extract_glossary"], false);
+            reuse_glossary(&mut settings, &path);
+            assert_eq!(settings["translation"]["no_auto_extract_glossary"], true);
+            assert_eq!(settings["translation"]["glossaries"] == json!(path), prompt);
+            let channel =
+                crate::providers::build(&settings, &json!({}), Arc::new(|_| {}), Arc::default())?;
+            assert_eq!(channel.supports_prompt(), prompt);
+        }
         Ok(())
     }
 

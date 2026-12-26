@@ -100,6 +100,7 @@ impl Trace {
         for key in [
             "part_index",
             "total_parts",
+            "group_index",
             "stage_current",
             "stage_total",
             "stage_progress",
@@ -112,9 +113,16 @@ impl Trace {
         let _ = writeln!(self.file.lock().unwrap(), "{line}");
     }
 
-    pub fn group(&self, index: usize, document: &Document) -> Result<()> {
+    pub fn group(&self, part: usize, group: usize, document: &Document) -> Result<()> {
+        // Preserve the original name for the first group in a part. Do not
+        // keep multiple rendered groups in memory just to write a debug PDF.
+        let file = if group == 1 {
+            format!("part-{part:05}.pdf")
+        } else {
+            format!("part-{part:05}-group-{group:05}.pdf")
+        };
         document
-            .save_compact(self.folder.join(format!("part-{:05}.pdf", index + 1)))
+            .save_compact(self.folder.join(file))
             .context(Public("无法保存调试文件，请检查数据目录权限和剩余空间。"))
     }
 }
@@ -127,13 +135,34 @@ mod tests {
     fn debug_traces_only_keep_numeric_diagnostics_and_known_stages() -> Result<()> {
         let home = tempfile::tempdir()?;
         let trace = Trace::create(home.path())?;
-        trace.record(&json!({"type":"progress_update","stage":"Parse PDF","part_index":1,"stage_progress":0,"api_key":"secret"}));
+        trace.record(&json!({"type":"progress_update","stage":"Parse PDF","part_index":1,"group_index":2,"stage_progress":0,"api_key":"secret"}));
         trace.record(&json!({"type":"progress_update","stage":"secret","part_index":"secret"}));
         trace.record(&json!({"type":"provider","text":"secret"}));
         let data = fs::read_to_string(trace.folder.join("progress.jsonl"))?;
         assert!(!data.contains("secret"));
         assert!(data.contains("Parse PDF"));
         assert_eq!(data.lines().count(), 2);
+        let first: Value = serde_json::from_str(data.lines().next().unwrap())?;
+        assert_eq!(first["group_index"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn debug_pages_do_not_overwrite_other_groups_in_the_same_part() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let trace = Trace::create(home.path())?;
+        let mut doc = Document::new();
+        brayer::pdf::edit::new_page(&mut doc, 100., 100.)?;
+        for (part, group) in [(1, 1), (1, 2), (3, 1)] {
+            trace.group(part, group, &doc)?;
+        }
+        for name in [
+            "part-00001.pdf",
+            "part-00001-group-00002.pdf",
+            "part-00003.pdf",
+        ] {
+            assert!(trace.folder.join(name).is_file());
+        }
         Ok(())
     }
 

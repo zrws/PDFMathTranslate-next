@@ -235,6 +235,22 @@ impl Glossary {
         drop(reader);
         drop(text);
         drop(content);
+        // BabelDOC keeps the first exact-language or untagged definition.
+        // Accept aliases only for terms that would otherwise be missing.
+        // Preserve the CSV order of the winning rows, including for export.
+        let fallback = |entry: &GlossaryEntry| {
+            language_alias(entry.target_language.as_deref().unwrap_or(""), target_lang)
+        };
+        if entries.iter().any(fallback) {
+            let preferred: HashSet<_> = entries
+                .iter()
+                .filter(|entry| !fallback(entry))
+                .map(|entry| Self::normalize_source(&entry.source))
+                .collect();
+            entries.retain(|entry| {
+                !fallback(entry) || !preferred.contains(&Self::normalize_source(&entry.source))
+            });
+        }
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -313,6 +329,13 @@ impl Glossary {
     }
 }
 
+// Called after filtering out unrelated languages. Empty tags are universal,
+// and letter case or '-' vs '_' never makes an exact tag an alias.
+fn language_alias(language: &str, target: &str) -> bool {
+    let fold = |b: u8| if b == b'_' { b'-' } else { b.to_ascii_lowercase() };
+    !language.is_empty() && !language.bytes().map(fold).eq(target.trim().bytes().map(fold))
+}
+
 fn normalize_lang(code: &str) -> String {
     match code.trim().to_lowercase().replace('-', "_").as_str() {
         "zh" | "zh_hans" | "zh_cn" => "zh_cn".into(),
@@ -385,6 +408,40 @@ mod tests {
             let normalized = Glossary::normalize_source(query);
             assert_eq!(index.contains(&normalized), small.contains_key(&normalized));
         }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn aliases_only_fill_missing_terms_in_both_matchers() {
+        let csv = concat!(
+            "\u{feff}source,target,tgt_lng\n",
+            "SALT,alias,zh\n",
+            "water,universal,\n",
+            "salt,exact,ZH_cn\n",
+            "water,later,zh-CN\n",
+            "acid,first,zh-Hans\n",
+            "acid,duplicate,zh\n",
+            "base,regional,zh-CN\n",
+            "base,later,\n",
+            "oxygen,ignored,zh-TW\n",
+            "carbon,alias,zh\n",
+            "Carbon,untagged,\n"
+        );
+        let path = temp_csv("terms.csv", csv.as_bytes());
+        let small = Glossary::from_csv(&path, "zh-CN").unwrap();
+        let index = index::Index::load(csv.as_bytes(), "zh-CN").unwrap().unwrap();
+        assert_eq!(small.to_csv(), index.to_csv());
+        let query = "salt water acid base oxygen carbon";
+        let found = small.get_active_entries_for_text(query);
+        assert_eq!(index.active(query), found);
+        let winners: Vec<_> = found.iter().map(|(_, tgt)| tgt.as_str()).collect();
+        assert_eq!(winners, ["exact", "universal", "first", "regional", "untagged"]);
+
+        // Public callers may pass an unqualified target directly.
+        let generic = Glossary::from_csv(&path, "zh").unwrap();
+        let index = index::Index::load(csv.as_bytes(), "zh").unwrap().unwrap();
+        assert_eq!(generic.to_csv(), index.to_csv());
+        assert_eq!(generic.get_active_entries_for_text("acid")[0].1, "duplicate");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

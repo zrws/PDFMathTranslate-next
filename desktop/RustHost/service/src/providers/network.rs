@@ -4,7 +4,11 @@ use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use brayer::engine::engines::{PROVIDERS, resolve};
-use reqwest::{Client, Url, header::HeaderValue, redirect::Policy};
+use reqwest::{
+    Client, Url,
+    header::{HeaderMap, HeaderValue},
+    redirect::Policy,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -22,6 +26,7 @@ pub(super) struct Network {
     client: Client,
     url: Url,
     protocol: Protocol,
+    pub(super) account_scope: Option<String>,
     key: String,
     from: String,
     to: String,
@@ -115,7 +120,45 @@ fn api_url(base: &str, path: &str) -> Result<Url> {
     endpoint(&format!("{base}{path}"))
 }
 
-fn client(url: &Url, seconds: f64) -> Result<Client> {
+/// Honor the SDK's optional billing context only on the official HTTPS
+/// origin. In particular, an OpenAI base URL override must never send
+/// account metadata to a local model, gateway, or alternate port.
+fn openai_identity(
+    service: &str,
+    url: &Url,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(HeaderMap, Option<String>)> {
+    let mut headers = HeaderMap::new();
+    if service != "OpenAI"
+        || url.scheme() != "https"
+        || url.host_str() != Some("api.openai.com")
+        || url.port_or_known_default() != Some(443)
+    {
+        return Ok((headers, None));
+    }
+    let organization = lookup("OPENAI_ORG_ID").unwrap_or_default();
+    let project = lookup("OPENAI_PROJECT_ID").unwrap_or_default();
+    for (name, value) in [
+        ("openai-organization", organization.as_str()),
+        ("openai-project", project.as_str()),
+    ] {
+        if value.is_empty() {
+            continue;
+        }
+        ensure!(
+            value.len() <= 512 && value.bytes().all(|b| b.is_ascii_graphic()),
+            "请检查 OpenAI 组织或项目标识。"
+        );
+        let mut value =
+            HeaderValue::from_str(value).map_err(|_| anyhow!("请检查 OpenAI 组织或项目标识。"))?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    let scope = (!headers.is_empty()).then(|| super::digest(&["openai", &organization, &project]));
+    Ok((headers, scope))
+}
+
+fn client(url: &Url, seconds: f64, headers: HeaderMap) -> Result<Client> {
     let timeout = Duration::try_from_secs_f64(seconds)
         .ok()
         .filter(|d| !d.is_zero() && d.as_secs() <= 86_400)
@@ -124,6 +167,7 @@ fn client(url: &Url, seconds: f64) -> Result<Client> {
     // reqwest. Never forward a credential or source paragraph on redirects.
     let mut builder = Client::builder()
         .redirect(Policy::none())
+        .default_headers(headers)
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
         .pool_max_idle_per_host(8);
@@ -371,12 +415,15 @@ impl Network {
                 && (key.len() < 8 || !m.contains(&key))),
             "请检查模型名称。"
         );
-        let client = client(&url, protocol.timeout_seconds(timeout))?;
+        let (headers, account_scope) =
+            openai_identity(service, &url, |name| std::env::var(name).ok())?;
+        let client = client(&url, protocol.timeout_seconds(timeout), headers)?;
         Ok((
             Self {
                 client,
                 url,
                 protocol,
+                account_scope,
                 key,
                 from,
                 to,

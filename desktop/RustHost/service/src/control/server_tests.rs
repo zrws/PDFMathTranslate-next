@@ -3,6 +3,16 @@ use reqwest::{Client, RequestBuilder};
 use tempfile::TempDir;
 
 const TOKEN: &str = "desktop-session-local-test-only-123456";
+
+#[test]
+fn migration_frames_require_explicit_negotiation() -> Result<()> {
+    let mut greeting = json!({"token":TOKEN,"downloads":"legacy"});
+    assert!(!serde_json::from_value::<Boot>(greeting.clone())?.history_progress);
+    greeting["history_progress"] = json!(true);
+    assert!(serde_json::from_value::<Boot>(greeting)?.history_progress);
+    Ok(())
+}
+
 struct Desktop {
     client: Client,
     base: String,
@@ -138,6 +148,94 @@ async fn auth_settings_and_sse_reconnect() -> Result<()> {
         assert_eq!(prefs["save_mode"], expected);
     }
     assert!(!fs::read_to_string(d.app.home.join("config/desktop-state.json"))?.contains(secret));
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_pending_receipts_never_submit_missing_or_expired_operations() -> Result<()> {
+    let d = Desktop::start().await?;
+    assert_eq!(
+        d.client
+            .post(format!("{}/task-receipts", d.base))
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    assert_eq!(
+        d.request("POST", "/task-receipts")
+            .json(&json!({"payload":{}}))
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    let file = json!({"path":d.app.home.join("work/uploads/12345678__doc.pdf"),
+        "filename":"doc.pdf","sha256":"abc","page_count":2});
+    let payload = json!({"file_id":"12345678__doc.pdf","pages":"1 - 2"});
+    let request = |parent: Option<&str>, values: Value| {
+        files::fingerprint(
+            &json!({"file_sha256":file["sha256"],"values":values,"parent_task_id":parent}),
+        )
+    };
+    let created = d.app.store().create(
+        "create:same",
+        &file,
+        json!({"settings_snapshot":{"secret":"hidden"}}),
+        None,
+        request(None, json!({"pages":"1-2"})),
+    )?;
+    let id = text(&created["id"]);
+    let retry = d.app.store().create(
+        &format!("retry:{id}:same"),
+        &file,
+        json!({}),
+        Some(id),
+        request(Some(id), json!({})),
+    )?;
+    let receipt = |key: &str, parent: Option<&str>, payload: &Value| {
+        d.request("POST", "/task-receipts")
+            .header("Idempotency-Key", key)
+            .json(&json!({"parent_task_id":parent,"payload":payload}))
+    };
+    let initial_state = d.app.store().state.clone();
+    for (key, parent, body, expected) in [
+        ("same", None, payload.clone(), created.clone()),
+        ("same", Some(id), json!({}), retry),
+        ("same", Some("other"), json!({}), Value::Null),
+        ("undelivered", None, payload.clone(), Value::Null),
+    ] {
+        let reply = receipt(key, parent, &body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(reply, json!({"task":expected}));
+        assert!(!reply.to_string().contains("hidden"));
+    }
+    let mut changed = payload.clone();
+    changed["pages"] = json!("2");
+    assert_eq!(receipt("same", None, &changed).send().await?.status(), 409);
+    assert_eq!(
+        receipt("same", Some("../escape"), &json!({}))
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    assert_eq!(d.app.store().state, initial_state);
+    d.app.store().state["keys"]["create:same"]["ts"] = json!(0);
+    let expired_state = d.app.store().state.clone();
+    let reply = receipt("same", None, &payload)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(reply, json!({"task":null}));
+    assert_eq!(d.app.store().state, expired_state);
     Ok(())
 }
 

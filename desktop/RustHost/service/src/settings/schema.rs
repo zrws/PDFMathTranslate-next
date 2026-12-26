@@ -271,7 +271,13 @@ fn typed(name: &str, default: &Value, value: &Value) -> Result<Value> {
             .map(|v| Value::Array(v.clone())),
         _ => value.as_str().map(Value::from),
     };
-    parsed.with_context(|| format!("配置字段 {name} 类型不正确。"))
+    let parsed = parsed.with_context(|| format!("配置字段 {name} 类型不正确。"))?;
+    // Legacy CLI/TOML settings use zero to disable PageCountStrategy.
+    // The settings form represents the same choice with a null field.
+    if name == "max_pages_per_part" && parsed.as_u64() == Some(0) {
+        return Ok(Value::Null);
+    }
+    Ok(parsed)
 }
 
 // Normalise the documented TOML "null" sentinel at the file boundary only.
@@ -386,6 +392,7 @@ pub fn normalize_lang(s: &str) -> String {
         "zh-tw" | "繁體中文" => "zh-TW",
         "zh-hk" => "zh-HK",
         "pt-br" => "pt-BR",
+        "es-419" => "es-419",
         "日本語" => "ja",
         "한국어" => "ko",
         "deutsch" => "de",
@@ -507,6 +514,21 @@ pub(super) fn validate_engine(detail: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Validate before displaying an address as well as before sending any page.
+/// Old configuration files and frozen tasks may predate these restrictions.
+pub(super) fn layout_address(value: &Value) -> Result<Option<&str>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let address = value.as_str().context("远程排版服务地址无效。")?.trim();
+    if address.is_empty() {
+        return Ok(None);
+    }
+    ensure!(!address.contains(';'), "远程排版服务地址无效。");
+    super::profile::http_endpoint(address).context("远程排版服务地址无效。")?;
+    Ok(Some(address))
+}
+
 pub(super) fn validate(settings: &mut Value) -> Result<()> {
     validate_engine(&mut settings["translate_engine_settings"])?;
     if !settings["term_extraction_engine_settings"].is_null() {
@@ -539,16 +561,7 @@ pub(super) fn validate(settings: &mut Value) -> Result<()> {
             );
         }
     }
-    if let Some(address) = tr["rpc_doclayout"].as_str() {
-        let address = address.trim();
-        tr["rpc_doclayout"] = if address.is_empty() {
-            Value::Null
-        } else {
-            ensure!(!address.contains(';'), "远程排版服务地址无效。");
-            super::profile::http_endpoint(address).context("远程排版服务地址无效。")?;
-            json!(address)
-        };
-    }
+    tr["rpc_doclayout"] = json!(layout_address(&tr["rpc_doclayout"])?);
     if let Some(family) = tr["primary_font_family"].as_str() {
         tr["primary_font_family"] = font(family)?
     }
@@ -560,7 +573,8 @@ pub(super) fn validate(settings: &mut Value) -> Result<()> {
             if code == "auto" {
                 key == "lang_in"
             } else {
-                LANG.is_match(&code)
+                // DeepL accepts Latin American Spanish as an output language.
+                LANG.is_match(&code) || (key == "lang_out" && code == "es-419")
             },
             "请选择有效的源语言和明确的目标语言。"
         );

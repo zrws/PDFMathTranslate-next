@@ -334,7 +334,7 @@ pub(super) struct Options {
     pub json: bool,
     pub ocr: bool,
     pub tier: String,
-    pub legacy_root: Option<PathBuf>,
+    pub legacy_root: PathBuf,
 }
 
 // Original CLI names include vendor spellings which are part of the public
@@ -525,16 +525,23 @@ pub(super) fn parse(
         .as_str()
         .map(|path| expand(home, path));
     let active = config_file.is_none() && !custom_channel(&supplied);
-    let legacy_root = vars.get("legacy_root").map(PathBuf::from);
-    let first_import = if supplied["basic"]["gui"] == true
-        && supplied["gui_settings"]["share"] != true
-        && let Some(root) = &legacy_root
-    {
-        ensure!(root.is_absolute(), "PDF2ZH_LEGACY_ROOT 应为绝对路径。");
-        settings::legacy_web_config(home, root, active)?
-    } else {
-        None
+    // The initial session and the locked migration must use the same root.
+    // Otherwise a settings save on first launch could replace the imported
+    // active channel with defaults from the pre-migration configuration.
+    let legacy_root = match vars.get("legacy_root") {
+        Some(root) => PathBuf::from(root),
+        None => program_root()?,
     };
+    let first_import =
+        if supplied["basic"]["gui"] == true && supplied["gui_settings"]["share"] != true {
+            ensure!(
+                legacy_root.is_absolute(),
+                "PDF2ZH_LEGACY_ROOT 应为绝对路径。"
+            );
+            settings::legacy_web_config(home, &legacy_root, active)?
+        } else {
+            None
+        };
     let mut base = if let Some(cfg) = first_import {
         cfg
     } else if active
@@ -580,7 +587,7 @@ pub(super) fn parse(
     config.as_object_mut().unwrap().remove("web_ui_language");
     if gui {
         ensure!(
-            legacy_root.as_ref().is_none_or(|p| p.is_absolute()),
+            legacy_root.is_absolute(),
             "PDF2ZH_LEGACY_ROOT 应为绝对路径。"
         );
         if language_override
@@ -624,10 +631,15 @@ pub(super) fn expand(home: &Path, raw: &str) -> PathBuf {
     }
 }
 
+fn program_root() -> Result<PathBuf> {
+    Ok(env::current_exe()?
+        .parent()
+        .context("程序路径无效")?
+        .to_owned())
+}
+
 pub(crate) fn home() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
-    let parent = exe.parent().context("程序路径无效")?;
-    crate::data_dir::resolve(parent)
+    crate::data_dir::resolve(&program_root()?)
 }
 
 #[cfg(test)]
@@ -959,7 +971,7 @@ openai_model = "saved"
         std::fs::write(&file, raw)?;
         let vars = [("PDF2ZH_LEGACY_ROOT", root.to_str().unwrap())];
         let first = options(&home, &["--gui", "--lang-out=de"], &vars)?;
-        assert_eq!(first.legacy_root.as_deref(), Some(root.as_path()));
+        assert_eq!(first.legacy_root, root);
         assert_eq!(first.config["translation"]["lang_out"], "de");
         assert_eq!(first.config["translation"]["qps"], 3);
         assert_eq!(first.config["openai_detail"]["openai_model"], "saved");

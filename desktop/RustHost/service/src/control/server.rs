@@ -1,5 +1,5 @@
 //! Boot protocol shared with RustHost. Standard input stays open for exactly
-//! the lifetime of the parent. stdout is reserved for one handshake.
+//! the lifetime of the parent. stdout is reserved for the startup handshake.
 use super::{
     Shared, Store,
     auth::{self, Auth},
@@ -259,6 +259,18 @@ pub(super) fn own(home: &Path) -> Result<File> {
 struct Boot {
     token: String,
     downloads: String,
+    #[serde(default)]
+    history_progress: bool,
+}
+
+fn large_history() {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(
+        out,
+        "{}",
+        json!({"type":"large_history","pid":std::process::id()})
+    );
+    let _ = out.flush();
 }
 
 pub async fn serve(home: &Path, legacy_root: &Path) -> Result<()> {
@@ -283,8 +295,11 @@ pub async fn serve(home: &Path, legacy_root: &Path) -> Result<()> {
         })?;
 
     settings::recover(home, legacy_root)?;
-    let mut store = Store::open(home, &downloads)?;
-    super::migration::history(&mut store, legacy_root)?;
+    // Older hosts and API clients expect the port in the first line.
+    let mut progress =
+        super::migration::Progress::new(boot.history_progress.then_some(large_history));
+    let mut store = Store::open_with_progress(home, &downloads, &mut progress)?;
+    super::migration::history_with_progress(&mut store, legacy_root, &mut progress)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let app = App::new(store, Auth::new(port, &boot.token), stop.clone())?;
@@ -360,9 +375,11 @@ fn routes(app: App) -> Router {
         )
         .route("/api/files/{id}/preview", get(documents::file_preview))
         .route("/api/tasks", get(list_tasks).post(create).delete(clear))
+        .route("/api/task-receipts", post(task_receipt))
         .route("/api/tasks/{id}", get(task))
         .route("/api/tasks/{id}/configuration", get(configuration))
         .route("/api/tasks/{id}/preview", get(documents::task_preview))
+        .route("/api/tasks/{id}/source", get(super::web::source))
         .route(
             "/api/tasks/{id}/source-preview",
             get(documents::source_preview),
@@ -728,6 +745,38 @@ async fn create(State(app): State<App>, headers: HeaderMap, Object(payload): Obj
 async fn retry(State(app): State<App>, Param(id): Param<String>, headers: HeaderMap) -> Reply {
     let key = key(&headers)?;
     blocking(move || Ok(Json(worker::submit(&app, &json!({}), &key, Some(&id))?))).await
+}
+
+// A dedicated, desktop-only route fails closed against older services. An
+// unrecognized header on the normal submit endpoint could start a paid job.
+async fn task_receipt(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Object(request): Object,
+) -> Reply {
+    let key = key(&headers)?;
+    blocking(move || {
+        let parent = match &request["parent_task_id"] {
+            Value::Null => None,
+            Value::String(id)
+                if !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+            {
+                Some(id.as_str())
+            }
+            _ => return Err(ApiError::bad("原任务标识无效。")),
+        };
+        let payload = &request["payload"];
+        if !payload.is_object() {
+            return Err(ApiError::bad("待同步操作格式无效。"));
+        }
+        let row = worker::task_receipt(&app.store(), payload, &key, parent)?;
+        Ok(Json(json!({"task":row})))
+    })
+    .await
 }
 async fn cancel(State(app): State<App>, Param(id): Param<String>) -> Reply {
     blocking(move || Ok(Json(worker::cancel(&app, &id)?))).await

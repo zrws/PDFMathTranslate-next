@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*`, `crate::{interp, metrics, pdf, rawdict}`, and `crate::engine::glossary`
-//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, `Session::extracted_glossary_csv`, and `own_engine` unit tests
+//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, automatic glossary snapshots and CSV export, and `own_engine` unit tests
 //! [POS]: document brief, terminology extraction, and test suite inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -43,15 +43,8 @@ fn term_page(doc: &Document, page_ids: &[crate::pdf::ObjectId], number: usize) -
     if number == 0 || number > page_ids.len() {
         return Vec::new();
     }
-    let trace = interp::Tracer::new(doc).page(page_ids[number - 1]);
-    let blocks = rawdict::page_with_options(
-        &trace.glyphs,
-        &trace.rules,
-        &trace.metatext,
-        trace.size.0 as f32,
-        trace.size.1 as f32,
-        false,
-    );
+    let trace = interp::Tracer::for_translation(doc).page(page_ids[number - 1]);
+    let blocks = rawdict::translation_page(&trace, false);
     let mut page_blocks = Vec::new();
     for block in &blocks {
         let mut raw = String::new();
@@ -232,18 +225,35 @@ impl Session {
         Arc::clone(&terms.additional)
     }
 
+    /// After the last OCR group, matching still needs the terms, but no
+    /// later page needs the block and term fingerprint tables.
+    pub fn finish_term_extraction(&self) {
+        let mut terms = self.page_terms.lock().unwrap_or_else(|p| p.into_inner());
+        terms.stopped = true;
+        terms.seen = HashSet::new();
+        terms.known = HashSet::new();
+    }
+
+    /// Borrow only immutable automatic rows in native then OCR order. The
+    /// caller can release the matchers, user terms and provider before I/O.
+    pub fn extracted_glossary_batches(&self) -> Vec<Arc<Vec<GlossaryEntry>>> {
+        let extra = self.ocr_snapshot();
+        self.found
+            .iter()
+            .chain(extra.iter())
+            .map(|g| Arc::clone(&g.entries))
+            .collect()
+    }
+
     /// Export all automatically extracted terms, excluding user-supplied
     /// CSV rows. No additional search index or copy of the terms is built.
     pub fn extracted_glossary_csv(&self) -> Option<String> {
-        let extra = self.ocr_snapshot();
-        if self.found.is_none() && extra.is_empty() {
+        let batches = self.extracted_glossary_batches();
+        if batches.is_empty() {
             return None;
         }
         Some(Glossary::rows_csv(
-            self.found
-                .iter()
-                .chain(extra.iter())
-                .flat_map(|g| g.entries.iter()),
+            batches.iter().flat_map(|rows| rows.iter()),
         ))
     }
 
@@ -311,10 +321,47 @@ fn term_batches(page: &[String], mut keep: impl FnMut(&str) -> bool) -> Vec<Stri
 }
 
 type TermOrder = (usize, usize);
+type Vote = (usize, TermOrder);
+
+// Most terms have only one distinct translation. Keep its count inline
+// instead of allocating a separate hash table for every term in the book.
+enum Translations {
+    Single(String, Vote),
+    Multiple(HashMap<String, Vote>),
+}
+
+impl Translations {
+    fn record(&mut self, target: String, order: TermOrder) {
+        let vote = match self {
+            Self::Single(previous, vote) if *previous == target => vote,
+            Self::Single(previous, vote) => {
+                *self = Self::Multiple(HashMap::from([
+                    (std::mem::take(previous), *vote),
+                    (target, (1, order)),
+                ]));
+                return;
+            }
+            Self::Multiple(map) => map.entry(target).or_insert((0, order)),
+        };
+        vote.0 += 1;
+        vote.1 = vote.1.min(order);
+    }
+
+    fn winner(self) -> Option<String> {
+        match self {
+            Self::Single(target, _) => Some(target),
+            Self::Multiple(map) => map
+                .into_iter()
+                .min_by_key(|(_, (count, first))| (std::cmp::Reverse(*count), *first))
+                .map(|(target, _)| target),
+        }
+    }
+}
+
 struct Candidates {
     first: TermOrder,
     spelling: String,
-    translations: HashMap<String, (usize, TermOrder)>,
+    translations: Translations,
 }
 
 /// Count answers as they arrive. Break ties by document order rather than
@@ -324,36 +371,41 @@ struct TermVotes(HashMap<String, Candidates>);
 
 impl TermVotes {
     fn record(&mut self, request: usize, pairs: Vec<(String, String)>) {
+        use std::collections::hash_map::Entry;
         for (item, (src, tgt)) in pairs.into_iter().enumerate() {
             let order = (request, item);
             let key = Glossary::normalize_source(&src);
-            let entry = self.0.entry(key).or_insert_with(|| Candidates {
-                first: order,
-                spelling: src.clone(),
-                translations: HashMap::new(),
-            });
-            if order < entry.first {
-                entry.first = order;
-                entry.spelling = src;
+            match self.0.entry(key) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Candidates {
+                        first: order,
+                        spelling: src,
+                        translations: Translations::Single(tgt, (1, order)),
+                    });
+                }
+                Entry::Occupied(mut entry) => {
+                    let entry = entry.get_mut();
+                    if order < entry.first {
+                        entry.first = order;
+                        entry.spelling = src;
+                    }
+                    entry.translations.record(tgt, order);
+                }
             }
-            let vote = entry.translations.entry(tgt).or_insert((0, order));
-            vote.0 += 1;
-            vote.1 = vote.1.min(order);
         }
     }
 
     fn finish(self) -> Vec<(String, String)> {
-        let mut terms: Vec<_> = self.0.into_values().collect();
-        terms.sort_unstable_by_key(|entry| entry.first);
+        // Drop losing candidates while we drain the map, before sorting.
+        let mut terms: Vec<_> = self
+            .0
+            .into_values()
+            .filter_map(|entry| Some((entry.first, entry.spelling, entry.translations.winner()?)))
+            .collect();
+        terms.sort_unstable_by_key(|(first, _, _)| *first);
         terms
             .into_iter()
-            .filter_map(|entry| {
-                let (target, _) = entry
-                    .translations
-                    .into_iter()
-                    .min_by_key(|(_, (count, first))| (std::cmp::Reverse(*count), *first))?;
-                Some((entry.spelling, target))
-            })
+            .map(|(_, src, tgt)| (src, tgt))
             .collect()
     }
 }
@@ -382,7 +434,7 @@ fn find_terms<P: AsRef<[String]>>(
     let workers = Workers::new(parallel);
     let stop_shared = Arc::new(AtomicBool::new(false));
     let desktop = crate::engine::translator::is_desktop();
-    let (tx, rx) = mpsc::channel::<(usize, Option<Vec<(String, String)>>)>();
+    let (tx, rx) = mpsc::channel();
     let mut batches = texts.into_iter().flat_map(|page| {
         let mut terms = session.page_terms.lock().unwrap_or_else(|p| p.into_inner());
         term_batches(page.as_ref(), |text| terms.seen.insert(fingerprint(text)))
@@ -391,6 +443,7 @@ fn find_terms<P: AsRef<[String]>>(
     let mut total = 0;
     let mut outstanding = 0;
     let mut failed = 0;
+    let mut rejected = 0;
     let mut finished = false;
 
     while !finished || outstanding > 0 {
@@ -451,11 +504,15 @@ fn find_terms<P: AsRef<[String]>>(
                             return None;
                         }
                     };
-                    let parsed = term_reply(&reply).ok()?;
+                    let mut pairs = Vec::new();
+                    let invalid = term_reply(&reply, |src, tgt| {
+                        pairs.push((src.to_owned(), tgt.to_owned()));
+                    })
+                    .ok()?;
                     if !desktop {
                         pace.replied(t0.elapsed().as_secs_f64());
                     }
-                    Some(parsed)
+                    Some((pairs, invalid))
                 }))
                 .unwrap_or(None);
                 let _ = send.send((index, outcome));
@@ -473,7 +530,8 @@ fn find_terms<P: AsRef<[String]>>(
         match rx.recv_timeout(CANCEL_POLL) {
             Ok((index, result)) => {
                 outstanding -= 1;
-                if let Some(pairs) = result {
+                if let Some((pairs, invalid)) = result {
+                    rejected += invalid;
                     votes.record(index, pairs);
                 } else {
                     failed += 1;
@@ -492,8 +550,12 @@ fn find_terms<P: AsRef<[String]>>(
             .unwrap_or_else(|p| p.into_inner())
             .stopped = true;
     }
-    if failed + outstanding > 0 {
+    if failed + outstanding + rejected > 0 {
         crate::engine::translator::INCOMPLETE_TERMS.store(true, Ordering::Relaxed);
+        eprintln!(
+            "WARNING incomplete terminology: {failed} failed requests, {outstanding} unfinished, \
+             {rejected} invalid entries discarded"
+        );
     }
     let terms = votes.finish();
     eprintln!(
@@ -532,44 +594,79 @@ pub(super) fn build_term_reference(user: &[Glossary], joined: &str) -> String {
     reference
 }
 
-pub(super) fn term_reply(reply: &str) -> Result<Vec<(String, String)>, String> {
-    let parsed: Value =
-        serde_json::from_str(unfence(reply)).map_err(|e| format!("JSONDecodeError: {e}"))?;
-    let items = match parsed {
-        Value::Array(items) => items,
-        Value::Object(map) if map.contains_key("error") || map.contains_key("errors") => {
-            return Err("terminology endpoint returned an error object".into());
+// The standard response is an array. Decode it one row at a time, including
+// during cache validation, instead of building a second copy of every term.
+struct TermRows<'a>(&'a mut dyn FnMut(Value));
+
+impl<'de> serde::de::Visitor<'de> for TermRows<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a terminology list")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(item) = seq.next_element()? {
+            (self.0)(item);
         }
-        Value::Object(map) if map.values().filter(|v| v.is_array()).count() == 1 => {
-            let Some(Value::Array(list)) = map.into_values().find(Value::is_array) else {
-                unreachable!();
-            };
-            list
-        }
-        Value::Object(map) => vec![Value::Object(map)],
-        _ => return Err("expected a terminology list".into()),
-    };
-    let mut pairs = Vec::new();
-    let mut valid = items.is_empty();
-    for item in items {
+        Ok(())
+    }
+}
+
+/// Return how many malformed entries were skipped. Keep usable terms from
+/// a partial reply for this job, but only cache a fully valid response.
+pub(super) fn term_reply(reply: &str, mut visit: impl FnMut(&str, &str)) -> Result<usize, String> {
+    // Same UTF-8 field limit as a new CSV upload. Never limit the number of
+    // terms in a document or change how existing CSVs are read.
+    const FIELD_BYTES: usize = 8192;
+    let mut invalid = 0;
+    let mut row = |item: Value| {
         let (Some(src), Some(tgt)) = (item["src"].as_str(), item["tgt"].as_str()) else {
-            continue;
+            invalid += 1;
+            return;
         };
         let (src, tgt) = (src.trim(), tgt.trim());
-        if src.is_empty() || tgt.is_empty() || src.contains('\u{fffd}') || tgt.contains('\u{fffd}')
+        if src.is_empty()
+            || tgt.is_empty()
+            || src.len().max(tgt.len()) > FIELD_BYTES
+            || src.contains('\u{fffd}')
+            || tgt.contains('\u{fffd}')
         {
-            continue;
+            invalid += 1;
+            return;
         }
-        valid = true;
+        // These are valid but uninteresting entries under BabelDOC's rules.
         let count = src.chars().count();
         if count < 100 && !(src == tgt && count < 3) {
-            pairs.push((src.to_owned(), tgt.to_owned()));
+            visit(src, tgt);
+        }
+    };
+    let raw = unfence(reply);
+    let decode = |e| format!("JSONDecodeError: {e}");
+    if raw.starts_with('[') {
+        let mut decoder = serde_json::Deserializer::from_str(raw);
+        serde::de::Deserializer::deserialize_seq(&mut decoder, TermRows(&mut row))
+            .and_then(|()| decoder.end())
+            .map_err(decode)?;
+    } else {
+        // Also accept a single pair and providers wrapping the list in one
+        // named field. A malformed pair is not an empty wrapped result.
+        let map: Map<String, Value> = serde_json::from_str(raw).map_err(decode)?;
+        if map.contains_key("error") || map.contains_key("errors") {
+            return Err("terminology endpoint returned an error object".into());
+        }
+        if !map.contains_key("src")
+            && !map.contains_key("tgt")
+            && map.values().filter(|v| v.is_array()).count() == 1
+        {
+            if let Some(Value::Array(items)) = map.into_values().find(Value::is_array) {
+                items.into_iter().for_each(row);
+            }
+        } else {
+            row(Value::Object(map));
         }
     }
-    if !valid {
-        return Err("no valid term objects".into());
-    }
-    Ok(pairs)
+    Ok(invalid)
 }
 
 // ============================================================================
@@ -698,15 +795,8 @@ pub fn brief_text_doc(doc: &Document) -> String {
 
     let per_page: Vec<Vec<(String, f32, i32, usize)>> =
         pdf_ops::par_map_bounded(&page_ids, pdf_ops::MAX_TRACE_WORKERS, |&page_id| {
-            let trace = interp::Tracer::new(doc).page(page_id);
-            let blocks = rawdict::page_with_options(
-                &trace.glyphs,
-                &trace.rules,
-                &trace.metatext,
-                trace.size.0 as f32,
-                trace.size.1 as f32,
-                false,
-            );
+            let trace = interp::Tracer::for_translation(doc).page(page_id);
+            let blocks = rawdict::translation_page(&trace, false);
             let mut lines = Vec::new();
             for block in &blocks {
                 for line in &block.lines {
@@ -1151,6 +1241,58 @@ mod tests {
     }
 
     #[test]
+    fn one_candidate_stays_inline_until_a_competing_translation_arrives() {
+        let mut votes = TermVotes::default();
+        for index in [4, 0] {
+            votes.record(index, vec![("Salt".into(), "盐".into())]);
+        }
+        assert!(matches!(
+            &votes.0.values().next().unwrap().translations,
+            Translations::Single(_, (2, (0, 0)))
+        ));
+        for index in [2, 1] {
+            votes.record(index, vec![("salt".into(), "食盐".into())]);
+        }
+        assert_eq!(votes.finish(), [("Salt".to_string(), "盐".to_string())]);
+    }
+
+    #[test]
+    fn partial_term_responses_keep_usable_rows_without_caching_the_reply() {
+        let valid = format!("{}ab", "成".repeat(2730));
+        assert_eq!(valid.len(), 8192);
+        let entries = json!([
+            {"src":"  spectral imaging ", "tgt":format!(" {valid} ")},
+            {"src":"truncated", "tgt":format!("{valid}c")},
+            {"src":"empty", "tgt":"  "},
+            {"src":"invalid", "tgt":null},
+            {"src":"broken", "tgt":"\u{fffd}"},
+            {"src":"salt", "tgt":"盐"}
+        ]);
+        for data in [entries.clone(), json!({"terms":entries})] {
+            let reply = data.to_string();
+            let mut kept = Vec::new();
+            let skipped = term_reply(&reply, |s, t| kept.push((s.to_string(), t.to_string())));
+            assert_eq!(skipped, Ok(4));
+            assert_eq!(
+                kept,
+                [
+                    ("spectral imaging".into(), valid.clone()),
+                    ("salt".into(), "盐".into()),
+                ]
+            );
+            assert!(!reusable_reply("terms", &reply, true, true));
+        }
+        // BabelDOC intentionally suppresses some valid terms. Its filter is
+        // separate from protocol validity and must not trigger new requests.
+        let ignored = json!([{"src":"X","tgt":"X"}, {"src":"a".repeat(100),"tgt":"b"}]);
+        assert!(reusable_reply("terms", &ignored.to_string(), true, true));
+        let valid = json!([{"src":"salt","tgt":valid}]);
+        assert!(reusable_reply("terms", &valid.to_string(), true, true));
+        assert!(!reusable_reply("terms", r#"{"src":"bad","tgt":[]}"#, true, true));
+        assert!(!reusable_reply("terms", "[] trailing", true, true));
+    }
+
+    #[test]
     fn terms_keep_page_boundaries_limits_and_user_references() {
         let sampled = vec!["word".to_string(); 26];
         let batches = term_batches(&sampled, |_| true);
@@ -1280,6 +1422,8 @@ mod tests {
         }));
         let mut session = Session::with_translator(mock.clone(), &test_settings(2), 2, "");
         let user = Glossary::new("user", [GlossaryEntry::new("CPU", "处理器", None)]);
+        assert!(session.extracted_glossary_batches().is_empty());
+        assert!(session.extracted_glossary_csv().is_none());
         let native = Glossary::new("auto", [GlossaryEntry::new("native", "原生", None)]);
         session.found = Some(native.clone());
         session.glossaries = vec![user, native];
@@ -1302,6 +1446,16 @@ mod tests {
             session.extract_ocr_terms(page, true, &cancel).unwrap();
         }
         assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+        {
+            let terms = session.page_terms.lock().unwrap();
+            assert!(!terms.seen.is_empty() && !terms.known.is_empty());
+        }
+        session.finish_term_extraction();
+        {
+            let terms = session.page_terms.lock().unwrap();
+            assert_eq!(terms.seen.capacity(), 0);
+            assert_eq!(terms.known.capacity(), 0);
+        }
         let extra = session.ocr_snapshot();
         let active = glossary_prompt(
             session.glossaries.iter().chain(extra.iter()),
@@ -1322,6 +1476,16 @@ mod tests {
         let usage = session.usage();
         assert_eq!(usage["main"]["total"], 0);
         assert_eq!(usage["term"]["total"], 30);
+        let batches = session.extracted_glossary_batches();
+        assert!(Arc::ptr_eq(&batches[0], &session.found.as_ref().unwrap().entries));
+        assert!(Arc::ptr_eq(&batches[1], &extra[0].entries));
+        drop(extra);
+        drop(session);
+        let names: Vec<_> = batches
+            .iter()
+            .flat_map(|rows| rows.iter().map(|row| row.source.as_str()))
+            .collect();
+        assert_eq!(names, ["native", "attention", "context"]);
     }
 
     #[test]
@@ -1355,6 +1519,42 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn prose_validation_preserves_paid_retry_limits_and_valid_batch_items() {
+        const TEXT: &str = "Several independent experiments confirmed that adding a small amount of salt to the mixture changes the initial speed of the chemical reaction.";
+        const VALID: &str = "Plusieurs expériences ont confirmé que le sel modifie la vitesse initiale de la réaction chimique.";
+        for invalid in [TEXT.to_owned(), TEXT.replace('.', "!"), "Oui.".to_owned()] {
+            let mut mock = MockTranslator::new().with_handler(move |_| Ok(invalid.clone()));
+            mock.lang = "fr".into();
+            assert_eq!(translate_single(&mock, TEXT, false, "Formal", "", &[], ""), (None, true));
+            assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
+        }
+        let mut timeout = MockTranslator::new().with_handler(|_| {
+            Err(EngineError::new("TimeoutError", "no reply"))
+        });
+        timeout.lang = "fr".into();
+        assert_eq!(translate_single(&timeout, TEXT, false, "Formal", "", &[], ""), (None, false));
+        assert_eq!(timeout.calls.load(Ordering::Relaxed), 1);
+
+        let mut near = MockTranslator::new().with_handler(|_| Ok(TEXT.replace("salt", "selt")));
+        near.lang = "fr".into();
+        assert!(translate_single(&near, TEXT, false, "Formal", "", &[], "").0.is_some());
+        assert_eq!(near.calls.load(Ordering::Relaxed), 1);
+
+        let mut batch = MockTranslator::new().with_handler(|_| {
+            Ok(json!([
+                {"id": 0, "output": TEXT.replace('.', "!")},
+                {"id": 1, "output": VALID},
+            ]).to_string())
+        });
+        batch.lang = "fr".into();
+        assert_eq!(
+            translate_batch(&batch, &[TEXT.into(), TEXT.into()], "", &[], "", false, "", &[], &[]),
+            vec![None, Some(VALID.to_owned())]
+        );
+        assert_eq!(batch.calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -1443,6 +1643,37 @@ mod tests {
             &[None],
         );
         assert_eq!(other[0].as_deref(), Some("{v93} 和 {{42}} 还有 {v0}"));
+    }
+
+    #[test]
+    fn only_prompt_requests_keep_passage_or_previous_paragraph_context() {
+        let cancel = AtomicBool::new(false);
+        for llm in [false, true] {
+            let mut mock = MockTranslator::new();
+            mock.supports_prompt = llm;
+            let mut session = Session::with_translator(Arc::new(mock), &test_settings(2), 2, "");
+            session.batches = llm;
+            let mut requests = Requests::new(Arc::new(session), false, &cancel);
+            for (text, continues) in [("First", false), ("Second", true), ("Third", false)] {
+                requests.paragraphs.push(TranslatableItem {
+                    text: text.into(),
+                    styled: String::new(),
+                    translation: None,
+                    note: String::new(),
+                    limit: 0,
+                    continues,
+                });
+            }
+            // A single fallback still needs the complete passage for an LLM.
+            let (passage, before) = requests.context(&[1], false);
+            assert_eq!(passage, if llm { "First\nSecond" } else { "" });
+            assert!(before.is_empty());
+            assert_eq!(requests.context(&[2], false), (String::new(), String::new()));
+            if llm {
+                assert_eq!(requests.context(&[1], true), ("First\nSecond".into(), String::new()));
+                assert_eq!(requests.context(&[2], true), (String::new(), "Second".into()));
+            }
+        }
     }
 
     #[test]
@@ -1731,7 +1962,8 @@ mod tests {
         };
         let cancel = AtomicBool::new(false);
 
-        let results = run_groups(
+        let mut reads_done = 0;
+        let results = run_groups_with_read_complete(
             &sessions,
             &[group],
             &mut |_g| {
@@ -1763,9 +1995,15 @@ mod tests {
             false,
             &cancel,
             &emit,
+            &mut || {
+                reads_done += 1;
+                let evs = events.lock().unwrap();
+                assert!(!evs.iter().any(|ev| ev["ev"] == "chunk_done"));
+            },
         )
         .unwrap();
 
+        assert_eq!(reads_done, 1);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].extra["wave1_len"], json!(1));
         assert_eq!(results[0].extra["wave1_first"], json!("短译12"));

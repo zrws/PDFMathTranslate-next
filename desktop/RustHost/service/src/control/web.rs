@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path as Param, Query, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
@@ -31,7 +31,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
 use uuid::Uuid;
 
 #[path = "reveal.rs"]
@@ -58,6 +58,7 @@ const SETTINGS_FIELDS: &[&str] = &[
     "base_url",
     "model",
     "custom_system_prompt",
+    "rpc_doclayout",
     "qps",
     "pool_max_workers",
     "primary_font_family",
@@ -85,6 +86,7 @@ fn nullable(key: &str) -> bool {
             | "term_qps"
             | "term_pool_max_workers"
             | "pool_max_workers"
+            | "rpc_doclayout"
     )
 }
 type Reply = ApiResult<Json<Value>>;
@@ -102,6 +104,50 @@ struct Browser {
     prefs: Mutex<Value>,
     prefs_path: PathBuf,
     locator: Option<reveal::Locator>,
+    source_root: Option<PathBuf>,
+}
+
+// The corresponding source is part of the distribution. Never serve an
+// archive selected by a request, the user's home, or PDF2ZH_LEGACY_ROOT.
+fn open_source(root: &Path) -> Result<fs::File> {
+    use std::io::{Read, Seek};
+    let path = files::owned(root, &root.join("licenses/source.zip"))?;
+    let mut file = migration::open_regular(&path)?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    ensure!(&magic == b"PK\x03\x04", "源码包无效。");
+    file.rewind()?;
+    Ok(file)
+}
+
+async fn source_archive(
+    Extension(browser): Extension<Arc<Browser>>,
+    uri: Uri,
+) -> ApiResult<Response> {
+    let missing = || ApiError::missing("未找到随附源码包。");
+    if uri.query().is_some() {
+        return Err(missing());
+    }
+    let root = browser.source_root.clone().ok_or_else(missing)?;
+    let (file, size) = blocking(move || {
+        let file = open_source(&root).map_err(|_| missing())?;
+        let size = file.metadata().map_err(|_| missing())?.len();
+        Ok((file, size))
+    })
+    .await?;
+    let body = ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_LENGTH, size.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=source.zip".to_owned(),
+            ),
+        ],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response())
 }
 
 fn startup_text(path: &Value) -> Result<Option<String>> {
@@ -204,6 +250,10 @@ impl Browser {
             prefs: Mutex::new(prefs),
             prefs_path,
             locator: (!shared).then(reveal::Locator::default),
+            source_root: std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_owned))
+                .filter(|root| open_source(root).is_ok()),
         })
     }
     fn credentials(&self, headers: &HeaderMap) -> bool {
@@ -244,6 +294,8 @@ impl Browser {
                 }
             }
             public["shared_session"] = json!(true);
+            // Warn about image transfer without revealing the host address.
+            public["rpc_doclayout_enabled"] = json!(row["rpc_doclayout_enabled"] == true);
             public["sensitive_input_disabled"] = json!(true);
             public["config_auto_save"] = json!(false);
             public["services"] = json!([]);
@@ -251,6 +303,9 @@ impl Browser {
             return public;
         }
         row["services"] = json!(self.services);
+        if self.locked {
+            row.as_object_mut().unwrap().remove("rpc_doclayout");
+        }
         row["sensitive_input_disabled"] = json!(self.locked);
         row["config_auto_save"] = json!(self.save);
         row["api_key_masked"] = json!(if row["api_key_set"] == true {
@@ -376,6 +431,11 @@ fn language(value: &Value) -> Option<&str> {
 }
 
 async fn index(Extension(browser): Extension<Arc<Browser>>) -> Html<String> {
+    let source = if browser.source_root.is_some() {
+        r#"href="/source.zip" download="source.zip""#
+    } else {
+        r#"href="https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop" target="_blank""#
+    };
     let welcome = if browser.welcome.is_empty() {
         String::new()
     } else {
@@ -397,6 +457,7 @@ async fn index(Extension(browser): Extension<Arc<Browser>>) -> Html<String> {
         .unwrap_or_default();
     Html(
         INDEX
+            .replacen(r##"href="#project-source""##, source, 1)
             .replacen(
                 "</head>",
                 &format!(
@@ -422,6 +483,7 @@ fn routes(app: App, browser: Arc<Browser>) -> Router {
     router
         .route("/", get(index))
         .route("/index.html", get(index))
+        .route("/source.zip", get(source_archive))
         .route(
             "/i18n.js",
             get(async || {
@@ -567,6 +629,7 @@ async fn put_settings(
                 && matches!(
                     key.as_str(),
                     "api_key"
+                        | "rpc_doclayout"
                         | "service"
                         | "base_url"
                         | "model"
@@ -614,15 +677,26 @@ fn file_info(row: &Value) -> Value {
 
 // Open an existing upload with the current options. This must never trigger
 // another translation or expose the original desktop import directory.
-async fn source(State(app): State<App>, Param(id): Param<String>) -> Reply {
-    blocking(move || {
+pub(super) async fn source(State(app): State<App>, Param(id): Param<String>) -> Reply {
+    let reader = app.clone();
+    let (path, meta, legacy) = blocking(move || {
+        let app = reader;
         let row = {
             let store = app.store();
             let task = store.state["tasks"]
                 .get(&id)
                 .filter(|task| task["hidden"] != true)
                 .ok_or_else(|| ApiError::missing("任务不存在。"))?;
-            selected(task, &["file_path", "file_sha256"])
+            selected(
+                task,
+                &[
+                    "file_path",
+                    "file_sha256",
+                    "legacy_web",
+                    "stage",
+                    "page_count",
+                ],
+            )
         };
         let path = worker::source(&app.home, &row)?;
         let file_id = path
@@ -634,12 +708,17 @@ async fn source(State(app): State<App>, Param(id): Param<String>) -> Reply {
         if identity["sha256"] != row["file_sha256"]
             || identity["sha256"] != meta["sha256"]
             || identity["size_bytes"] != meta["size_bytes"]
+            || (migration::legacy(&row) && meta["page_count"] != row["page_count"])
         {
             return Err(ApiError::conflict("原文件已改变，请重新导入 PDF。"));
         }
-        Ok(Json(file_info(&meta)))
+        Ok((path, meta, migration::legacy(&row)))
     })
-    .await
+    .await?;
+    if legacy {
+        documents::validate_pages(&app, &path, &meta["page_count"]).await?;
+    }
+    Ok(Json(file_info(&meta)))
 }
 
 fn result(row: &Value) -> Value {
@@ -665,12 +744,14 @@ fn result(row: &Value) -> Value {
     );
     worker::add_metrics(&mut result, row);
     result["has_source"] = json!(text(&row["file_sha256"]).len() == 64 && row["hidden"] != true);
+    if migration::legacy(row) {
+        result["legacy_web"] = json!(true);
+    }
     // Legacy errors can contain filesystem paths or an entire HTTP URL.
     // Keep the local task inspectable without echoing them into HTML.
     for key in ["error", "message", "stage"] {
         let value = text(&result[key]);
-        if !value.is_empty() && (value.contains(['/', '\\']) || row["stage"] == "已迁移的历史")
-        {
+        if !value.is_empty() && (value.contains(['/', '\\']) || migration::legacy(row)) {
             result[key] = json!(match text(&row["status"]) {
                 "done" => "翻译完成",
                 "failed" => "翻译失败，请在本机查看任务详情。",

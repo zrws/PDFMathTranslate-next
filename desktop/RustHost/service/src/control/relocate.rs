@@ -1,7 +1,7 @@
 //! A portable data folder may acquire a new path, particularly a different
 //! drive letter. Treat old paths as text only. Proof of a move is a matching
 //! application-owned file and digest under the current data folder.
-use super::{documents, text};
+use super::{documents, migration::Progress, text};
 use crate::{files, settings};
 use serde_json::{Value, json};
 use std::{
@@ -34,7 +34,13 @@ fn previous<'a>(home: &Path, path: &'a Path, relative: &Path) -> Option<&'a Path
 #[derive(Default)]
 struct Verified(HashMap<PathBuf, Option<Value>>);
 impl Verified {
-    fn matches(&mut self, path: &Path, size: Option<u64>, sha: &Value) -> bool {
+    fn matches(
+        &mut self,
+        path: &Path,
+        size: Option<u64>,
+        sha: &Value,
+        progress: &mut Progress,
+    ) -> bool {
         if text(sha).len() != 64 || !text(sha).bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
@@ -51,6 +57,7 @@ impl Verified {
                 {
                     return false;
                 }
+                progress.checking(meta.len());
                 entry.insert(files::identity(path).ok())
             }
         };
@@ -59,7 +66,7 @@ impl Verified {
             .is_some_and(|v| v["sha256"] == *sha && size.is_none_or(|n| v["size_bytes"] == n))
     }
 
-    fn task(&mut self, home: &Path, task: &mut Value) -> Option<PathBuf> {
+    fn task(&mut self, home: &Path, task: &mut Value, progress: &mut Progress) -> Option<PathBuf> {
         let id = text(&task["id"]);
         if id.is_empty() || !id.chars().all(char::is_alphanumeric) {
             return None;
@@ -74,7 +81,7 @@ impl Verified {
                 .and_then(|s| s.to_str())
                 .filter(|s| component(s))
             && let Ok(target) = documents::upload_path(home, name)
-            && self.matches(&target, None, &task["file_sha256"])
+            && self.matches(&target, None, &task["file_sha256"], progress)
         {
             old = Some(root.to_owned());
             source = Some(target);
@@ -98,7 +105,7 @@ impl Verified {
                         .filter(|s| component(s))
                     && let Some(size) = row["size_bytes"].as_u64()
                     && let Ok(target) = files::owned(home, &home.join(&directory).join(name))
-                    && self.matches(&target, Some(size), &row["sha256"])
+                    && self.matches(&target, Some(size), &row["sha256"], progress)
                 {
                     old.get_or_insert_with(|| root.to_owned());
                     row["path"] = json!(target);
@@ -135,7 +142,12 @@ pub(super) fn upload(home: &Path, target: &Path, row: &mut Value) -> bool {
     if previous(home, path, Path::new("work/uploads")).is_none()
         || path.file_name() != target.file_name()
         || size > documents::MAX_PDF as u64
-        || !Verified::default().matches(target, Some(size), &row["sha256"])
+        || !Verified::default().matches(
+            target,
+            Some(size),
+            &row["sha256"],
+            &mut Progress::default(),
+        )
     {
         return false;
     }
@@ -144,7 +156,7 @@ pub(super) fn upload(home: &Path, target: &Path, row: &mut Value) -> bool {
     true
 }
 
-pub(super) fn history(home: &Path, state: &mut Value) {
+pub(super) fn history(home: &Path, state: &mut Value, progress: &mut Progress) {
     let mut verified = Verified::default();
     let download = PathBuf::from(text(&state["prefs"]["download_dir"]));
     // The native bootstrap uses "Downloads", the standalone WebUI uses
@@ -174,7 +186,7 @@ pub(super) fn history(home: &Path, state: &mut Value) {
             } else {
                 continue;
             };
-            if let Some(old) = verified.task(home, task) {
+            if let Some(old) = verified.task(home, task, progress) {
                 default_moved |= download.parent() == Some(old.as_path());
             }
         }
@@ -253,11 +265,20 @@ mod tests {
             state["prefs"]["download_dir"],
             json!(home.join("Downloads"))
         );
-        for row in [
-            &state["tasks"]["A"],
-            &state["exports"]["x"]["task"],
-            &state["receipts"]["r"]["task"],
-        ] {
+        // Identical export and receipt snapshots now share one saved task.
+        // Whichever group was read first owns it. Both must still resolve to
+        // the moved files independently of the task in the visible list.
+        let saved = [&state["exports"]["x"], &state["receipts"]["r"]];
+        assert_eq!(saved.iter().filter(|r| r.get("task").is_some()).count(), 1);
+        let restored = saved.map(|record| {
+            record.get("task").unwrap_or_else(|| {
+                assert_eq!(record["task_id"], "A");
+                store
+                    .export_snapshot(record["task_id"].as_str().unwrap())
+                    .unwrap()
+            })
+        });
+        for row in [&state["tasks"]["A"], restored[0], restored[1]] {
             assert_eq!(row["file_path"], json!(source));
             assert_eq!(
                 row["outputs"]["mono"]["path"],
@@ -293,7 +314,11 @@ mod tests {
         let mut checked = Verified::default();
         assert!(
             checked
-                .task(&home, &mut state["tasks"]["A"].clone())
+                .task(
+                    &home,
+                    &mut state["tasks"]["A"].clone(),
+                    &mut Progress::default()
+                )
                 .is_none()
         );
         assert!(checked.0.is_empty());
@@ -314,6 +339,7 @@ mod tests {
         let identity = files::identity(&base.join("one.pdf"))?;
         let mut task = json!({"id":"A","outputs":{"mono":identity},"options":{"auto_export":true}});
         let mut verified = Verified::default();
+        let mut progress = Progress::default();
         for invalid in [
             old.join("work/outputs/B/one.pdf"),
             old.join("work/outputs/A/sub/one.pdf"),
@@ -323,15 +349,15 @@ mod tests {
             PathBuf::from("work/outputs/A/one.pdf"),
         ] {
             task["outputs"]["mono"]["path"] = json!(invalid);
-            assert!(verified.task(&home, &mut task).is_none());
+            assert!(verified.task(&home, &mut task, &mut progress).is_none());
         }
         let path = old.join("work/outputs/A/one.pdf");
         task["outputs"]["mono"]["path"] = json!(path);
         task["outputs"]["mono"]["size_bytes"] = json!(3);
-        assert!(verified.task(&home, &mut task).is_none());
+        assert!(verified.task(&home, &mut task, &mut progress).is_none());
         task["outputs"]["mono"]["size_bytes"] = identity["size_bytes"].clone();
         task["outputs"]["mono"]["sha256"] = json!(files::digest(b"tampered"));
-        assert!(verified.task(&home, &mut task).is_none());
+        assert!(verified.task(&home, &mut task, &mut progress).is_none());
         assert_eq!(task["outputs"]["mono"]["path"], json!(path));
         assert_eq!(task["options"]["auto_export"], true);
         Ok(())
@@ -349,7 +375,11 @@ mod tests {
         let mut row = files::identity(&target)?;
         row["path"] = json!(dir.path().join("old/work/outputs/A/outside.pdf"));
         let mut task = json!({"id":"A","outputs":{"dual":row}});
-        assert!(Verified::default().task(&home, &mut task).is_none());
+        assert!(
+            Verified::default()
+                .task(&home, &mut task, &mut Progress::default())
+                .is_none()
+        );
         assert_eq!(task["outputs"]["dual"], row);
         Ok(())
     }

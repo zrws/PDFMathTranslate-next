@@ -1,5 +1,6 @@
 //! A queued job freezes its non-secret inputs. On retry only credentials are
-//! taken from the current channel and the separate term extractor.
+//! taken from the current channel and the separate term extractor. A remote
+//! layout destination also needs to be authorized by the current settings.
 use super::{Conflict, apply_common, config, effective, profile, schema, terms, vault};
 use crate::{
     control::Store,
@@ -16,6 +17,8 @@ const INVALID: Conflict = Conflict("原任务的配置快照已损坏或不完�
 const MOVED: Conflict =
     Conflict("渠道地址已变更，无法用当前密钥重试旧地址。请使用当前渠道创建新任务。");
 const CHANGED: Conflict = Conflict("原渠道的引擎类型已改变，请恢复该渠道或重新导入 PDF。");
+const LAYOUT_CHANGED: Conflict =
+    Conflict("远程排版地址已变更或无效。请确认排版设置后，使用当前设置创建新任务。");
 
 fn validate_pages(file: &Value, spec: &str) -> Result<()> {
     let total = file["page_count"]
@@ -117,6 +120,13 @@ fn restore(store: &Store, file: &Value, options: &Value) -> Result<(Value, Value
         ensure!(profile::same_origin(row, selected)?, MOVED);
     }
     let mut cfg = config(store)?;
+    if let Some(previous) = schema::layout_address(&snapshot["translation"]["rpc_doclayout"])
+        .map_err(|_| LAYOUT_CHANGED)?
+    {
+        let current = schema::layout_address(&cfg["translation"]["rpc_doclayout"])
+            .map_err(|_| LAYOUT_CHANGED)?;
+        ensure!(current == Some(previous), LAYOUT_CHANGED);
+    }
     profile::bind(&store.home, &mut cfg, data, row)?;
     restore_engine(&cfg, &mut snapshot, fields, MAIN, e)?;
     if !snapshot[TERM].is_null() {
@@ -146,6 +156,10 @@ pub fn task(
     payload: &Value,
     original: Option<&Value>,
 ) -> Result<(Value, Value)> {
+    ensure!(
+        payload.get("rpc_doclayout").is_none(),
+        "仅可在本机设置中更改远程排版地址。"
+    );
     if let Some(old) = original {
         return restore(store, file, &old["options"]);
     }

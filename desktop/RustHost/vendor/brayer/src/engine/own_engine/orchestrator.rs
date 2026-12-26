@@ -131,6 +131,23 @@ impl<'a> Requests<'a> {
         }
     }
 
+    pub(super) fn context(&self, indices: &[usize], batched: bool) -> (String, String) {
+        // Non-batched translators consume only the requested text. Rejoining
+        // all preceding parts for every queued fragment takes quadratic space.
+        let first = indices[0];
+        let passage = if (batched || self.session.batches) && indices.len() == 1 {
+            self.passage(first)
+        } else {
+            String::new()
+        };
+        let before = if batched && first > 0 && passage.is_empty() {
+            tail_chars(&self.paragraphs[first - 1].text, CONTEXT_CHARS)
+        } else {
+            String::new()
+        };
+        (passage, before)
+    }
+
     pub(super) fn submit(&mut self, indices: Vec<usize>, batched: bool, is_second: bool) {
         let batched = batched || indices.len() > 1;
         let req_id = self.next_req_id;
@@ -161,16 +178,7 @@ impl<'a> Requests<'a> {
             })
             .collect();
         let first = indices[0];
-        let passage = if indices.len() == 1 {
-            self.passage(first)
-        } else {
-            String::new()
-        };
-        let before = if first > 0 {
-            tail_chars(&self.paragraphs[first - 1].text, CONTEXT_CHARS)
-        } else {
-            String::new()
-        };
+        let (passage, before) = self.context(&indices, batched);
         let own_note = if indices.len() == 1 && !self.paragraphs[first].note.is_empty() {
             Some(self.paragraphs[first].note.clone())
         } else {
@@ -277,13 +285,12 @@ impl<'a> Requests<'a> {
                                 if single_limit > 0 {
                                     (vec![None], AskStatus::Failed)
                                 } else {
-                                    let pass = if session.batches { passage.as_str() } else { "" };
                                     let (reply, ok) = translate_single(
                                         session.translator.as_ref(),
                                         &texts[0],
                                         ignore_cache,
                                         &note,
-                                        pass,
+                                        &passage,
                                         glossaries,
                                         &session.brief_section,
                                     );
@@ -569,6 +576,22 @@ pub fn run_groups(
     cancel: &AtomicBool,
     send: &Emit,
 ) -> Result<Vec<ChunkRunResult>, BridgeError> {
+    run_groups_with_read_complete(sessions, groups, make_driver, ignore_cache, cancel, send, &mut || {})
+}
+
+/// Invokes the callback once the last non-reused page has been read. No more
+/// image analysis is required, even if translation or typesetting is pending.
+/// If no pages need reading or a read fails, the callback is not invoked.
+pub fn run_groups_with_read_complete(
+    sessions: &Sessions,
+    groups: &[Group],
+    make_driver: &mut dyn FnMut(&Group) -> Result<Box<dyn ChunkDriver>, BridgeError>,
+    ignore_cache: bool,
+    cancel: &AtomicBool,
+    send: &Emit,
+    on_read_complete: &mut dyn FnMut(),
+) -> Result<Vec<ChunkRunResult>, BridgeError> {
+    let last_reader = groups.iter().rposition(|g| g.reused.is_none() && !g.pages.is_empty());
     if groups.iter().any(|g| g.reused.is_none()) {
         sessions.warm();
     }
@@ -1005,6 +1028,9 @@ pub fn run_groups(
                 .read_next_page()?;
             let page_read_ms = read_started.elapsed().as_millis();
             chunks[reading].read += 1;
+            if last_reader == Some(reading) && chunks[reading].all_read() {
+                on_read_complete();
+            }
             ask(
                 &mut chunks,
                 reading,

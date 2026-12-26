@@ -150,6 +150,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cached_csv_round_trips_with_and_without_utf8_bom() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let paper = Paper {
+            home: tmp.path().into(),
+            profile: "test".into(),
+            pages: String::new(),
+            language: "zh-CN".into(),
+        };
+        let path = tmp.path().join("terms.csv");
+        for (id, prefix) in [("legacy", ""), ("excel", "\u{feff}")] {
+            let csv = format!("{prefix}source,target,tgt_lng\nanalysis,分析,\n");
+            fs::write(&path, &csv)?;
+            let mut output = files::identity(&path)?;
+            output["path"] = json!(path);
+            paper.remember(&output)?;
+            let (restored, scope) = paper.restore(id).unwrap();
+            assert_eq!(scope, "document");
+            assert_eq!(fs::read_to_string(restored)?, csv);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn full_terms_preferred_and_output_immutable() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let home = tmp.path();

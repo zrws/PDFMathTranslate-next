@@ -1,13 +1,13 @@
-//! Rebuild links and outlines after page selection, grafting and imposition.
+//! Rebuild links, outlines and page labels after selection, grafting and imposition.
 //! Never copy a reference into the source page tree. Only static destinations
 //! and ordinary web/mail links are supported. Action chains, embedded scripts,
 //! local file launches and references to omitted pages are not transferred.
 use anyhow::{Context, Result, ensure};
 use brayer::{
     interp::page_box,
-    pdf::{Dictionary, Document, Object, ObjectId},
+    pdf::{Dictionary, Document, Object, ObjectId, edit::destination_matrix},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Rect = [f32; 4];
 const MAX_ITEMS: usize = 65_536;
@@ -24,6 +24,91 @@ fn text(obj: &Object) -> Option<Object> {
 
 fn catalog(doc: &Document) -> Option<&Dictionary> {
     get(doc, &doc.trailer, b"Root")?.as_dict().ok()
+}
+
+/// Walk the zero-based page-label number tree without copying /Kids or any
+/// source references. A malformed label tree must not abort a translation.
+fn label_rules(source: &Document) -> Option<BTreeMap<usize, &Dictionary>> {
+    let tree = catalog(source)?.get(b"PageLabels").ok()?;
+    let mut stack = vec![(tree, 0)];
+    let mut seen = HashSet::new();
+    let mut budget = 4 * MAX_ITEMS;
+    let mut labels = BTreeMap::new();
+    while let Some((node, depth)) = stack.pop() {
+        budget = budget.checked_sub(1)?;
+        let Ok((id, Object::Dictionary(node))) = source.dereference(node) else {
+            continue;
+        };
+        if depth >= MAX_DEPTH || id.is_some_and(|n| !seen.insert(n)) {
+            continue;
+        }
+        if let Some(Object::Array(numbers)) = get(source, node, b"Nums") {
+            for pair in numbers.as_chunks::<2>().0 {
+                budget = budget.checked_sub(1)?;
+                if let Ok((_, Object::Integer(n))) = source.dereference(&pair[0])
+                    && let Ok(start) = usize::try_from(*n)
+                    && let Ok((_, Object::Dictionary(rule))) = source.dereference(&pair[1])
+                {
+                    labels.insert(start, rule);
+                }
+            }
+        }
+        if let Some(Object::Array(kids)) = get(source, node, b"Kids") {
+            if kids.len() > budget.saturating_sub(stack.len()) {
+                return None;
+            }
+            stack.extend(kids.iter().map(|node| (node, depth + 1)));
+        }
+    }
+    labels.contains_key(&0).then_some(labels)
+}
+
+/// A spread represents one original label. Alternating pages retain the
+/// same label on both copies. Emit a new rule only when the previous one
+/// would not produce the correct number (including gaps in sparse selections).
+fn page_labels(source: &Document, order: &[usize], step: usize) -> Option<Dictionary> {
+    let rules = label_rules(source)?;
+    let mut numbers = Vec::new();
+    let mut previous = None;
+    let mut prefix_budget = 8_usize * 1024 * 1024;
+    for (pos, &number) in order.iter().enumerate() {
+        let page = number.checked_sub(1)?;
+        let (&start, &rule) = rules.range(..=page).next_back()?;
+        let style = get(source, rule, b"S").and_then(|s| s.as_name().ok());
+        if let Some(style) = style
+            && !matches!(style, b"D" | b"R" | b"r" | b"A" | b"a")
+        {
+            return None;
+        }
+        for side in 0..step {
+            let continuous = previous.is_some_and(|(index, anchor)| {
+                anchor == start && (style.is_none() || index + 1 == page)
+            });
+            previous = Some((page, start));
+            if continuous {
+                continue;
+            }
+            let mut label = Dictionary::new();
+            if let Some(prefix) = get(source, rule, b"P") {
+                prefix_budget = prefix_budget.checked_sub(prefix.as_str().ok()?.len())?;
+                label.set("P", text(prefix)?);
+            }
+            if let Some(style) = style {
+                let first = get(source, rule, b"St")
+                    .and_then(|v| v.as_i64().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let value = first.checked_add(i64::try_from(page - start).ok()?)?;
+                label.set("S", Object::Name(style.to_vec()));
+                label.set("St", value);
+            }
+            numbers.push(Object::Integer(i64::try_from(pos * step + side).ok()?));
+            numbers.push(Object::Dictionary(label));
+        }
+    }
+    let mut labels = Dictionary::new();
+    labels.set("Nums", Object::Array(numbers));
+    (!order.is_empty()).then_some(labels)
 }
 
 fn name_tree(src: &Document) -> HashMap<&[u8], &Object> {
@@ -129,6 +214,24 @@ struct Navigation<'a> {
     pages: HashMap<ObjectId, Placement>,
 }
 
+/// A baked quarter turn may swap the axes. A missing coordinate stays
+/// unspecified on its *new* axis, e.g. /FitH becomes /FitV after a 90° turn.
+fn rotated_point(
+    [a, b, c, d, tx, ty]: [f32; 6],
+    x: Option<f32>,
+    y: Option<f32>,
+) -> (Option<f32>, Option<f32>) {
+    let axis = |u: f32, v: f32, offset: f32| {
+        if u != 0. {
+            x.map(|n| n * u + offset)
+        } else {
+            y.map(|n| n * v + offset)
+        }
+        .filter(|v| v.is_finite())
+    };
+    (axis(a, c, tx), axis(b, d, ty))
+}
+
 impl Navigation<'_> {
     fn destination(&self, initial: &Object) -> Option<Object> {
         let mut current = initial;
@@ -140,17 +243,27 @@ impl Navigation<'_> {
                 }
                 Object::Dictionary(dict) => current = dict.get(b"D").ok()?,
                 Object::Array(parts) => {
-                    let page = *self.pages.get(&parts.first()?.as_reference().ok()?)?;
-                    let kind = parts.get(1)?.as_name().ok()?;
-                    let number = |i: usize| parts.get(i)?.as_float().ok().filter(|v| v.is_finite());
-                    let (x, y, zoom) = match kind {
-                        b"XYZ" => (number(2), number(3), number(4).filter(|z| *z >= 0.)),
-                        b"FitH" | b"FitBH" => (None, number(2), None),
-                        b"FitV" | b"FitBV" => (number(2), None, None),
-                        b"FitR" => (number(2), number(5), None),
-                        b"Fit" | b"FitB" => (None, None, None),
+                    let target = parts.first()?.as_reference().ok()?;
+                    let page = *self.pages.get(&target)?;
+                    let matrix = destination_matrix(self.source, target);
+                    let arg = |i: usize| Some(self.source.dereference(parts.get(i)?).ok()?.1);
+                    let kind = arg(1)?.as_name().ok()?;
+                    let number = |i| arg(i)?.as_float().ok().filter(|v| v.is_finite());
+                    let (x, y) = match kind {
+                        b"XYZ" => rotated_point(matrix, number(2), number(3)),
+                        b"FitH" | b"FitBH" => rotated_point(matrix, None, number(2)),
+                        b"FitV" | b"FitBV" => rotated_point(matrix, number(2), None),
+                        b"FitR" => {
+                            let (x1, y1) = rotated_point(matrix, number(2), number(3));
+                            let (x2, y2) = rotated_point(matrix, number(4), number(5));
+                            (Some(x1?.min(x2?)), Some(y1?.max(y2?)))
+                        }
+                        b"Fit" | b"FitB" => (None, None),
                         _ => return None,
                     };
+                    let zoom = (kind == b"XYZ")
+                        .then(|| number(4).filter(|z| *z >= 0.))
+                        .flatten();
                     return Some(Object::Array(vec![
                         Object::Reference(page.id),
                         Object::Name(b"XYZ".to_vec()),
@@ -385,6 +498,10 @@ pub(super) fn restore(
     let step = if format == Format::Alternating { 2 } else { 1 };
     ensure!(targets.len() == order.len() * step, "输出导航页数不一致");
     metadata(source, output);
+    if let Some(labels) = page_labels(source, order, step) {
+        let root = output.trailer.get(b"Root")?.as_reference()?;
+        output.get_dictionary_mut(root)?.set("PageLabels", labels);
+    }
     let mut nav = Navigation {
         source,
         names: name_tree(source),
@@ -421,7 +538,153 @@ pub(super) fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brayer::pdf::edit::new_page;
+    use brayer::pdf::edit::{new_page, rotate_and_bake};
+
+    #[test]
+    fn page_labels_follow_sparse_selection_and_alternating_duplicates() -> Result<()> {
+        let mut doc = Document::new();
+        assert!(page_labels(&doc, &[1], 1).is_none());
+        let mut front = Dictionary::new();
+        front.set("S", Object::Name(b"r".to_vec()));
+        let mut chapter = Dictionary::new();
+        chapter.set("P", Object::string_literal(b"A-"));
+        chapter.set("S", Object::Name(b"D".to_vec()));
+        chapter.set("St", 7_i64);
+        chapter.set("AA", Object::string_literal(b"not a label"));
+        let mut appendix = Dictionary::new();
+        appendix.set("P", Object::string_literal(b"End"));
+        let mut leaf = Dictionary::new();
+        leaf.set(
+            "Nums",
+            Object::Array(vec![
+                0.into(),
+                front.into(),
+                2.into(),
+                doc.add_object(chapter).into(),
+                7.into(),
+                appendix.into(),
+            ]),
+        );
+        let leaf = doc.add_object(leaf);
+        let tree = doc.reserve_object_id();
+        let mut branch = Dictionary::new();
+        branch.set("Kids", Object::Array(vec![tree.into(), leaf.into()]));
+        doc.set_object(tree, branch);
+        let root = doc.trailer.get(b"Root")?.as_reference()?;
+        doc.get_dictionary_mut(root)?.set("PageLabels", tree);
+        let expected = [
+            (
+                &[2, 3, 4, 6, 8][..],
+                1,
+                vec![(0, 2), (1, 7), (3, 10), (4, 0)],
+            ),
+            (
+                &[2, 3, 4, 6, 8][..],
+                2,
+                vec![
+                    (0, 2),
+                    (1, 2),
+                    (2, 7),
+                    (3, 7),
+                    (5, 8),
+                    (6, 10),
+                    (7, 10),
+                    (8, 0),
+                ],
+            ),
+            (&[6][..], 1, vec![(0, 10)]),
+            (&[6][..], 2, vec![(0, 10), (1, 10)]),
+        ];
+        for (order, step, expected) in expected {
+            let labels = page_labels(&doc, order, step).unwrap();
+            let numbers = labels.get(b"Nums")?.as_array()?;
+            assert_eq!(numbers.len(), 2 * expected.len());
+            for (pair, (index, value)) in numbers.as_chunks::<2>().0.iter().zip(expected) {
+                assert_eq!(pair[0].as_i64()?, index);
+                let rule = pair[1].as_dict()?;
+                assert_eq!(rule.get_int(b"St").unwrap_or(0), value);
+                assert!(!rule.has(b"AA"));
+                if value >= 7 {
+                    assert_eq!(rule.get(b"P")?.as_str()?, b"A-");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn baked_destination_uses_target_rotation_before_spread() -> Result<()> {
+        for (turn, expected) in [
+            (0, [90., 300.]),
+            (90, [300., 230.]),
+            (180, [230., 180.]),
+            (270, [180., 90.]),
+        ] {
+            let mut src = Document::new();
+            let target = new_page(&mut src, 320., 480.)?;
+            rotate_and_bake(&mut src, target, turn)?;
+            // Auto-orientation and its inverse must not lose the original
+            // /Rotate transform or apply it twice.
+            rotate_and_bake(&mut src, target, 90)?;
+            rotate_and_bake(&mut src, target, 270)?;
+            let rect = page_box(&src, target).0;
+            let w = rect[2];
+            let place = Placement::new((42, 0), rect, [w, 0., 2. * w, rect[3]]).unwrap();
+            let nav = Navigation {
+                source: &src,
+                names: HashMap::new(),
+                pages: HashMap::from([(target, place)]),
+            };
+            let xyz = nav
+                .destination(&Object::Array(vec![
+                    target.into(),
+                    Object::Name(b"XYZ".to_vec()),
+                    90.into(),
+                    300.into(),
+                    Object::Real(1.5),
+                ]))
+                .unwrap();
+            let parts = xyz.as_array()?;
+            assert_eq!(parts[0].as_reference()?, (42, 0));
+            assert_eq!(parts[2].as_float()?, w + expected[0]);
+            assert_eq!(parts[3].as_float()?, expected[1]);
+            assert_eq!(parts[4].as_float()?, 1.5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rotated_fit_destinations_preserve_missing_axes_and_bound_rectangles() -> Result<()> {
+        let mut src = Document::new();
+        let target = new_page(&mut src, 320., 480.)?;
+        src.get_dictionary_mut(target)?.set(
+            "CropBox",
+            Object::Array(vec![10.into(), 20.into(), 300.into(), 430.into()]),
+        );
+        rotate_and_bake(&mut src, target, 90)?;
+        let crop = page_box(&src, target).0;
+        assert_eq!(crop, [20., 20., 430., 310.]);
+        let place = Placement::new((42, 0), crop, [410., 0., 820., 290.]).unwrap();
+        let nav = Navigation {
+            source: &src,
+            names: HashMap::new(),
+            pages: HashMap::from([(target, place)]),
+        };
+        for (kind, args, x, y) in [
+            ("FitH", vec![300], 690., 290.),
+            ("FitV", vec![90], 410., 210.),
+            ("FitR", vec![90, 260, 125, 300], 650., 210.),
+            ("FitB", vec![], 410., 290.),
+        ] {
+            let mut parts = vec![target.into(), Object::Name(kind.as_bytes().to_vec())];
+            parts.extend(args.into_iter().map(Object::Integer));
+            let result = nav.destination(&Object::Array(parts)).unwrap();
+            let dest = result.as_array()?;
+            assert_eq!(dest[2].as_float()?, x, "{kind}");
+            assert_eq!(dest[3].as_float()?, y, "{kind}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn restore_remaps_links_and_discards_active_actions_and_broken_destinations() -> Result<()> {

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use brayer::engine::{
     config, desktop, engines,
     errors::BridgeError,
+    glossary::GlossaryEntry,
     ocr_engine::OcrChunkDriver,
     own_engine::{self, Sessions},
     pdf_ops,
@@ -44,6 +45,29 @@ fn has_ocr() -> bool {
     *VERIFIED.get_or_init(|| {
         std::env::var_os("PDF2ZH_HOME").is_some_and(|p| crate::assets::has_ocr(Path::new(&p)))
     })
+}
+
+/// DetectScannedFile uses the selected pages and an inclusive 80%
+/// threshold. Without optional OCR models a cover should not block the
+/// rest of a paper. Count preserved image pages in the final warning.
+fn use_ocr(
+    selected: usize,
+    images: usize,
+    skip: bool,
+    requested: bool,
+    available: impl FnOnce() -> bool,
+) -> Result<bool> {
+    if images == 0 || skip && !requested {
+        return Ok(false);
+    }
+    if available() {
+        return Ok(true);
+    }
+    ensure!(
+        !requested && images * 5 < selected * 4,
+        Public("所选页面包含扫描图像，请先准备 OCR 资源，或明确跳过扫描页识别。")
+    );
+    Ok(false)
 }
 
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -100,6 +124,7 @@ fn configure(
             .unwrap_or(2)
             .clamp(1, 32) as usize,
         lang_in: lang_in.clone(),
+        lang_out: lang_out.clone(),
         min_length: min_length as usize,
         primary_font: text(&tr["primary_font_family"]).to_owned(),
         tables,
@@ -168,24 +193,72 @@ fn configure(
     })
 }
 
-fn groups(selected: &[usize], max_pages: usize, mut ocr: impl FnMut(usize) -> bool) -> Vec<Group> {
-    let mut result = Vec::<Group>::new();
-    for &page in selected {
-        let engine = if ocr(page) { "ocr" } else { "native" };
-        if result
-            .last()
-            .is_none_or(|g| g.pages.len() >= max_pages || g.engine != engine)
-        {
-            result.push(Group {
-                engine: engine.to_owned(),
-                pages: Vec::new(),
-                target: Default::default(),
-                context: Default::default(),
-                reused: None,
-                revision: Default::default(),
-            });
+/// PageCountStrategy splits the original document before applying the page
+/// selection. A part keeps its number even if earlier parts have no work.
+/// The engine sees only one bounded, homogeneous group at a time.
+#[derive(Debug, Clone, Copy)]
+struct Position {
+    part: usize,
+    group: usize,
+    before: usize,
+    selected: usize,
+}
+
+impl Position {
+    fn overall(self, total_parts: usize, count: usize, progress: f64) -> f64 {
+        // Each logical part has equal weight, including a short last part.
+        // Keep a little room for the document-wide preflight and final save.
+        let start = if self.part == 1 { 2. } else { 0. };
+        let end = if self.part == total_parts { 96. } else { 100. };
+        let done = self.before as f64 + count as f64 * progress.clamp(0., 100.) / 100.;
+        let within = start + (end - start) * done / self.selected as f64;
+        (100. * (self.part - 1) as f64 + within) / total_parts as f64
+    }
+}
+
+fn part_width(page_count: usize, requested: Option<u64>) -> usize {
+    requested
+        .filter(|&n| n != 0)
+        .unwrap_or(page_count as u64)
+        .min(page_count as u64) as usize
+}
+
+fn groups(
+    selected: &[usize],
+    part_size: usize,
+    limit: usize,
+    mut ocr: impl FnMut(usize) -> bool,
+) -> Vec<(Position, Group)> {
+    let mut result = Vec::<(Position, Group)>::new();
+    let part = |page: usize| (page - 1) / part_size + 1;
+    for pages in selected.chunk_by(|&a, &b| part(a) == part(b)) {
+        let first = result.len();
+        for (before, &page) in pages.iter().enumerate() {
+            let engine = if ocr(page) { "ocr" } else { "native" };
+            if before == 0
+                || result
+                    .last()
+                    .is_none_or(|(_, g)| g.pages.len() >= limit || g.engine != engine)
+            {
+                result.push((
+                    Position {
+                        part: part(page),
+                        group: result.len() - first + 1,
+                        before,
+                        selected: pages.len(),
+                    },
+                    Group {
+                        engine: engine.to_owned(),
+                        pages: Vec::new(),
+                        target: Default::default(),
+                        context: Default::default(),
+                        reused: None,
+                        revision: Default::default(),
+                    },
+                ));
+            }
+            result.last_mut().unwrap().1.pages.push(page);
         }
-        result.last_mut().unwrap().pages.push(page);
     }
     result
 }
@@ -270,6 +343,41 @@ fn term_concurrency(translation: &Value, body_workers: usize, cap: u64) -> usize
         .clamp(1, cap.max(1)) as usize
 }
 
+/// Keep the CSV private until all requested PDFs have been written. Dropping
+/// a pending file on cancellation or error removes it without replacing any
+/// previous export. csv::Writer buffers the records itself.
+fn stage_glossary(
+    out: &Path,
+    batches: Vec<Arc<Vec<GlossaryEntry>>>,
+    cancel: &AtomicBool,
+) -> Result<Option<tempfile::NamedTempFile>> {
+    if batches.is_empty() {
+        return Ok(None);
+    }
+    check(cancel)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(out)?;
+    {
+        // Match BabelDOC's utf-8-sig files so Windows spreadsheet readers
+        // recognize multilingual entries when opened directly.
+        tmp.write_all(b"\xef\xbb\xbf")?;
+        let mut writer = csv::Writer::from_writer(tmp.as_file_mut());
+        writer.write_record(["source", "target", "tgt_lng"])?;
+        for rows in batches {
+            for entry in rows.iter() {
+                check(cancel)?;
+                writer.write_record([
+                    entry.source.as_str(),
+                    entry.target.as_str(),
+                    entry.target_language.as_deref().unwrap_or(""),
+                ])?;
+            }
+        }
+        writer.flush()?;
+    }
+    tmp.as_file().sync_all()?;
+    Ok(Some(tmp))
+}
+
 fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value> {
     let started = std::time::Instant::now();
     let mut usage = json!({});
@@ -326,52 +434,49 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
     let workers = conf.translation.pool_max_workers.unwrap() as usize;
     let sessions = Sessions::with_translator(conf.clone(), backend, workers, ignore, "");
 
-    emit(
-        json!({"type":"progress_start","stage":"Parse PDF","overall_progress":0,
-        "stage_progress":0,"stage_current":0,"stage_total":1,"part_index":1,"total_parts":1}),
-    );
     let mut doc =
         pdf_ops::load_pdf(src).context(Public("无法解析 PDF，请检查是否加密或文件已损坏。"))?;
-    let selected = pages::select(text(&pdf["pages"]), doc.get_pages().len())
+    let page_count = doc.get_pages().len();
+    let selected = pages::select(text(&pdf["pages"]), page_count)
         .context(Public("所选页码无效或超出 PDF 范围。"))?;
+    let part_size = part_width(page_count, pdf["max_pages_per_part"].as_u64());
+    let total_parts = page_count.div_ceil(part_size);
+    let percent = 1.0 / total_parts as f64;
+    emit(
+        json!({"type":"progress_start","stage":"Parse PDF","overall_progress":0,
+        "stage_progress":0,"stage_current":0,"stage_total":1,"part_index":1,"total_parts":total_parts}),
+    );
     let (scan, counts) =
         source_counts::prepare(&mut doc, &selected, boot["count_source_text"] == true)
             .context(Public("无法读取所选 PDF 页面的内容。"))?;
     let doc = Arc::new(doc);
     check(&cancel)?;
-    let detect = !conf.pdf.skip_scanned_detection
-        || pdf["ocr_workaround"] == true
-        || conf.pdf.auto_enable_ocr_workaround;
-    let ocr = detect && !scan.image_pages.is_empty() && has_ocr();
-    if detect && !scan.image_pages.is_empty() {
-        ensure!(
-            ocr,
-            Public("所选页面包含扫描图像，请先准备 OCR 资源，或明确跳过扫描页识别。")
-        );
-    }
-    let skipped_scans = if detect { 0 } else { scan.image_pages.len() };
+    let image_pages = scan.image_pages.len();
+    let ocr = use_ocr(
+        selected.len(),
+        image_pages,
+        conf.pdf.skip_scanned_detection,
+        pdf["ocr_workaround"] == true || conf.pdf.auto_enable_ocr_workaround,
+        has_ocr,
+    )?;
+    let skipped_scans = if ocr { 0 } else { image_pages };
     let limit = match text(&policy["tier"]) {
         "eco" => 2,
         "performance" => 8,
         _ => 4,
     };
-    let max_pages = pdf["max_pages_per_part"]
-        .as_u64()
-        .unwrap_or(limit)
-        .clamp(1, limit) as usize;
-    let pieces = groups(&selected, max_pages, |n| {
+    let pieces = groups(&selected, part_size, limit, |n| {
         ocr && scan.image_pages.contains(&n)
     });
-    let total_parts = pieces.len();
-    if !conf.translation.no_auto_extract_glossary {
+    let last_extraction = if !conf.translation.no_auto_extract_glossary {
         emit(
-            json!({"type":"progress_update","stage":"Extract Terms","overall_progress":1,
+            json!({"type":"progress_update","stage":"Extract Terms","overall_progress":percent,
             "stage_progress":0,"stage_current":0,"stage_total":1,"part_index":1,"total_parts":total_parts}),
         );
         let native: Vec<_> = pieces
             .iter()
-            .filter(|g| g.engine == "native")
-            .flat_map(|g| g.pages.iter().copied())
+            .filter(|(_, g)| g.engine == "native")
+            .flat_map(|(_, g)| g.pages.iter().copied())
             .collect();
         let inflight = policy["api_inflight_limit"]
             .as_u64()
@@ -379,28 +484,41 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
             .clamp(1, 128);
         let term_workers = term_concurrency(tr, workers, inflight);
         sessions.warm_for_pages(Arc::clone(&doc), native, term_workers);
+        // Native text is extracted during warmup. Only OCR groups need the
+        // deduplication tables afterwards, including across intervening text.
+        Some(
+            pieces
+                .iter()
+                .rposition(|(_, g)| g.engine == "ocr")
+                .unwrap_or(0),
+        )
     } else {
         sessions.warm();
-    }
+        None
+    };
     let mut result = output::Pages::new(
         Arc::clone(&doc),
         pdf["only_include_translated_page"] == true,
         scan.turns,
     );
     let source = pdf_ops::IndexedSource::new(doc, scan.code_fonts);
-    let mut done = 0;
-    let total = selected.len();
+    let last_group = pieces.len().checked_sub(1);
+    // A native page with embedded figures can still use the OCR sessions.
+    // With picture OCR off, the last scanned page releases them earlier.
+    let last_ocr = if desktop::options().is_some_and(|opts| opts.image_ocr) {
+        last_group
+    } else {
+        pieces.iter().rposition(|(_, g)| g.engine == "ocr")
+    };
     let mut left_in_source = 0usize;
-    for (index, mut group) in pieces.into_iter().enumerate() {
+    for (index, (position, mut group)) in pieces.into_iter().enumerate() {
         check(&cancel)?;
         group.target = work.path().join(format!("c{index}.pdf"));
         let count = group.pages.len();
         let send = emit.clone();
         let forward: Emit = Arc::new(move |event| {
             if let Some(n) = event["overall_progress"].as_f64() {
-                let pct = 2.
-                    + 94. * (done as f64 + count as f64 * n.clamp(0., 100.) / 100.)
-                        / (total as f64);
+                let pct = position.overall(total_parts, count, n);
                 let stage = match text(&event["stage"]) {
                     "Read Text Pages" => "Page Layout",
                     "OCR Image Pages" => "Scanned OCR",
@@ -409,7 +527,7 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
                 };
                 send(
                     json!({"type":"progress_update","overall_progress":pct,"stage":stage,
-                    "part_index":index+1,"total_parts":total_parts,
+                    "part_index":position.part,"total_parts":total_parts,"group_index":position.group,
                     "stage_progress":event["stage_progress"].as_f64().unwrap_or(n),
                     "stage_current":event["stage_current"].as_u64().unwrap_or(0),
                     "stage_total":event["stage_total"].as_u64().unwrap_or(1)}),
@@ -431,14 +549,29 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
                 )?))
             }
         };
-        let mut chunks = own_engine::run_groups(
+        let mut chunks = own_engine::run_groups_with_read_complete(
             &sessions,
             std::slice::from_ref(&group),
             &mut make,
             ignore,
             &cancel,
             &forward,
+            &mut || {
+                // Inference sessions are process-local. Release their weights
+                // before waiting for the last model replies and writing PDFs.
+                if last_ocr == Some(index) {
+                    brayer::engine::ocr_engine::shutdown();
+                }
+                if last_group == Some(index) {
+                    brayer::engine::shared::shutdown();
+                }
+            },
         )?;
+        if last_extraction == Some(index)
+            && let Some(session) = sessions.session()
+        {
+            session.finish_term_extraction();
+        }
         let chunk = chunks.pop().context("丢失排版分组")?;
         if let Some(delta) = chunk.extra.get("token_usage") {
             add_usage(&mut usage, delta);
@@ -460,26 +593,36 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
         left_in_source += chunk.unplaced.values().map(|v| v.len()).sum::<usize>();
         let translated = chunk.doc.as_deref().context("缺少已排版页面")?;
         if let Some(trace) = &trace {
-            trace.group(index, translated)?;
+            trace.group(position.part, position.group, translated)?;
         }
         result.append(&group.pages, translated)?;
-        done += count;
     }
     check(&cancel)?;
     emit(
-        json!({"type":"progress_update","stage":"Save PDF","overall_progress":97,
+        json!({"type":"progress_update","stage":"Save PDF","overall_progress":100.0 - 3.0 * percent,
         "part_index":total_parts,"total_parts":total_parts,"stage_current":0,"stage_total":1,"stage_progress":0}),
     );
     drop(source);
+    let batches = if tr["save_auto_extracted_glossary"] == true {
+        sessions
+            .session()
+            .map(|session| session.extracted_glossary_batches())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // Release the provider's SQLite pages, HTTP clients and glossary indexes
+    // before assembling the output PDFs. Only the term rows survive this drop.
+    drop(sessions);
+    let glossary = stage_glossary(out, batches, &cancel)
+        .context(Public("无法写入术语表，请检查输出目录和磁盘空间。"))?;
     let mut outputs = result
         .finish(out, pdf, &cancel)
         .context(Public("无法写入 PDF，请检查输出目录和磁盘空间。"))?;
-    if tr["save_auto_extracted_glossary"] == true
-        && let Some(session) = sessions.session()
-        && let Some(csv) = session.extracted_glossary_csv()
-    {
+    if let Some(csv) = glossary {
         let path = out.join("auto_extracted_glossary.csv");
-        files::atomic_bytes(&path, csv.as_bytes())?;
+        files::persist_staged(csv, &path)
+            .context(Public("无法发布术语表，请检查文件占用和目录权限。"))?;
         outputs["glossary"] = json!(path);
     }
     emit(
@@ -527,6 +670,45 @@ fn tune_worker_heap() {
     }
 }
 
+/// The parent normally owns and reaps the worker process group. SIGKILL
+/// bypasses its Drop impl on Unix. A closed stdin alone is not enough to
+/// infer this: the normal shutdown handshake also closes that pipe.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct SupervisedGroup {
+    parent: libc::pid_t,
+    group: libc::pid_t,
+}
+
+#[cfg(unix)]
+impl SupervisedGroup {
+    fn from_request(boot: &Value) -> Result<Option<Self>> {
+        let Some(parent) = boot["supervisor_pid"].as_u64() else {
+            // A manually invoked worker may share a shell pipeline.
+            return Ok(None);
+        };
+        let parent = libc::pid_t::try_from(parent)?;
+        // SAFETY: these calls only query this process and take no pointers.
+        let (actual, group) = unsafe { (libc::getppid(), libc::getpgrp()) };
+        ensure!(parent > 0 && parent == actual, "上级进程已退出");
+        ensure!(
+            group > 1 && group as u32 == std::process::id(),
+            "无法确认工作进程组"
+        );
+        Ok(Some(Self { parent, group }))
+    }
+
+    fn reap_if_orphaned(self) {
+        // SAFETY: only signal our own dedicated group, while we are
+        // still its live leader. No PID can be recycled underneath us.
+        unsafe {
+            if libc::getppid() != self.parent && libc::getpgrp() == self.group {
+                libc::kill(-self.group, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     tune_worker_heap();
@@ -546,10 +728,22 @@ pub fn run() -> Result<()> {
     );
     let prefix = format!("PDF2ZH_EVENT {nonce} ");
     let cancel = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    let supervised = SupervisedGroup::from_request(&boot)?;
     let signal = cancel.clone();
     std::thread::spawn(move || {
         let _ = io::stdin().read(&mut [0]);
+        // Closing the last writer can precede reparenting. Keep checking
+        // until the worker exits, even when blocked in a native library.
+        // No polling during normal translation.
         signal.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        if let Some(group) = supervised {
+            loop {
+                group.reap_if_orphaned();
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
     });
     let signal = cancel.clone();
     let emit: Emit = Arc::new(move |event| {
@@ -590,12 +784,77 @@ pub fn run() -> Result<()> {
         }
     }
     emit(Value::Null);
+    #[cfg(unix)]
+    if let Some(group) = supervised {
+        group.reap_if_orphaned();
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glossary_export_is_streamed_in_order_and_only_published_after_success() -> Result<()> {
+        use brayer::engine::glossary::Glossary;
+
+        let folder = tempfile::tempdir()?;
+        let out = folder.path();
+        let path = out.join("auto_extracted_glossary.csv");
+        fs::write(&path, "previous")?;
+        let cancel = AtomicBool::new(false);
+        assert!(stage_glossary(out, Vec::new(), &cancel)?.is_none());
+        assert_eq!(fs::read_dir(out)?.count(), 1);
+
+        let native = GlossaryEntry::new("Gauss, Carl", "姓名含有\"引号\"", None);
+        let ocr = GlossaryEntry::new("OCR", "两行\n文字", Some("zh-CN".into()));
+        let glossary = Glossary::new("export", [native.clone(), ocr.clone()]);
+        let expected = format!("\u{feff}{}", glossary.to_csv());
+        let batches = || vec![Arc::new(vec![native.clone()]), Arc::new(vec![ocr.clone()])];
+        let pending = stage_glossary(out, batches(), &cancel)?.unwrap();
+        assert_eq!(pending.path().parent(), Some(out));
+        assert_eq!(fs::read_to_string(pending.path())?, expected);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                pending.as_file().metadata()?.permissions().mode() & 0o077,
+                0
+            );
+        }
+        assert_eq!(fs::read_to_string(&path)?, "previous");
+        drop(pending); // The PDF stage failed.
+        assert!(stage_glossary(out, batches(), &AtomicBool::new(true)).is_err());
+        assert_eq!(fs::read_dir(out)?.count(), 1);
+        assert_eq!(fs::read_to_string(&path)?, "previous");
+
+        let pending = stage_glossary(out, batches(), &cancel)?.unwrap();
+        files::persist_staged(pending, &path)?;
+        assert_eq!(fs::read_to_string(&path)?, expected);
+        assert!(pdfmath_core::jobs::valid(expected.as_bytes(), "zh-CN"));
+        assert_eq!(
+            Glossary::for_matching(&path, "zh-CN")?.entries,
+            glossary.entries
+        );
+        assert_eq!(fs::read_dir(out)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_glossary_publish_removes_the_staged_file() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let target = folder.path().join("auto_extracted_glossary.csv");
+        fs::create_dir(&target)?;
+        let rows = Arc::new(vec![GlossaryEntry::new("value", "数值", None)]);
+        let pending = stage_glossary(folder.path(), vec![rows], &AtomicBool::new(false))?.unwrap();
+        let tmp = pending.path().to_owned();
+        assert!(files::persist_staged(pending, &target).is_err());
+        assert!(!tmp.exists());
+        assert!(target.is_dir());
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn worker_peak_is_resident_bytes_since_exec() {
@@ -606,6 +865,20 @@ mod tests {
         assert_eq!(high_water_mark("VmHWM: 20 MB"), None);
         assert_eq!(high_water_mark("VmRSS: 90 kB"), None);
         assert_eq!(high_water_mark("VmHWM: 18446744073709551615 kB"), None);
+    }
+
+    #[test]
+    fn optional_ocr_observes_the_legacy_scanned_page_threshold() -> Result<()> {
+        assert!(!use_ocr(1, 0, false, false, || unreachable!())?);
+        assert!(!use_ocr(2, 1, false, false, || false)?);
+        assert!(!use_ocr(4, 3, false, false, || false)?);
+        assert!(use_ocr(5, 4, false, false, || false).is_err());
+        assert!(use_ocr(1, 1, false, false, || false).is_err());
+        assert!(use_ocr(20, 1, false, true, || false).is_err());
+        assert!(use_ocr(3, 1, false, false, || true)?);
+        assert!(use_ocr(3, 1, true, true, || true)?);
+        assert!(!use_ocr(1, 1, true, false, || unreachable!())?);
+        Ok(())
     }
 
     #[test]
@@ -637,11 +910,81 @@ mod tests {
     }
     #[test]
     fn bounded_chunks_keep_original_order() {
-        let chunks = groups(&[1, 2, 4, 5, 8, 9, 10], 2, |n| n == 4 || n == 5);
+        let chunks = groups(&[1, 2, 4, 5, 8, 9, 10], 10, 2, |n| n == 4 || n == 5);
         assert_eq!(chunks.len(), 4);
-        assert_eq!(chunks[0].pages, [1, 2]);
-        assert_eq!(chunks[1].engine, "ocr");
-        assert_eq!(chunks[2].pages, [8, 9]);
-        assert_eq!(chunks[3].pages, [10]);
+        assert_eq!(chunks[0].1.pages, [1, 2]);
+        assert_eq!(chunks[1].1.engine, "ocr");
+        assert_eq!(chunks[2].1.pages, [8, 9]);
+        assert_eq!(chunks[3].1.pages, [10]);
+        // A single logical part still reports progress between groups.
+        let mut previous = 0.;
+        for (i, (position, group)) in chunks.iter().enumerate() {
+            assert_eq!(position.part, 1);
+            assert_eq!(position.group, i + 1);
+            for step in [25., 100.] {
+                let next = position.overall(1, group.pages.len(), step);
+                assert!(next > previous && next < 100.);
+                previous = next;
+            }
+        }
+        assert_eq!(previous, 96.);
+    }
+
+    #[test]
+    fn page_count_strategy_is_independent_of_the_memory_limit() {
+        let pages: Vec<_> = (1..=101).collect();
+        for (requested, total) in [
+            (None, 1),
+            (Some(0), 1),
+            (Some(1), 101),
+            (Some(50), 3),
+            (Some(100), 2),
+            (Some(u64::MAX), 1),
+        ] {
+            let width = part_width(pages.len(), requested);
+            assert_eq!(pages.len().div_ceil(width), total);
+            for limit in [2, 4, 8] {
+                let pieces = groups(&pages, width, limit, |_| false);
+                let mut all = vec![];
+                for (position, group) in pieces {
+                    assert!(group.pages.len() <= limit);
+                    for &page in &group.pages {
+                        assert_eq!((page - 1) / width + 1, position.part);
+                        all.push(page);
+                    }
+                    if position.before + group.pages.len() == position.selected {
+                        let end = position.overall(total, group.pages.len(), 100.);
+                        let expected = if position.part == total {
+                            100. - 4. / total as f64
+                        } else {
+                            100. * position.part as f64 / total as f64
+                        };
+                        assert!((end - expected).abs() < 1e-8);
+                    }
+                }
+                assert_eq!(all, pages);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_pages_and_ocr_switches_keep_original_part_numbers() {
+        let pages = [41, 42, 48, 49, 50, 101];
+        let batches = groups(&pages, 50, 4, |n| n == 48);
+        let positions: Vec<_> = batches
+            .iter()
+            .map(|(p, g)| (p.part, p.group, p.before, p.selected, g.pages.clone()))
+            .collect();
+        assert_eq!(
+            positions,
+            [
+                (1, 1, 0, 5, vec![41, 42]),
+                (1, 2, 2, 5, vec![48]),
+                (1, 3, 3, 5, vec![49, 50]),
+                (3, 1, 0, 1, vec![101]),
+            ]
+        );
+        assert_eq!(batches[2].0.overall(3, 2, 100.), 100. / 3.);
+        assert_eq!(batches[3].0.overall(3, 1, 0.), 200. / 3.);
     }
 }

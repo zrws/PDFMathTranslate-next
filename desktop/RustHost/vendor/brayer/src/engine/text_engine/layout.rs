@@ -226,6 +226,18 @@ impl Room {
             }
         }
 
+        // Painted text clips remain in the source stream. They are layout
+        // obstacles even though they never enter the translation request.
+        for event in &text.trace.events {
+            if let DeviceEvent::TextObject { bbox, glyphs, .. } = event
+                && text.trace.glyphs.get(glyphs.start).is_some_and(|g| {
+                    (g.color as u32 >> 24) != 0 && (g.in_text_clip || matches!(g.render, 4..=6))
+                })
+            {
+                kept.push(*bbox);
+            }
+        }
+
         let mask_rules: Vec<Rect> = {
             let candidates = image_mask_rules(text);
             if candidates.is_empty() {
@@ -1012,6 +1024,27 @@ pub(super) struct Layout {
     pub(super) unstyled: usize,
 }
 
+/// Formula sentinels are indexed by the full placeholder list, including
+/// literal text and URLs. An out-of-range formula would turn into a style
+/// change or an unrelated glyph. Keep that paragraph as a source obstacle
+/// and count it amongst unplaced lines. Ordinary text has no such limit.
+pub(super) fn layout_indices(
+    paragraphs: &[TextParagraph],
+    translated_indices: &[usize],
+) -> (Vec<usize>, Vec<usize>) {
+    let limit = (typeset::SENTINEL_END - typeset::SENTINEL_START) as usize;
+    let mut fitting = Vec::with_capacity(translated_indices.len());
+    let mut left = Vec::new();
+    for &idx in translated_indices {
+        if paragraphs[idx].placeholders.iter().skip(limit).any(|h| matches!(h, Placeholder::Region(_))) {
+            left.push(idx);
+        } else {
+            fitting.push(idx);
+        }
+    }
+    (fitting, left)
+}
+
 impl Layout {
     pub(super) fn new(
         page_rect: Rect,
@@ -1020,6 +1053,8 @@ impl Layout {
         text: &PageText,
         fonts: &FontFaces,
     ) -> Result<Self, BridgeError> {
+        let (indices, left) = layout_indices(paragraphs, translated_indices);
+        let translated_indices = indices.as_slice();
         let room = Room::new(page_rect, text, paragraphs, translated_indices);
         let mut pens: HashMap<usize, Pen> = HashMap::with_capacity(translated_indices.len());
         for &idx in translated_indices {
@@ -1075,17 +1110,17 @@ impl Layout {
             room,
             pens,
             placed: HashMap::new(),
-            para_indices: translated_indices.to_vec(),
+            para_indices: indices,
             long: Vec::new(),
             asked: HashMap::new(),
             shortened: 0,
             spread_out: 0,
-            left: Vec::new(),
+            left,
             styled: 0,
             unstyled: 0,
         };
 
-        for &idx in translated_indices {
+        for &idx in &layout.para_indices {
             // Fail explicitly even when a paragraph would not fit its box.
             let pen = &layout.pens[&idx];
             let clean = layout.text_for(idx, &paragraphs[idx]);
@@ -1100,12 +1135,7 @@ impl Layout {
     }
 
     pub(super) fn text_for(&self, para_idx: usize, paragraph: &TextParagraph) -> String {
-        let (text, _) = paragraph.restored();
-        let chosen = match paragraph.marked(&text) {
-            Some(marked) => marked,
-            None => own_engine::style_tag_re().replace_all(&text, "").into_owned(),
-        };
-        typeset::drawable(&chosen, &self.pens[&para_idx].font)
+        typeset::drawable(&paragraph.display_text(), &self.pens[&para_idx].font)
     }
 
     pub(super) fn box_of(&self, para_idx: usize, paragraph: &TextParagraph) -> BoxArea {
@@ -1321,12 +1351,12 @@ impl Layout {
         let mut lost = 0usize;
         for idx in self.drawn() {
             let paragraph = &paragraphs[idx];
-            let (text, dropped) = paragraph.restored();
-            lost += dropped;
+            let raw = paragraph.translation.as_deref();
+            lost += lost_placeholders(raw, paragraph.placeholders.len());
             if !paragraph.styles().is_empty() {
                 self.styled += 1;
             }
-            if paragraph.marked(&text).is_none() {
+            if paragraph.marked(raw.unwrap_or("")).is_none() {
                 self.unstyled += 1;
             }
             self.pens[&idx].write(
@@ -1362,17 +1392,13 @@ pub(super) fn same_terms(first: &str, shorter: &str) -> bool {
 }
 
 pub(super) fn lost_placeholders(translation: Option<&str>, placeholder_count: usize) -> usize {
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut claims = MarkerClaims::new(placeholder_count);
     if let Some(t) = translation {
         for caps in placeholder_re().captures_iter(t) {
-            if let Ok(idx) = caps[1].parse::<usize>()
-                && idx < placeholder_count
-            {
-                seen.insert(idx);
-            }
+            let _ = claims.claim(&caps[1]);
         }
     }
-    placeholder_count - seen.len()
+    claims.errors()
 }
 
 

@@ -122,7 +122,7 @@ pub(super) fn redact_page(
     let mut gone: HashSet<GlyphKey> = spans.iter().flat_map(|s| s.at.iter().copied()).collect();
     let clips: Vec<_> = paragraphs.iter().flat_map(|p| p.placeholders.iter())
         .filter_map(|h| match h {Placeholder::Region(r) => Some(r.rect), _ => None}).collect();
-    let glyphs = GlyphOrder::of_trace(&text.trace);
+    let glyphs = GlyphOrder::with_visibility(&text.trace, Some(&text.visible));
     gone.extend(incidental_math(text, &clips, &glyphs));
     let (numbers, missing) = glyphs.find(&gone);
     let exact_erased = erase_glyphs_checked(doc, page_id, numbers, &glyphs)?;
@@ -155,17 +155,10 @@ pub(super) fn redact_page(
     }
 
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-    let after_trace = interp::Tracer::new(doc)
+    let after_trace = interp::Tracer::for_translation(doc)
         .with_bake_rotation(false)
         .page(page_id);
-    let after_blocks = rawdict::page_with_options(
-        &after_trace.glyphs,
-        &after_trace.rules,
-        &after_trace.metatext,
-        after_trace.size.0 as f32,
-        after_trace.size.1 as f32,
-        false,
-    );
+    let after_blocks = rawdict::translation_page(&after_trace, false);
     let after = extract_glyph_keys(&after_blocks);
 
     let mut taken = Vec::new();
@@ -311,7 +304,7 @@ pub(super) fn isolate_page(
         }
     }
 
-    let glyphs = GlyphOrder::of_trace(&text.trace);
+    let glyphs = GlyphOrder::with_visibility(&text.trace, Some(&text.visible));
     let mut allowed = incidental_math(text, &clips, &glyphs);
     allowed.extend(regions.iter().flat_map(|r| r.at.iter().copied()));
     let all_char_keys = text.blocks.iter()
@@ -323,6 +316,11 @@ pub(super) fn isolate_page(
     let (keep, missing) = glyphs.find(&allowed);
     let (mut drop, _) = glyphs.find(&all_char_keys);
     drop.retain(|n| !keep.contains(n));
+    // The isolated formula copy will have the original drawings removed.
+    // Do not let this uncover an excluded source layer in a formula clip.
+    drop.extend(text.trace.glyphs.iter().enumerate().filter_map(|(idx, g)| {
+        (!text.visible[idx] && !g.in_decoration && (0..=3).contains(&g.render)).then_some(idx)
+    }));
 
     if !missing.is_empty() || !erase_glyphs_checked(doc, page_id, drop, &glyphs)? {
         strip_around(doc, page_id, regions, &allowed, text)?;

@@ -25,7 +25,7 @@ use anyhow::{Result, anyhow, ensure};
 use brayer::engine::{
     errors::{EngineError, home_dir},
     glossary::Glossary,
-    own_engine::{glossary_prompt, reusable_reply},
+    own_engine::{glossary_prompt, reusable_reply_for},
     protocol::Emit,
     translator::{
         ResponseHook, TokenUsage, TranslatorBackend, format_plain_prompt, notify_dispatched,
@@ -177,8 +177,11 @@ impl Channel {
         // translation. All other provider options affect its cache scope.
         let options = match &transport {
             Transport::Local(program) => program.scope(),
-            Transport::Http(_) => {
+            Transport::Http(network) => {
                 let mut options = detail.clone();
+                if let Some(scope) = &network.account_scope {
+                    options["openai_account_scope"] = json!(scope);
+                }
                 if let Some(fields) = options.as_object_mut() {
                     fields.retain(|name, _| {
                         ![
@@ -229,6 +232,7 @@ impl Channel {
 struct Backend {
     main: Arc<Channel>,
     terms: Option<Arc<Channel>>,
+    source: String,
     target: String,
     custom: Option<String>,
     glossary_paths: Vec<PathBuf>,
@@ -313,6 +317,7 @@ impl Backend {
         Ok(Self {
             main,
             terms,
+            source: source.to_owned(),
             target: target.to_owned(),
             custom,
             glossary_paths,
@@ -383,7 +388,16 @@ impl Backend {
         let input = Arc::new(input);
         let result = cache.get_or_request(
             key,
-            |reply| reusable_reply(&input.user, reply, input.json_mode, input.term_extraction),
+            |reply| {
+                reusable_reply_for(
+                    &input.user,
+                    reply,
+                    input.json_mode,
+                    input.term_extraction,
+                    (&self.source, &self.target),
+                    !channel.needs_prompt,
+                )
+            },
             || self.dispatch(channel, kind, Arc::clone(&input), &cancel),
         );
         cancel.check()?;

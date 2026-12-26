@@ -276,6 +276,7 @@ async fn challenge_csrf_static_assets_and_no_desktop_privileges() -> Result<()> 
     }
     for path in [
         "/api/export-receipts",
+        "/api/task-receipts",
         "/api/tasks/id/export",
         "/api/channels/probe",
     ] {
@@ -324,6 +325,7 @@ async fn challenge_csrf_static_assets_and_no_desktop_privileges() -> Result<()> 
     }
     for payload in [
         json!({"export_dir":"/"}),
+        json!({"rpc_doclayout":"https://layout.invalid"}),
         json!({"auto_export":true}),
         json!({"save_mode":"source"}),
     ] {
@@ -420,6 +422,42 @@ async fn reopening_source_validates_uploaded_copy_and_shows_no_directory() -> Re
 }
 
 #[tokio::test]
+async fn layout_endpoint_is_editable_locally_and_hidden_when_locked() -> Result<()> {
+    const URL: &str = "https://private-layout.invalid/api";
+    for locked in [false, true] {
+        let site = Site::launch(locked).await?;
+        settings::put(&mut site.app.store(), &json!({"rpc_doclayout":URL}))?;
+        let cfg = site
+            .call("GET", "/api/settings")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(cfg["rpc_doclayout_enabled"], true);
+        assert_eq!(cfg.to_string().contains(URL), !locked);
+        if locked {
+            assert!(cfg.get("rpc_doclayout").is_none());
+        }
+        for address in [json!("https://next.invalid"), json!(""), Value::Null] {
+            let response = site
+                .write("PUT", "/api/settings")
+                .json(&json!({"rpc_doclayout":address}))
+                .send()
+                .await?;
+            if locked {
+                assert_eq!(response.status(), 403);
+                assert_eq!(settings::get(&site.app.store())?["rpc_doclayout"], URL);
+            } else {
+                let cfg = response.error_for_status()?.json::<Value>().await?;
+                assert_eq!(cfg["rpc_doclayout"], address.as_str().unwrap_or_default());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn per_session_settings_and_download_do_not_leak_paths() -> Result<()> {
     let site = Site::launch(false).await?;
     let state = site.app.home.join("config/desktop-state.json");
@@ -461,7 +499,7 @@ async fn per_session_settings_and_download_do_not_leak_paths() -> Result<()> {
         id,
         json!({
             "status":"done","outputs":{"dual":{"path":output}},"peak_rss_bytes":12582912,
-            "layout_cache_hits":4,"skipped_scans":1,"total_seconds":8.5,
+            "layout_cache_hits":4,"skipped_scans":1,"total_seconds":8.5,"extraction_complete":false,
             "token_usage":{"main":{"prompt":2,"total":3,"raw":"private"}}
         }),
         true,
@@ -477,6 +515,7 @@ async fn per_session_settings_and_download_do_not_leak_paths() -> Result<()> {
     assert_eq!(info["peak_rss_bytes"], 12582912);
     assert_eq!(info["total_seconds"], 8.5);
     assert_eq!(info["skipped_scans"], 1);
+    assert_eq!(info["extraction_complete"], false);
     assert_eq!(info["token_usage"], json!({"main":{"prompt":2,"total":3}}));
     assert!(
         !info.to_string().contains("private")
@@ -507,6 +546,34 @@ async fn per_session_settings_and_download_do_not_leak_paths() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn source_package_rejects_links_and_unrelated_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let outside = root.join("private.zip");
+    let archive = root.join("licenses/source.zip");
+    fs::write(&outside, b"PK\x03\x04private")?;
+    assert!(open_source(root).is_err());
+    fs::create_dir(root.join("licenses"))?;
+    fs::write(&archive, b"not a package")?;
+    assert!(open_source(root).is_err());
+    fs::remove_file(&archive)?;
+    fs::hard_link(&outside, &archive)?;
+    assert!(open_source(root).is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_file(&archive)?;
+        std::os::unix::fs::symlink(&outside, &archive)?;
+        assert!(open_source(root).is_err());
+        fs::remove_file(&archive)?;
+        fs::remove_dir(root.join("licenses"))?;
+        fs::rename(&outside, root.join("source.zip"))?;
+        std::os::unix::fs::symlink(root, root.join("licenses"))?;
+        assert!(open_source(root).is_err());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn shared_session_is_private_locked_and_credential_free() -> Result<()> {
     let site = Site::launch(false).await?;
@@ -520,11 +587,18 @@ async fn shared_session_is_private_locked_and_credential_free() -> Result<()> {
     fs::write(&auth, "user,local-testing-password")?;
     let mut browser = Browser::new(&site.app, &gui)?;
     assert!(browser.locked && !browser.save);
+    let bundle = tmp.path().join("bundle");
+    fs::create_dir_all(bundle.join("licenses"))?;
+    let archive = b"PK\x03\x04package source";
+    fs::write(bundle.join("licenses/source.zip"), archive)?;
+    browser.source_root = Some(bundle);
     let target = share::Target::Proxy(PublicOrigin::parse("https://public.test")?);
     let (origin, _) = target.start(0, &site.app.home).await?;
     browser.public = Some(origin);
     let mut raw = settings::get(&site.app.store())?;
+    raw["rpc_doclayout_enabled"] = json!(true);
     for key in [
+        "rpc_doclayout",
         "api_key",
         "term_api_key",
         "model",
@@ -535,6 +609,8 @@ async fn shared_session_is_private_locked_and_credential_free() -> Result<()> {
         raw[key] = json!("secret");
     }
     let public = browser.settings(raw);
+    assert!(public.get("rpc_doclayout").is_none());
+    assert_eq!(public["rpc_doclayout_enabled"], true);
     assert!(!public.to_string().contains("secret"));
     assert!(public["shared_session"] == true);
     let csrf = browser.csrf.clone();
@@ -542,7 +618,20 @@ async fn shared_session_is_private_locked_and_credential_free() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let no_login = site
+        .client
+        .get(format!("http://{addr}/source.zip"))
+        .header("host", "public.test")
+        .header("origin", "https://public.test")
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await?;
+    assert_eq!(no_login.status(), 401);
     for (method, path, status) in [
+        ("GET", "/", 200),
+        ("GET", "/source.zip", 200),
+        ("GET", "/source.zip?path=private", 404),
+        ("GET", "/licenses/source.zip", 404),
         ("GET", "/api/settings", 200),
         ("PUT", "/api/settings", 403),
         ("POST", "/api/assets/prepare", 403),
@@ -563,6 +652,17 @@ async fn shared_session_is_private_locked_and_credential_free() -> Result<()> {
             .send()
             .await?;
         assert_eq!(reply.status(), status);
+        if path == "/" {
+            assert!(
+                reply
+                    .text()
+                    .await?
+                    .contains(r#"href="/source.zip" download="source.zip""#)
+            );
+        } else if path == "/source.zip" {
+            assert_eq!(reply.headers()["content-type"], "application/zip");
+            assert_eq!(reply.bytes().await?.as_ref(), archive);
+        }
     }
     server.abort();
     fs::write(

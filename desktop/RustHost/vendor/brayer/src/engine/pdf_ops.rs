@@ -579,18 +579,11 @@ fn displayed_page_rect(doc: &Document, page_id: ObjectId) -> [f32; 4] {
 
 fn trace_page(doc: &Document, page_id: ObjectId) -> interp::Trace {
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-    interp::Tracer::new(doc).with_gids(true).page(page_id)
+    interp::Tracer::for_translation(doc).with_gids(true).page(page_id)
 }
 
 fn blocks_from_trace(trace: &interp::Trace) -> Vec<rawdict::Block> {
-    rawdict::page_with_options(
-        &trace.glyphs,
-        &trace.rules,
-        &trace.metatext,
-        trace.size.0 as f32,
-        trace.size.1 as f32,
-        false,
-    )
+    rawdict::translation_page(trace, false)
 }
 
 fn empty_trace() -> &'static interp::Trace {
@@ -864,26 +857,8 @@ pub fn image_pages_doc(doc: &Document, only: Option<&[usize]>) -> Vec<usize> {
     par_map_bounded(&work, MAX_TRACE_WORKERS, |&(number, page_id)| {
         let trace = trace_page(doc, page_id);
 
-        let mut visible = 0usize;
-        for event in &trace.events {
-            let DeviceEvent::TextObject { kind, glyphs: range, .. } = event else {
-                continue;
-            };
-            if matches!(kind, TextEventKind::Ignore) {
-                continue;
-            }
-            for g in &trace.glyphs[range.clone()] {
-                if char::from_u32(g.code).is_some_and(|c| !c.is_whitespace()) {
-                    visible += 1;
-                }
-                for &extra in &g.extra {
-                    if char::from_u32(extra).is_some_and(|c| !c.is_whitespace()) {
-                        visible += 1;
-                    }
-                }
-            }
-        }
-        if visible >= IMAGE_PAGE_MAX_CHARS {
+        let shown = rawdict::translation_visibility(&trace);
+        if enough_visible_text(&trace, &shown) {
             return None;
         }
 
@@ -1296,6 +1271,19 @@ impl IndexedSource {
 
 type FontCounts = HashMap<String, (usize, usize)>;
 
+/// A combined fill/stroke contributes one glyph, even though it emits two
+/// device events. Transparent text and invisible OCR layers must never make
+/// a scanned image look like an ordinary text page.
+fn enough_visible_text(trace: &interp::Trace, shown: &[bool]) -> bool {
+    trace.glyphs.iter().zip(shown)
+        .filter(|(_, show)| **show)
+        .flat_map(|(g, _)| std::iter::once(g.code).chain(g.extra.iter().copied()))
+        .filter_map(char::from_u32)
+        .filter(|c| !c.is_whitespace())
+        .nth(IMAGE_PAGE_MAX_CHARS - 1)
+        .is_some()
+}
+
 fn prescan_page(
     doc: &Document,
     page_id: ObjectId,
@@ -1305,7 +1293,8 @@ fn prescan_page(
     if let Some(observe) = observer {
         observe(&trace);
     }
-    let blocks = blocks_from_trace(&trace);
+    let shown = rawdict::translation_visibility(&trace);
+    let blocks = rawdict::translation_layer(&trace, &shown, false);
 
     // 1) Sideways turn detection.
     let mut up = 0usize;
@@ -1354,26 +1343,7 @@ fn prescan_page(
     };
 
     // 2) Image-only page classification.
-    let mut visible = 0usize;
-    for event in &trace.events {
-        let DeviceEvent::TextObject { kind, glyphs: range, .. } = event else {
-            continue;
-        };
-        if matches!(kind, TextEventKind::Ignore) {
-            continue;
-        }
-        for g in &trace.glyphs[range.clone()] {
-            if char::from_u32(g.code).is_some_and(|c| !c.is_whitespace()) {
-                visible += 1;
-            }
-            for &extra in &g.extra {
-                if char::from_u32(extra).is_some_and(|c| !c.is_whitespace()) {
-                    visible += 1;
-                }
-            }
-        }
-    }
-    let is_image_page = if visible >= IMAGE_PAGE_MAX_CHARS {
+    let is_image_page = if enough_visible_text(&trace, &shown) {
         false
     } else {
         let rect = displayed_page_rect(doc, page_id);

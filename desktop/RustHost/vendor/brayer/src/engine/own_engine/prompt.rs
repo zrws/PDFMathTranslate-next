@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*` templates and `crate::engine::glossary`
-//! [OUTPUT]: provides `batch_prompt_parts` (prefix-cacheable system/user split), `glossary_prompt`, `reusable_reply`, `translate_batch`, JSON reply parsing, and flaw validation
+//! [OUTPUT]: provides `batch_prompt_parts` (prefix-cacheable system/user split), `glossary_prompt`, `reusable_reply`, `reusable_reply_for`, `translate_batch`, JSON reply parsing, and flaw validation
 //! [POS]: prompt construction and reply validation layer inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -131,6 +131,11 @@ fn wrong_translation(source: &str, translation: &str) -> bool {
         || too_long(source, translation)
 }
 
+fn languages(target: &str) -> (&str, &str) {
+    let source = crate::engine::desktop::options().map_or("auto", |job| job.lang_in.as_str());
+    (source, target)
+}
+
 pub(super) fn translate_single<'a>(
     translator: &dyn TranslatorBackend,
     text: &str,
@@ -181,7 +186,7 @@ pub(super) fn translate_single<'a>(
         let raw = canonical_markers(text, &raw);
         if let Some(value) = clean_reply(&raw)
             && !wrong_translation(text, &value)
-            && !(llm && handed_back(text, &value))
+            && quality::classify(text, &value, languages(lang)).flaw(false).is_none()
         {
             return (Some(keep_number(text, &value)), true);
         }
@@ -296,7 +301,7 @@ pub(super) fn translate_batch_with_status<'a>(
     let mut translated = Vec::with_capacity(texts.len());
     for (index, text) in texts.iter().enumerate() {
         let output = &found[&index];
-        if let Some(flaw) = batch_flaw(text, output) {
+        if let Some(flaw) = batch_flaw_for(text, output, languages(lang), false) {
             let part = continues.get(index).copied().unwrap_or(false)
                 || continues.get(index + 1).copied().unwrap_or(false);
             eprintln!(
@@ -450,22 +455,41 @@ pub(super) fn batch_reply(reply: &str) -> Result<HashMap<usize, Value>, String> 
 /// dispatcher. A successful HTTP status can carry duplicate IDs, missing
 /// formula placeholders, or a JSON error object instead of a translation.
 pub fn reusable_reply(user: &str, reply: &str, structured: bool, terms: bool) -> bool {
+    let target = crate::engine::desktop::options().map_or("zh-CN", |job| job.lang_out.as_str());
+    reusable_reply_for(user, reply, structured, terms, languages(target), false)
+}
+
+/// The text API does not install a PDF worker's process-wide job options.
+/// Validate using the same source/target pair as the provider's cache key.
+pub fn reusable_reply_for(
+    user: &str,
+    reply: &str,
+    structured: bool,
+    terms: bool,
+    pair: (&str, &str),
+    raw_text: bool,
+) -> bool {
     if !structured {
         if reply.trim().is_empty() || (reply.contains('\u{fffd}') && !user.contains('\u{fffd}')) {
             return false;
         }
-        let source = user
-            .split_once("Output the translation only.\n\n")
-            .or_else(|| {
-                user.split_once("proper nouns unchanged when translation is unnecessary.\n\n")
-            });
-        return source.is_none_or(|(_, text)| {
-            !wrong_translation(text, &canonical_markers(text, reply))
-                && !handed_back(text, reply.trim())
+        let source = if raw_text {
+            Some(user)
+        } else {
+            user.split_once("Output the translation only.\n\n")
+                .or_else(|| {
+                    user.split_once("proper nouns unchanged when translation is unnecessary.\n\n")
+                })
+                .map(|(_, text)| text)
+        };
+        return source.is_none_or(|text| {
+            let canonical = canonical_markers(text, reply);
+            !wrong_translation(text, &canonical)
+                && quality::classify(text, &canonical, pair).flaw(true).is_none()
         });
     }
     if terms {
-        return term_reply(reply).is_ok();
+        return matches!(term_reply(reply, |_, _| {}), Ok(0));
     }
     let Some((_, payload)) = user.rsplit_once("## Here is the input:\n\n") else {
         let raw = unfence(reply);
@@ -486,7 +510,7 @@ pub fn reusable_reply(user: &str, reply: &str, structured: bool, terms: bool) ->
                 .is_some_and(|text| {
                     outputs
                         .get(&index)
-                        .is_some_and(|value| batch_flaw(text, value).is_none())
+                        .is_some_and(|value| batch_flaw_for(text, value, pair, true).is_none())
                 })
         })
 }
@@ -506,7 +530,12 @@ pub(super) fn value_to_id(v: &Value) -> Option<usize> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
+    batch_flaw_for(text, output, ("auto", "zh-CN"), false)
+}
+
+fn batch_flaw_for(text: &str, output: &Value, pair: (&str, &str), for_cache: bool) -> Option<String> {
     let Some(raw) = output.as_str() else {
         return Some("no translation".to_string());
     };
@@ -524,8 +553,8 @@ pub(super) fn batch_flaw(text: &str, output: &Value) -> Option<String> {
     if !styles_preserved(text, out) {
         return Some("style tags lost or added".to_string());
     }
-    if handed_back(text, out) {
-        return Some("the source handed back".to_string());
+    if let Some(flaw) = quality::classify(text, out, pair).flaw(for_cache) {
+        return Some(flaw.to_string());
     }
     let source = tokens(text);
     let tok = tokens(out);
@@ -545,10 +574,6 @@ pub(super) fn tokens(text: &str) -> f64 {
 
 pub(super) fn too_long(text: &str, translated: &str) -> bool {
     tokens(translated) > 3.0 * tokens(text) + LONGER_BY_TOKENS
-}
-
-pub(super) fn handed_back(text: &str, translated: &str) -> bool {
-    translated == text.trim() && prose_re().is_match(text) && !pdf_ops::is_codeish(text)
 }
 
 pub(super) fn unfence(reply: &str) -> &str {

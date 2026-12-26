@@ -3,6 +3,8 @@
 //! [POS]: module root for `text_engine/` holding shared constants, Unicode tables, geometry helpers, domain structs, and `PageText`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
+mod font_rule;
+mod inline_math;
 mod decorations;
 use decorations::PageLayout;
 mod extract;
@@ -11,6 +13,8 @@ use extract::*;
 mod layout;
 #[allow(unused_imports)]
 use layout::*;
+#[cfg(test)]
+mod literal_tests;
 mod mutate;
 #[allow(unused_imports)]
 use mutate::*;
@@ -63,7 +67,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 38;
+pub const VERSION: u32 = 39;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[
@@ -297,7 +301,12 @@ fn identifier_re() -> &'static Regex {
     // their numbers. Do not include sentence punctuation in a URL.
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i:\b(?:https?://|www\.)[a-z0-9._~!$&'*+,;=:@/?%#-]*[a-z0-9_~/#%+=-])",
+            // Marker-looking source text is data, even when its number
+            // happens to be the index of a generated formula or style.
+            r"\{\s*v\s*\d+\s*\}|\{\{\s*\d+\s*\}\}",
+            r"|<\s*/?\s*s\s*\d+\s*>",
+            r#"|<\s*style\s+id\s*=\s*['"]\s*\d+\s*['"]\s*>|<\s*/\s*style\s*>"#,
+            r"|(?i:\b(?:https?://|www\.)[a-z0-9._~!$&'*+,;=:@/?%#-]*[a-z0-9_~/#%+=-])",
             r"|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
             r"|\([0-9]{1,4}(?:\.[0-9]{1,4}){0,3}[a-z]?\)",
             r"|\[[0-9]{1,5}(?:\s*[,;–—-]\s*[0-9]{1,5})*\]",
@@ -310,6 +319,37 @@ fn identifier_re() -> &'static Regex {
 fn placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\{v(\d+)\}").expect("placeholder regex"))
+}
+
+/// Generated identifiers are unique within a paragraph. Never expand a
+/// repeated token: a short, malformed reply could otherwise repeat a long
+/// URL, a code run or the same formula an arbitrary number of times.
+struct MarkerClaims {
+    available: Vec<bool>,
+    unexpected: usize,
+}
+
+impl MarkerClaims {
+    fn new(count: usize) -> Self {
+        Self { available: vec![true; count], unexpected: 0 }
+    }
+
+    fn claim(&mut self, digits: &str) -> Option<usize> {
+        if (digits.len() == 1 || !digits.starts_with('0'))
+            && let Ok(index) = digits.parse::<usize>()
+            && self.available.get_mut(index).is_some_and(std::mem::take)
+        {
+            return Some(index);
+        }
+        self.unexpected += 1;
+        None
+    }
+
+    fn errors(&self) -> usize {
+        // A substituted token counts as one error, not both a missing and
+        // an unexpected marker. The worker rejects every nonzero result.
+        self.available.iter().filter(|&&unused| unused).count().max(self.unexpected)
+    }
 }
 
 fn latin_word_re() -> &'static Regex {
@@ -385,6 +425,23 @@ fn number_row_re() -> &'static Regex {
         Regex::new(r"\A[-+\u{2212}]?\d[\d.,]*%?(?:\s+[-+\u{2212}]?\d[\d.,]*%?)+\z")
             .expect("number row regex")
     })
+}
+
+/// Standalone quantity columns may be extracted as several lines in
+/// a single paragraph, even in a ruled table. Sending their unit symbols
+/// as prose would reflow the values away from their original rows.
+fn measurement(text: &str) -> bool {
+    if !text.as_bytes().first().is_some_and(|b| b.is_ascii_digit() || b"+-.".contains(b) || !b.is_ascii()) {
+        return false;
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(concat!(
+        r"\A[+−-]?(?:[0-9][0-9.,]*|\.[0-9]+)(?:[eE][+−-]?[0-9]+)?",
+        r"(?:\s*±\s*[0-9][0-9.,]*)?\s*",
+        r"(?:[°◦∘º]\s*[CFK]|[℃℉%‰]|",
+        r"[fpnuμµmcdhkMGT]?(?:m|g|s|l|L|Hz|Pa|mol|A|V|W|J|N|Ω|K|B|eV|rad)|min|rpm|dB|ppm)",
+        r"(?:[²³]|[·/]\s*(?:s|kg|g|m|ml|mL|L|h)[²³]?)?\z"
+    )).expect("measurement regex")).is_match(text)
 }
 
 fn math_font_re() -> &'static Regex {
@@ -831,6 +888,48 @@ struct TextParagraph {
     reading: Option<Reading>,
 }
 
+/// Scan across font and underline boundaries. PDF generators can emit each
+/// brace, letter and number of a literal marker in a different text run.
+/// The first character owns the style of a protected, indivisible token.
+fn hold_identifiers(
+    spans: &[Span],
+    underlined: &HashSet<GlyphKey>,
+    make_style: &impl Fn(&Span, bool) -> Style,
+    hold: &mut impl FnMut(Placeholder) -> String,
+    parts: &mut Vec<(String, Option<Style>)>,
+) {
+    let mut source = String::new();
+    let mut ends = Vec::new();
+    for span in spans {
+        let mut pairs = span.text.chars().zip(&span.at).peekable();
+        while let Some(&(_, first)) = pairs.peek() {
+            let ul = underlined.contains(first);
+            while let Some((ch, _)) = pairs.next_if(|(_, key)| underlined.contains(key) == ul) {
+                source.push(if is_undrawable_char(ch) { ' ' } else { ch });
+            }
+            ends.push((source.len(), make_style(span, ul)));
+        }
+    }
+    let mut matches = identifier_re().find_iter(&source).peekable();
+    let mut cursor = 0;
+    for (end, style) in ends {
+        if cursor >= end {
+            continue;
+        }
+        let mut piece = String::with_capacity(end - cursor);
+        while let Some(m) = matches.next_if(|m| m.start() < end) {
+            piece.push_str(&source[cursor..m.start()]);
+            piece.push_str(&hold(Placeholder::Text(m.as_str().to_owned())));
+            cursor = m.end();
+        }
+        if cursor < end {
+            piece.push_str(&source[cursor..end]);
+            cursor = end;
+        }
+        parts.push((piece, Some(style)));
+    }
+}
+
 impl TextParagraph {
     fn new(lines: Vec<TextLine>, block: Rect, continues: bool) -> Self {
         Self {
@@ -930,32 +1029,15 @@ impl TextParagraph {
                     parts.push((format!(" {holder} "), None));
                     continue;
                 }
-                for span in group {
-                    if span.keep {
+                for segment in group.chunk_by(|a, b| a.keep == b.keep) {
+                    if !segment[0].keep {
+                        hold_identifiers(segment, &self.underlined, &make_style, &mut hold, &mut parts);
+                        continue;
+                    }
+                    for span in segment {
                         let underlined = span.at.iter().any(|k| self.underlined.contains(k));
                         let holder = hold(Placeholder::Text(span.text.trim().to_string()));
                         parts.push((holder, Some(make_style(span, underlined))));
-                        continue;
-                    }
-                    let mut pairs = span.text.chars().zip(&span.at).peekable();
-                    while let Some(&(_, first)) = pairs.peek() {
-                        let ul = self.underlined.contains(first);
-                        let mut piece = String::new();
-                        while let Some((ch, _)) =
-                            pairs.next_if(|(_, key)| self.underlined.contains(key) == ul)
-                        {
-                            piece.push(if is_undrawable_char(ch) { ' ' } else { ch });
-                        }
-                        let mut held = String::with_capacity(piece.len());
-                        let mut last = 0usize;
-                        for m in identifier_re().find_iter(&piece) {
-                            held.push_str(&piece[last..m.start()]);
-                            let h = hold(Placeholder::Text(m.as_str().to_string()));
-                            held.push_str(&h);
-                            last = m.end();
-                        }
-                        held.push_str(&piece[last..]);
-                        parts.push((held, Some(make_style(span, ul))));
                     }
                 }
             }
@@ -1047,6 +1129,13 @@ impl TextParagraph {
             }
             let pos = match styles.iter().position(|&s| s == look) {
                 Some(idx) => idx,
+                // MARK itself closes a style. Additional distinct looks
+                // cannot be encoded in the reserved range. Preserve their
+                // text with the paragraph's default style instead.
+                None if styles.len() + 1 >= typeset::MARKS as usize => {
+                    styled.push_str(&text);
+                    continue;
+                }
                 None => {
                     styles.push(look);
                     styles.len() - 1
@@ -1096,23 +1185,38 @@ impl TextParagraph {
         let stripped = placeholder_re().replace_all(self.text(), "");
         if let Some(job) = crate::engine::desktop::options() {
             if self.text().trim().chars().count() < job.min_length { return false; }
-            return stripped.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2;
+            return stripped.chars().filter(|c| c.is_alphabetic()).take(2).count() >= 2
+                && !self.lines.iter().all(|line| measurement(&line.text()));
         }
         latin_word_re().is_match(&stripped)
     }
 
     fn restored(&self) -> (String, usize) {
-        let src = self.translation.as_deref().unwrap_or("");
-        let mut seen: HashSet<usize> = HashSet::new();
+        self.restore_tokens(self.translation.as_deref().unwrap_or(""))
+    }
+
+    /// Consume only the generated style markup, then expand protected
+    /// strings once. In particular a literal <s1> must not become markup,
+    /// and a literal {v0} must never be expanded a second time.
+    fn display_text(&self) -> String {
+        let raw = self.translation.as_deref().unwrap_or("");
+        if !own_engine::style_tag_re().is_match(raw) {
+            return self.restored().0;
+        }
+        let styled = self.marked(raw)
+            .unwrap_or_else(|| own_engine::style_tag_re().replace_all(raw, "").into_owned());
+        self.restore_tokens(&styled).0
+    }
+
+    fn restore_tokens(&self, src: &str) -> (String, usize) {
+        let mut claims = MarkerClaims::new(self.placeholders.len());
         let mut out = String::with_capacity(src.len());
         let mut last = 0usize;
         for caps in placeholder_re().captures_iter(src) {
             let m = caps.get(0).unwrap();
             out.push_str(&src[last..m.start()]);
-            let parsed = caps.get(1).and_then(|g| g.as_str().parse::<usize>().ok());
-            match parsed {
-                Some(index) if index < self.placeholders.len() => {
-                    seen.insert(index);
+            match claims.claim(&caps[1]) {
+                Some(index) => {
                     match &self.placeholders[index] {
                         Placeholder::Region(_) => out.push(sentinel(index)),
                         Placeholder::Text(s) => out.push_str(s),
@@ -1123,7 +1227,7 @@ impl TextParagraph {
             last = m.end();
         }
         out.push_str(&src[last..]);
-        (out, self.placeholders.len() - seen.len())
+        (out, claims.errors())
     }
 
     fn marked(&self, text: &str) -> Option<String> {
@@ -1184,6 +1288,7 @@ struct PageText {
     blocks: Vec<rawdict::Block>,
     ink_map: HashMap<GlyphKey, Rect>,
     trace: interp::Trace,
+    visible: Vec<bool>,
     drawings: Vec<Drawing>,
     bboxlog: Vec<BBoxEntry>,
     table_cells: Vec<Rect>,
@@ -1196,7 +1301,7 @@ struct PageText {
 impl PageText {
     fn new(doc: &Document, page_id: ObjectId) -> Self {
         metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
-        let trace = interp::Tracer::new(doc)
+        let trace = interp::Tracer::for_translation(doc)
             .with_ink(true)
             .with_bake_rotation(false)
             .page(page_id);
@@ -1204,22 +1309,9 @@ impl PageText {
         let h = trace.size.1 as f32;
         let page_rect: Rect = [0.0, 0.0, w, h];
 
-        let blocks = rawdict::page_with_options(
-            &trace.glyphs,
-            &trace.rules,
-            &trace.metatext,
-            w,
-            h,
-            false,
-        );
-        let ink_blocks = rawdict::page_with_options(
-            &trace.glyphs,
-            &trace.rules,
-            &trace.metatext,
-            w,
-            h,
-            true,
-        );
+        let visible = rawdict::translation_visibility(&trace);
+        let blocks = rawdict::translation_layer(&trace, &visible, false);
+        let ink_blocks = rawdict::translation_layer(&trace, &visible, true);
 
         let mut ink_map: HashMap<GlyphKey, Rect> = HashMap::new();
         for block in &ink_blocks {
@@ -1297,6 +1389,7 @@ impl PageText {
             blocks,
             ink_map,
             trace,
+            visible,
             drawings,
             bboxlog,
             table_cells,

@@ -11,7 +11,7 @@ use super::*;
 
 pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
     if let Some(pattern) = crate::engine::desktop::options().and_then(|o| o.formula_font.as_ref()) {
-        return pdf_ops::is_formula_font(font, Some(pattern.as_str())) || code.get(font).copied().unwrap_or(false);
+        return font_rule::matches(font, pattern) || code.get(font).copied().unwrap_or(false);
     }
     if let Some(&v) = code.get(font) {
         return v;
@@ -100,7 +100,7 @@ pub(super) fn make_span(
     let (keep, formula) = if let Some(pattern) = custom {
         // The Python override replaces only the broad font pattern. It is
         // matched from the start of the font name, after the subset prefix.
-        let formula = pdf_ops::is_formula_font(font, Some(pattern.as_str()));
+        let formula = font_rule::matches(font, pattern);
         (formula || code.get(font).copied().unwrap_or(false), formula)
     } else {
         let keep = !small_caps && keep_font(font, code)
@@ -135,8 +135,15 @@ pub(super) fn split_symbols(spans: Vec<Span>) -> Vec<Span> {
 
 pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<Span> {
     let mut out = Vec::with_capacity(spans.len());
+    let mut ranges = inline_math::in_line(&spans).into_iter().peekable();
+    let mut cursor = 0usize;
     for (index, mut span) in spans.into_iter().enumerate() {
-        if span.formula || (custom.is_none() && span.text.is_ascii()) || (index == 0 && is_marker(&span)) {
+        let base = cursor;
+        cursor += span.text.len();
+        while ranges.next_if(|r| r.end <= base).is_some() {}
+        let potential = ranges.peek().is_some_and(|r| r.start < cursor);
+        if span.formula || (!potential && custom.is_none() && span.text.is_ascii())
+            || (index == 0 && is_marker(&span)) {
             out.push(span);
             continue;
         }
@@ -146,9 +153,12 @@ pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<
         // prefix for every transition on alternating symbols and prose.
         let (mut first, mut start, mut formula, mut len) = (0, 0, false, 0);
         for (offset, ch) in span.text.char_indices() {
-            let symbol = symbolic_char(ch) || custom.is_some_and(|re| {
-                re.find(&span.text[offset..offset + ch.len_utf8()]).is_some_and(|m| m.start() == 0)
-            });
+            let at = base + offset;
+            while ranges.next_if(|r| r.end <= at).is_some() {}
+            let symbol = symbolic_char(ch) || ranges.peek().is_some_and(|r| r.contains(&at))
+                || custom.is_some_and(|re| {
+                    re.find(&span.text[offset..offset + ch.len_utf8()]).is_some_and(|m| m.start() == 0)
+                });
             if len > 0 && symbol != formula {
                 out.push(span.piece_with_text(first, len, formula, span.text[start..offset].to_owned()));
                 first = len;
@@ -214,7 +224,21 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
     }
 
     let len = spans.len();
-    let is_formula_orig: Vec<bool> = spans.iter().map(|s| s.formula).collect();
+    // TeX can draw "2.4 °C" in five different font runs, with only
+    // the decimal point and degree sign marked as math. A preceding
+    // "The value is 2" must not leave its 2 outside the placeholder.
+    let is_formula_orig: Vec<_> = spans.iter().enumerate().map(|(i, s)| {
+        let mut chars = s.text.chars();
+        let numeric_suffix = s.formula && match chars.next() {
+            Some('°' | '◦' | '∘' | 'º') => true,
+            Some('.' | ',') => chars.next()
+                .or_else(|| spans.get(i + 1)?.text.chars().next())
+                .is_some_and(|c| c.is_ascii_digit()),
+            _ => false,
+        };
+        let close = i > 0 && (s.rect[0] - spans[i - 1].rect[2]).abs() <= 0.4 * s.size;
+        (s.formula, numeric_suffix && close)
+    }).collect();
     let mut out: Vec<Span> = Vec::with_capacity(len);
 
     for (index, mut span) in spans.into_iter().enumerate() {
@@ -243,7 +267,7 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
         }
 
         let before = out.last().is_some_and(|s| s.formula);
-        let after = index + 1 < len && is_formula_orig[index + 1];
+        let after = index + 1 < len && is_formula_orig[index + 1].0;
         if span.formula || !(before || after) {
             out.push(span);
             continue;
@@ -301,6 +325,14 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
                     }
                 }
             }
+            if start == 0 && matches!(chars.first(), Some('C' | 'F' | 'K'))
+                && !chars.get(1).is_some_and(|c| c.is_alphabetic())
+                && out.last().is_some_and(|prev|
+                    prev.text.ends_with(['°', '◦', '∘', 'º'])
+                    && (span.rect[0] - prev.rect[2]).abs() <= 0.5 * span.size)
+            {
+                start = 1;
+            }
             let allow_digits = out
                 .last()
                 .and_then(|s| s.text.chars().next_back())
@@ -313,6 +345,15 @@ pub(super) fn glue_formulas(mut spans: Vec<Span>) -> Vec<Span> {
             }
         }
         if after {
+            if is_formula_orig[index + 1].1 {
+                let old_end = end;
+                while end > start && chars[end - 1].is_ascii_digit() {
+                    end -= 1;
+                }
+                if end > start && chars[end - 1].is_alphabetic() {
+                    end = old_end;
+                }
+            }
             while end > start && FORMULA_OPEN.contains(chars[end - 1]) {
                 end -= 1;
             }
@@ -1275,6 +1316,8 @@ pub(super) fn breaks(previous: &TextLine, line: &TextLine, widest: f32) -> bool 
         || short_end
         || label_re().is_match(&line_text)
         || numbered_re().is_match(&line_text)
+        || (crate::engine::desktop::options().is_some()
+            && (measurement(&prev_text) || measurement(&line_text)))
         || equation_number_re().is_match(&prev_text)
         || equation_number_re().is_match(&line_text)
         || (number_row_re().is_match(&prev_text) && line_text.chars().any(|c| c.is_alphabetic()))

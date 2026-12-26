@@ -72,6 +72,14 @@ struct Change(&'static str, String, Option<Value>);
 
 impl Store {
     pub fn open(home: &Path, downloads: &Path) -> Result<Self> {
+        Self::open_with_progress(home, downloads, &mut super::migration::Progress::default())
+    }
+
+    pub(super) fn open_with_progress(
+        home: &Path,
+        downloads: &Path,
+        progress: &mut super::migration::Progress,
+    ) -> Result<Self> {
         let path = files::owned(home, &home.join("config/desktop-state.json"))?;
         fs::create_dir_all(home.join("config"))?;
         let mut state = if path.try_exists()? {
@@ -128,7 +136,7 @@ impl Store {
             true
         });
         state["keys"] = keys;
-        super::relocate::history(home, &mut state);
+        super::relocate::history(home, &mut state, progress);
         let result = Self {
             home: home.to_owned(),
             state,
@@ -296,14 +304,18 @@ impl Store {
                     .find(|r| r["task_id"] == id && recent(r, time) && r["response"].is_object())
                     .map(|r| &r["response"])
             })
-            .or_else(|| {
-                ["exports", "receipts"]
-                    .into_iter()
-                    .flat_map(|group| self.state[group].as_object().unwrap().values())
-                    .map(|r| &r["task"])
-                    .find(|row| row["id"] == id)
-            })
+            .or_else(|| self.export_snapshot(id))
             .cloned()
+    }
+
+    /// Both the older Python store and the native controller recover cleared
+    /// jobs by looking for a nested task in either kind of save record.
+    pub(crate) fn export_snapshot(&self, id: &str) -> Option<&Value> {
+        ["exports", "receipts"]
+            .into_iter()
+            .flat_map(|group| self.state[group].as_object().unwrap().values())
+            .filter_map(|row| row.get("task"))
+            .find(|row| row["id"] == id)
     }
 
     pub fn saved(&mut self, id: &str, paths: Value) -> Result<Value> {
@@ -610,6 +622,87 @@ mod tests {
         assert!(row["options"].get("credential_fields").is_none());
         assert!(row["options"].get("settings_snapshot").is_none());
         Ok(text(&row["id"]).to_owned())
+    }
+
+    #[test]
+    fn many_versions_share_one_recovery_record_through_clear_and_restart() -> Result<()> {
+        use crate::{exports::Exports, files::identity};
+        use std::sync::{Arc, Mutex};
+        for receipt_first in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let home = dir.path();
+            let root = home.join("work/outputs/abc");
+            fs::create_dir_all(&root)?;
+            let src = root.join("dual.pdf");
+            fs::write(&src, b"%PDF-version")?;
+            let mut output = identity(&src)?;
+            output["path"] = json!(src);
+            output["output_revision"] = json!(1);
+            let mut store = Store::open(home, home)?;
+            store.state["tasks"]["abc"] = json!({
+                "id":"abc","filename":"试验.pdf","status":"done","revision":2,
+                "outputs":{"dual":output},"saved_paths":[],
+                "options":{"settings_snapshot":{"field":"private-value"}}
+            });
+            let data = Arc::new(Mutex::new(store));
+            let exports = Exports::new(Arc::clone(&data));
+            let mut receipt = output.clone();
+            receipt["kind"] = json!("dual");
+            receipt["saved_path"] = json!(src);
+            receipt["task_id"] = json!("abc");
+            receipt["export_id"] = json!("external");
+            if receipt_first {
+                assert_eq!(exports.receipt(&receipt)?["status"], "verified");
+            }
+            let save = |e: &Exports, id: &str| {
+                e.save("abc", home.to_str().unwrap(), id, false, None, false)
+            };
+            let keys: Vec<_> = (0..12).map(|_| Uuid::new_v4().to_string()).collect();
+            for id in &keys {
+                save(&exports, id)?;
+            }
+            let expected = 12 + usize::from(receipt_first);
+            let expected_paths = {
+                let mut store = data.lock().unwrap();
+                store.clear()?;
+                store.retained("abc").unwrap()["saved_paths"].clone()
+            };
+            assert_eq!(expected_paths.as_array().unwrap().len(), expected);
+            drop(exports);
+            drop(data);
+            let check = |store: &Store| {
+                let mut snapshots = 0;
+                for group in ["exports", "receipts"] {
+                    for entry in store.state[group].as_object().unwrap().values() {
+                        if let Some(t) = entry.get("task") {
+                            assert_eq!(t["id"], "abc");
+                            assert!(!t.to_string().contains("private-value"));
+                            assert_eq!(t["saved_paths"], expected_paths);
+                            snapshots += 1;
+                        } else {
+                            assert_eq!(entry["task_id"], "abc");
+                        }
+                    }
+                }
+                assert_eq!(snapshots, 1);
+            };
+            let store = Store::open(home, home)?;
+            check(&store);
+            let data = Arc::new(Mutex::new(store));
+            let exports = Exports::new(Arc::clone(&data));
+            assert_eq!(save(&exports, &keys[0])?["saved_paths"], expected_paths);
+            if receipt_first {
+                assert_eq!(exports.receipt(&receipt)?["status"], "verified");
+            }
+            check(&data.lock().unwrap());
+            let new = save(&exports, &Uuid::new_v4().to_string())?;
+            assert_eq!(new["saved_paths"].as_array().unwrap().len(), expected + 1);
+            assert_eq!(
+                Store::open(home, home)?.retained("abc").unwrap()["saved_paths"],
+                new["saved_paths"]
+            );
+        }
+        Ok(())
     }
 
     #[test]
