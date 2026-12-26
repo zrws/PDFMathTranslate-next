@@ -341,7 +341,12 @@ def main():
     parser.add_argument(
         "--vector-only", action="store_true", help="Only test a 100,000-node plot"
     )
+    parser.add_argument(
+        "--save-vector", type=Path, help="Retain the same PDF for a translation test"
+    )
     args = parser.parse_args()
+    if args.save_vector and not args.vector_only:
+        parser.error("--save-vector requires --vector-only")
     binary = args.bin.resolve(strict=True)
     with tempfile.TemporaryDirectory() as d:
         results = {"worker_sha256": digest(binary)}
@@ -364,6 +369,9 @@ def main():
             path = Path(d) / f"{name}.pdf"
             if name == "vector":
                 vector_page(path)
+                if args.save_vector:
+                    with args.save_vector.open("xb") as saved:
+                        saved.write(path.read_bytes())
             else:
                 create(path, name)
             results[name] = measure(binary, path)
