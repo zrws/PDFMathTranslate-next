@@ -180,6 +180,12 @@ async def boundaries(port, child):
     async def receive():
         return {"type": "http.request", "body": b""}
 
+    conditions = [(b"idempotency-key", b"unique"), (b"if-match", b'"version"')]
+    _, forwarded = bridge._request(
+        scope | {"headers": scope["headers"] + conditions}, 1
+    )
+    assert all(pair in forwarded for pair in conditions)
+
     async def invoke(extra):
         events = []
 
@@ -198,6 +204,7 @@ async def boundaries(port, child):
         {"raw_path": b"http://other.invalid/"},
         {"root_path": "/nested"},
         {"headers": [(b"host", host)] * 2},
+        *({"headers": scope["headers"] + [pair, pair]} for pair in conditions),
         {
             "headers": [
                 (b"host", host),

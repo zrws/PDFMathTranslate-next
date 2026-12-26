@@ -20,6 +20,8 @@ _TIMEOUT = {"connect": 5.0, "read": 120.0, "write": _IDLE, "pool": 10.0}
 _PASS = {
     b"authorization",
     b"x-pdf2zh-csrf",
+    b"idempotency-key",
+    b"if-match",
     b"sec-fetch-site",
     b"content-type",
     b"content-length",

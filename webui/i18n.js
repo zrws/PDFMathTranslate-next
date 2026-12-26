@@ -9,6 +9,7 @@
   var names = ["简体中文", "English", "繁體中文", "日本語", "한국어", "Français",
     "Deutsch", "Español", "Русский", "Italiano", "Português"];
   var rows = [
+    ["设置已更改，请刷新页面后核对。", "Settings changed. Reload the page and review them.", "設定已變更，請重新整理頁面後核對。", "設定が変更されました。ページを再読み込みして確認してください。", "설정이 변경되었습니다. 페이지를 새로고침하고 확인하세요.", "Les paramètres ont changé. Rechargez la page et vérifiez-les.", "Einstellungen geändert. Seite neu laden und Einstellungen prüfen.", "La configuración ha cambiado. Recarga la página y revísala.", "Настройки изменены. Обновите страницу и проверьте их.", "Le impostazioni sono cambiate. Ricarica la pagina e verificale.", "As configurações mudaram. Recarregue a página e confira."],
     ["正在读取翻译历史…", "Loading history…", "正在讀取翻譯記錄…", "履歴を読み込み中…", "번역 기록 불러오는 중…", "Chargement de l’historique…", "Verlauf wird geladen…", "Cargando historial…", "Загрузка истории…", "Caricamento cronologia…", "Carregando histórico…"],
     ["正在读取任务队列…", "Loading queue…", "正在讀取工作佇列…", "キューを読み込み中…", "작업 대기열 불러오는 중…", "Chargement de la file…", "Warteschlange wird geladen…", "Cargando cola…", "Загрузка очереди…", "Caricamento coda…", "Carregando fila…"],
     ["正在读取输出文件…", "Loading output files…", "正在讀取輸出檔案…", "出力ファイルを読み込み中…", "출력 파일 불러오는 중…", "Chargement des fichiers de sortie…", "Ausgabedateien werden geladen…", "Cargando archivos de salida…", "Загрузка результатов…", "Caricamento dei file di output…", "Carregando arquivos de saída…"],

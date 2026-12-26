@@ -217,7 +217,7 @@
     pendingRequests.delete(identity.fingerprint);
     try { sessionStorage.removeItem(identity.fingerprint); } catch (_) {}
   }
-  async function postJson(path, payload, folderBatch) {
+  async function postJson(path, payload, folderBatch, settingsTag) {
     var headers = { "Content-Type": "application/json" };
     var body = JSON.stringify(payload || {});
     var identity = null;
@@ -226,6 +226,7 @@
       // another billable job until the first response is known.
       identity = await submissionKey(path, body);
       headers["Idempotency-Key"] = identity.key;
+      if (settingsTag) headers["If-Match"] = settingsTag;
     }
     return api(path, { method: "POST", headers: headers, body: body }).then(function (result) {
       forgetSubmission(identity);
@@ -240,7 +241,11 @@
     });
   }
   function putJson(path, payload) {
-    return api(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload || {}) });
+    var headers = { "Content-Type": "application/json" };
+    if (path === "/api/settings" && state.settings && state.settings.settings_etag) {
+      headers["If-Match"] = state.settings.settings_etag;
+    }
+    return api(path, { method: "PUT", headers: headers, body: JSON.stringify(payload || {}) });
   }
 
   /* ---------------------------------------------------------------- 状态 */
@@ -574,7 +579,9 @@
     $("swap-languages").onclick = function () {
       var source = $("langfrom").value;
       if (source === "auto") { ui.info("无法交换语言", "请先指定源语言。"); return; }
-      $("langfrom").value = $("langto").value;
+      // The Latin American Spanish variant is output-only (DeepL).
+      var target = $("langto").value;
+      $("langfrom").value = target === "es-419" ? "es" : target;
       $("langto").value = source;
     };
   }
@@ -926,6 +933,9 @@
       ui.alert("输出模式不能同时关闭", "双语版与单语版至少开启一项。");
       return;
     }
+    // Bind every file to the same reviewed settings, including after a
+    // confirmation dialog or a concurrent save from another tab.
+    var settingsTag = state.settings.settings_etag;
     var jobs = files.map(function (file) {
       return { file: file, payload: Object.assign({ file_id: file.file_id, pages: resolvePages(file) }, options) };
     });
@@ -939,7 +949,7 @@
       for (var i = 0; i < jobs.length; i++) {
         var job = jobs[i];
         try {
-          var task = await postJson("/api/tasks", job.payload, folderBatch);
+          var task = await postJson("/api/tasks", job.payload, folderBatch, settingsTag);
           rememberJob(job.file, task.id);
           job.file.taskId = task.id;
           accepted.push(task);
@@ -947,6 +957,7 @@
           if (option && !option.text.endsWith(" · " + tr("已提交"))) option.text += " · " + tr("已提交");
         } catch (error) {
           errors.push(job.file.filename + " · " + tr(error.message));
+          if (error.status === 412) break;
         }
       }
       if (accepted.length) {
@@ -1852,8 +1863,10 @@
     }).join("");
   }
 
-  function loadSettings() {
-    return api("/api/settings").then(function (settings) {
+  function loadSettings(saved) {
+    // Use the acknowledged version, not a later write between PUT and GET.
+    return (saved && saved.settings_etag ? Promise.resolve(saved) : api("/api/settings")).then(function (settings) {
+      var initial = !state.settings;
       state.settings = settings;
       fillSelect($("svc"), settings.services || [], settings.service);
       if ($("apikey")) {
@@ -1877,13 +1890,20 @@
         var select = $(pair[0]);
         var code = normalizeWorkbenchLang(pair[1]);
         if (!select || !code) return;
-        if (!Array.from(select.options).some(function (item) { return item.value === code; })) {
-          select.add(new Option(code, code));
-        }
+        // Keep configured locale variants available in both directions.
+        ["langfrom", "langto"].forEach(function (id) {
+          var menu = $(id);
+          if ((code === "auto" && id === "langto") || (code === "es-419" && id === "langfrom")) return;
+          if (!Array.from(menu.options).some(function (item) { return item.value === code; })) {
+            menu.add(new Option(code, code));
+          }
+        });
         select.value = code;
       });
       var pageRange = $("pagerange");
-      if (pageRange && settings.pages) {
+      // Page selection is per submission. Saving a model or rate must not
+      // replace a trial page with a configured full-document range.
+      if (initial && pageRange && settings.pages) {
         if (settings.pages === "1") pageRange.value = "仅第一页";
         else if (settings.pages === "1-5") pageRange.value = "前 5 页（快速试译）";
         else if (/^(全部|all|1-)$/.test(String(settings.pages))) pageRange.value = "全部页面";
@@ -2011,10 +2031,10 @@
 
     var pending = ui.loading("正在保存设置", state.settings.config_auto_save === false ? "更新本次会话…" : "写入本机配置文件…");
     return putJson("/api/settings", payload)
-      .then(function () {
+      .then(function (saved) {
         pending.close();
         ui.success("设置已保存", "翻译引擎与限流参数已生效");
-        return loadSettings();
+        return loadSettings(saved);
       })
       .catch(function (error) { pending.close(); ui.error("保存失败", error.message); });
   }
@@ -2251,7 +2271,7 @@
             custom_system_prompt: "",
             qps: 4,
           })
-            .then(function () { ui.success("已恢复默认设置", "SiliconFlow Free"); return loadSettings(); })
+            .then(function (saved) { ui.success("已恢复默认设置", "SiliconFlow Free"); return loadSettings(saved); })
             .catch(function (error) { ui.error("恢复失败", error.message); });
         });
       });

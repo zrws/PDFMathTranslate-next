@@ -254,12 +254,20 @@ async function main() {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(base);
     const csrf = await page.locator('meta[name="pdf2zh-csrf"]').getAttribute("content");
-    async function api(route, method = "GET", payload, key) {
+    async function api(route, method = "GET", payload, key, settingsTag) {
       const headers = { authorization, "X-PDF2ZH-CSRF": csrf, Origin: new URL(base).origin };
       if (key) headers["Idempotency-Key"] = key;
+      if (settingsTag) headers["If-Match"] = settingsTag;
       if (payload) headers["Content-Type"] = "application/json";
       return fetch(base + "api/" + route, { method, headers, body: payload ? JSON.stringify(payload) : undefined });
     }
+    // This tab has not seen the subsequent change of provider.
+    const stale = await context.newPage();
+    stale.setDefaultTimeout(60000);
+    await stale.goto(base);
+    await stale.waitForSelector("#svc option", { state: "attached" });
+    const oldTag = (await (await api("settings")).json()).settings_etag;
+    assert.match(oldTag, /^"[0-9a-f]{32}"$/);
     await page.click('[data-page="settings"]');
     await page.locator("#svc").selectOption("OpenAICompatible");
     await page.fill("#baseurl", "http://127.0.0.1:" + provider.address().port + "/v1");
@@ -280,6 +288,8 @@ async function main() {
     assert.equal(settings.status(), 200, await settings.text());
     assert.ok(!JSON.stringify(await settings.json()).includes(apiKey));
     const saved = await settings.json();
+    assert.equal(settings.request().headers()["if-match"], oldTag);
+    assert.notEqual(saved.settings_etag, oldTag);
     assert.equal(saved.service, "OpenAICompatible");
     assert.equal(saved.term_service, "OpenAICompatible");
     assert.equal(saved.term_model, "local-terminology");
@@ -324,6 +334,21 @@ async function main() {
       return status.state === "ready";
     }, 1200000);
     console.log("Native asset verification passed");
+    await stale.locator('input[type="file"][accept*="pdf"]').setInputFiles({
+      name: "old-tab.pdf", mimeType: "application/pdf", buffer: fs.readFileSync(paper),
+    });
+    const outdated = stale.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+    await stale.click("#translate-btn");
+    assert.equal((await outdated).status(), 412);
+    assert.equal((await outdated).request().headers()["if-match"], oldTag);
+    await stale.click('[data-page="settings"]');
+    const overwrite = stale.waitForResponse(r => r.url().endsWith("/api/settings") && r.request().method() === "PUT");
+    await stale.click("#save-settings");
+    assert.equal((await overwrite).status(), 412);
+    assert.equal((await (await api("settings")).json()).settings_etag, saved.settings_etag);
+    assert.deepEqual(await (await api("tasks")).json(), []);
+    assert.equal(calls + termCalls, 0);
+    await stale.close();
     const submitted = page.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
     await page.click("#translate-btn");
     const accepted = await submitted;
@@ -332,6 +357,9 @@ async function main() {
     const payload = accepted.request().postDataJSON();
     const key = accepted.request().headers()["idempotency-key"];
     assert.ok(key);
+    assert.equal(accepted.request().headers()["if-match"], saved.settings_etag);
+    // A lost response must still be recoverable after another tab's save.
+    assert.equal((await (await api("tasks", "POST", payload, key, oldTag)).json()).id, task.id);
     assert.equal(payload.min_text_length, 4);
     assert.equal(payload.max_pages_per_part, 2);
     assert.equal(payload.figure_table_protection_threshold, 0.8);

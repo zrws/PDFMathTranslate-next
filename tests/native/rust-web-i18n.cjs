@@ -64,11 +64,17 @@ async function runSite(browser, args, callback) {
 async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
-    await runSite(browser, ["--rpc-doclayout", "https://layout.invalid/api"], async page => {
+    await runSite(browser, ["--rpc-doclayout", "https://layout.invalid/api",
+      "--lang-in", "en-US", "--lang-out", "es-419", "--pages", "1-"], async page => {
       assert.equal(await page.inputValue("#topbar-lang"), "zh");
       assert.ok(await page.isVisible("#layout-remote"));
       assert.equal(await page.inputValue("#rpc-doclayout"), "https://layout.invalid/api");
       assert.equal(await page.locator("#topbar-lang option").count(), languages.length);
+      await page.click("#swap-languages");
+      assert.equal(await page.inputValue("#langfrom"), "es");
+      assert.equal(await page.inputValue("#langto"), "en-US");
+      await page.click("#swap-languages");
+      assert.equal(await page.inputValue("#langfrom"), "en-US");
       await page.selectOption("#langto", "pt-BR");
       await page.selectOption("#pagerange", { label: "自定义页码" });
       await page.fill("#customrange", "1,3-8");
@@ -123,6 +129,7 @@ async function main() {
       assert.equal(await page.inputValue("#topbar-lang"), "pt");
       assert.equal(await page.inputValue("#apikey"), "");
       await page.waitForSelector("#svc option", { state: "attached" });
+      await page.selectOption("#pagerange", { value: "仅第一页" });
       await page.click('[data-page="settings"]');
       await page.click("#term-options summary");
       const saveRates = async expected => {
@@ -133,6 +140,7 @@ async function main() {
         const cfg = await reply.json();
         assert.deepEqual([cfg.qps, cfg.pool_max_workers, cfg.term_qps, cfg.term_pool_max_workers], expected);
         await page.waitForFunction(() => document.querySelector("#rate").value === "custom");
+        assert.equal(await page.inputValue("#pagerange"), "仅第一页");
       };
       // The main and term channels use Gradio's floor-based RPM conversion
       // and its independent concurrent-thread calculation.

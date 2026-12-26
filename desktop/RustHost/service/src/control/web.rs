@@ -97,6 +97,9 @@ struct Browser {
     language: Option<String>,
     users: Vec<[u8; 32]>,
     csrf: String,
+    // Scoped to this Web process. Only access while holding app.store().
+    // RPC layout and term-only saves need not change the main channel revision.
+    settings_tag: Mutex<String>,
     welcome: String,
     services: Vec<&'static str>,
     locked: bool,
@@ -239,6 +242,7 @@ impl Browser {
             language: None,
             users: users(&gui["auth_file"], shared)?,
             csrf: Uuid::new_v4().simple().to_string(),
+            settings_tag: Mutex::new(Self::new_tag()),
             welcome: if shared {
                 String::new()
             } else {
@@ -284,6 +288,25 @@ impl Browser {
         }
         Ok(())
     }
+    fn new_tag() -> String {
+        format!(r#""{}""#, Uuid::new_v4().simple())
+    }
+
+    fn check_settings(&self, headers: &HeaderMap) -> ApiResult<()> {
+        // Existing API clients may omit the condition. Never echo client
+        // headers, model names, credentials or addresses on a mismatch.
+        if let Some(tag) = headers.get(header::IF_MATCH)
+            && (headers.get_all(header::IF_MATCH).iter().count() != 1
+                || tag.as_bytes() != self.settings_tag.lock().unwrap().as_bytes())
+        {
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "设置已更改，请刷新页面后核对。",
+            ));
+        }
+        Ok(())
+    }
+
     fn settings(&self, mut row: Value) -> Value {
         if self.public.is_some() {
             // Public sessions only expose the fields needed to prepare a PDF.
@@ -302,6 +325,7 @@ impl Browser {
             public["channel_guides"] = json!({});
             return public;
         }
+        row["settings_etag"] = json!(self.settings_tag.lock().unwrap().as_str());
         row["services"] = json!(self.services);
         if self.locked {
             row.as_object_mut().unwrap().remove("rpc_doclayout");
@@ -609,11 +633,16 @@ async fn get_settings(
     State(app): State<App>,
     Extension(browser): Extension<Arc<Browser>>,
 ) -> Reply {
-    blocking(move || Ok(Json(browser.settings(settings::get(&app.store())?)))).await
+    blocking(move || {
+        let store = app.store();
+        Ok(Json(browser.settings(settings::get(&store)?)))
+    })
+    .await
 }
 async fn put_settings(
     State(app): State<App>,
     Extension(browser): Extension<Arc<Browser>>,
+    headers: HeaderMap,
     Object(mut update): Object,
 ) -> Reply {
     blocking(move || {
@@ -648,6 +677,7 @@ async fn put_settings(
             }
         }
         let mut store = app.store();
+        browser.check_settings(&headers)?;
         let active = settings::get(&store)?;
         browser.service(
             update["service"]
@@ -657,7 +687,9 @@ async fn put_settings(
         if let Some(term) = update["term_service"].as_str().filter(|s| !s.is_empty()) {
             browser.service(term)?;
         }
-        Ok(Json(browser.settings(settings::put(&mut store, &update)?)))
+        let row = settings::put(&mut store, &update)?;
+        *browser.settings_tag.lock().unwrap() = Browser::new_tag();
+        Ok(Json(browser.settings(row)))
     })
     .await
 }
@@ -859,6 +891,11 @@ async fn enqueue(
             payload["save_mode"] = json!("custom");
         }
         let task = worker::submit_checked(&app, &payload, &key, parent.as_deref(), |options| {
+            // submit_checked holds the same store lock as PUT and returns any
+            // previous receipt before this check. Retries use their snapshot.
+            if parent.is_none() {
+                browser.check_settings(&headers)?;
+            }
             browser.service(text(&options["engine"]["service"]))?;
             let term = text(&options["term_credential_provider"]);
             if options["auto_term_extraction"] == true && !term.is_empty() {
