@@ -2261,7 +2261,6 @@ impl<'a> PageRenderer<'a> {
         let font = Rc::clone(&font_ref.font);
         let font_dict = Rc::clone(&font_ref.dict);
         let font_key = font_ref.font_key;
-        let code_len = font.code_len.max(1);
         let is_vertical = font.is_vertical();
 
         let mode = state.render_mode;
@@ -2279,13 +2278,10 @@ impl<'a> PageRenderer<'a> {
             state.rise,
         );
 
-        for chunk in bytes.chunks(code_len) {
+        for (chunk, raw, code) in font.codes(bytes) {
             if self.budget_exhausted || !self.consume_op() {
                 break;
             }
-            let code = chunk
-                .iter()
-                .fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
             let (width_1000, width_guessed) = font.width(code);
             let advance_em = width_1000 as f32 * 0.001;
             let (w1y, vx, vy) = if is_vertical {
@@ -2304,7 +2300,7 @@ impl<'a> PageRenderer<'a> {
 
             if !hidden && trm_base.is_finite() && (do_fill || do_stroke || do_clip) {
                 let unicode = font
-                    .unicode(code)
+                    .unicode_for(raw, code)
                     .first()
                     .copied()
                     .filter(|&cp| cp != 0 && cp != REPLACEMENT)
@@ -2461,7 +2457,7 @@ impl<'a> PageRenderer<'a> {
             // Advance text matrix per ISO 32000-1 §9.4.4.
             if is_vertical {
                 let mut dy = (w1y * 0.001) * state.font_size + state.char_space;
-                if code_len == 1 && code == 32 {
+                if chunk.len() == 1 && raw == 32 {
                     dy += state.word_space;
                 }
                 if dy.is_finite() {
@@ -2469,7 +2465,7 @@ impl<'a> PageRenderer<'a> {
                 }
             } else {
                 let mut dx = (advance_em * state.font_size + state.char_space) * state.horiz_scale;
-                if code_len == 1 && code == 32 {
+                if chunk.len() == 1 && raw == 32 {
                     dx += state.word_space * state.horiz_scale;
                 }
                 if dx.is_finite() {

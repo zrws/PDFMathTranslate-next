@@ -1,0 +1,48 @@
+PDFMathTranslate-next · Rust 版
+===============================
+
+Windows x64
+  解压整个便携包，双击 PDFMathTranslate.exe。
+  桌面窗口需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。
+  也可在本目录打开 PowerShell，运行下方命令，使用系统浏览器。
+  .\pdf2zh.exe --gui --server-port 0 --ui-lang zh
+
+Linux x64
+  将完整 tar.gz 解压到自己的可写目录，在含 pdf2zh 的目录打开终端。
+  ./pdf2zh --gui --server-port 0 --ui-lang zh
+
+浏览器模式
+  打开终端打印的本机地址。使用期间保持终端开启，按 Ctrl+C 退出。
+  使用命令行时，传入 --help 查看参数，传入 --version 查看程序版本。
+  桌面窗口和本地浏览器模式一次只启动一种，避免同时改动同一工作区。
+
+第一次翻译
+  1. 在设置中校验资源。精简版需另行下载，扫描文档还需要 OCR 模型。
+  2. 在模型渠道中选择你要使用的翻译服务，填写该服务要求的参数。
+     OpenAI 兼容服务通常需要以 /v1 结尾的地址、模型名和 API 密钥。
+     程序不附带翻译服务账户。选用本地大模型时，请先启动本地推理服务。
+  3. 添加 PDF，设置源语言、目标语言和页码。建议先试一页。
+     内存较紧张时选节能档，按需仅生成单语或双语中的一种。
+  4. 提交任务，完成后在文档输出中查看、下载或另存。
+     数学论文建议核对公式、引文、页码和术语。OCR 结果也需要人工复核。
+
+数据与隐私
+  本地排版与 OCR 使用 ONNX Runtime。正常运行无需安装 Python。
+  在线翻译服务会收到待翻译文字及所选上下文，远程版面服务会收到页面图像。
+  上传前请确认文档可交给所选服务。实际费用由翻译服务决定。
+  便携版通常把任务、设置和缓存写入程序旁边的 home。请勿将它分享给别人。
+  更换版本或迁移电脑前，请先退出程序，备份完整数据目录并另行保管密钥。
+  Windows 加密凭据使用当前用户的 DPAPI，换机后可能需要重新输入。
+
+源码与许可
+  许可见 LICENSE、THIRD_PARTY_NOTICES.md 和 licenses 目录。
+  本地预览构建请使用与安装包一同交付的源码，提交标识见 version.json。
+  源码根目录的《使用说明.md》介绍命令行、多文件处理及迁移方法。
+
+English
+  Windows users can run PDFMathTranslate.exe with Microsoft Edge WebView2.
+  To use the browser interface, run pdf2zh.exe --gui --server-port 0 on
+  Windows or ./pdf2zh --gui --server-port 0 on Linux. Open the printed local
+  URL and stop the server with Ctrl+C. Configure a translation provider and
+  check assets before translating. Online providers receive document text.
+  Keep the home directory private. See the matching source for build details.

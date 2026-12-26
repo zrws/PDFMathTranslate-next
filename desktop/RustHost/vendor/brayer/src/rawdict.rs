@@ -308,8 +308,9 @@ pub fn page_with_options(
         }
         let trm: Matrix = g.matrix;
         let advance = g.advance;
-        let length = trm[0].hypot(trm[1]);
-        let dir = if length > 0.0 { (trm[0] / length, trm[1] / length) } else { (1.0, 0.0) };
+        let (ax, ay) = if g.vertical_advance.is_some() { (-trm[2], -trm[3]) } else { (trm[0], trm[1]) };
+        let length = ax.hypot(ay);
+        let dir = if length > 0.0 { (ax / length, ay / length) } else { (1.0, 0.0) };
         let p = (trm[4], trm[5]);
         let q = (trm[4] + advance * trm[0], trm[5] + advance * trm[1]);
         let size = (trm[0] * trm[3] - trm[1] * trm[2]).abs().sqrt();

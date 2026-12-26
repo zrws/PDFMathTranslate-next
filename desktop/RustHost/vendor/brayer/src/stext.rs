@@ -41,15 +41,23 @@ struct CursorState {
 #[inline]
 fn glyph_frame(g: &Glyph) -> ((f32, f32), f32, (f32, f32), (f32, f32)) {
     let [a, b, c, d, e, f] = g.matrix;
+    // Vertical CID fonts carry upright glyph matrices. Derive the line
+    // direction from the displacement instead of treating the glyphs as
+    // individual horizontal paragraphs.
+    let (a, b, advance) = if let Some(dy) = g.vertical_advance {
+        (-c, -d, -dy)
+    } else {
+        (a, b, g.advance)
+    };
     let norm = a.hypot(b);
     let dir = if norm > 0.0 {
         (a / norm, b / norm)
     } else {
         (1.0, 0.0)
     };
-    let em = (a * d - b * c).abs().sqrt();
+    let em = (g.matrix[0] * d - g.matrix[1] * c).abs().sqrt();
     let origin = (e, f);
-    let end = (e + g.advance * a, f + g.advance * b);
+    let end = (e + advance * a, f + advance * b);
     (dir, em, origin, end)
 }
 

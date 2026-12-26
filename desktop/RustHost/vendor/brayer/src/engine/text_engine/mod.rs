@@ -63,7 +63,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 37;
+pub const VERSION: u32 = 38;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[

@@ -1,4 +1,4 @@
-//! [INPUT]: depends on `crate::{cff, encoding, metrics, program, pdf}`
+//! [INPUT]: depends on the embedded Adobe character maps and `crate::{cff, encoding, metrics, program, pdf}`
 //! [OUTPUT]: provides `Font` (code length, horizontal `/Widths`/`/W`, vertical `/DW2`/`/W2` metrics,
 //!           `is_vertical`, `vertical_metrics`, `ToUnicode` decoding) and `helvetica_text_length`
 //! [POS]: font metadata and CMap/metrics parser in `engine-native`; shared by text tracer `interp.rs`
@@ -11,6 +11,8 @@ use crate::metrics::{self, Metrics};
 use crate::program::{self, Program};
 use crate::pdf::{Dictionary, Document, Object};
 use std::collections::HashMap;
+use std::sync::Arc;
+mod cmap;
 
 /// Adobe Standard 14 proportional width tables (1/1000 em, matching MuPDF's built-in metrics).
 /// ASCII 32..=126 plus sorted Unicode extras (WinAnsi / Latin-1 / punctuation).
@@ -95,6 +97,9 @@ pub struct Font {
     pub label: String,
     /// bytes per code: 1 for a simple font, 2 for a composite font with an identity CMap
     pub code_len: usize,
+    // Composite fonts without an Identity CMap may have mixed byte lengths.
+    encoding: Option<Arc<cmap::Encoding>>,
+    collection: Option<Arc<cmap::Unicode>>,
     /// glyph width by code (a simple font) or CID (a composite one), in 1/1000 of the font size
     pub widths: HashMap<u32, f64>,
     pub default_width: f64,
@@ -134,6 +139,14 @@ impl Font {
     /// The characters a code is, as `pdf_show_char` finds them: the ToUnicode CMap, else the glyph
     /// name's character, else the replacement character
     pub fn unicode(&self, code: u32) -> Vec<u32> {
+        self.unicode_for(code, code)
+    }
+
+    pub(crate) fn codes<'a>(&'a self, bytes: &'a [u8]) -> impl Iterator<Item = (&'a [u8], u32, u32)> {
+        cmap::decode(bytes, self.code_len, self.encoding.as_deref())
+    }
+
+    pub(crate) fn unicode_for(&self, code: u32, cid: u32) -> Vec<u32> {
         let mut found = self.to_unicode.get(&code).cloned().unwrap_or_default();
         if let [only] = found.as_mut_slice() {
             // white space controls are spaces; other control characters in a ToUnicode are not believed
@@ -145,7 +158,9 @@ impl Font {
             }
         }
         if found.is_empty() {
-            found = self.cid_to_ucs.get(code as usize).map(|found| vec![*found]).unwrap_or_default();
+            found = self.collection.as_ref().and_then(|u| u.get(cid))
+                .or_else(|| self.cid_to_ucs.get(cid as usize).map(|found| vec![*found]))
+                .unwrap_or_default();
         }
         if found.is_empty() || found == [0] {
             found = vec![REPLACEMENT];
@@ -191,6 +206,8 @@ pub fn load(doc: &Document, dict: &Dictionary) -> Font {
         name,
         label,
         code_len: 1,
+        encoding: None,
+        collection: None,
         widths: HashMap::new(),
         default_width: 0.0,
         to_unicode: HashMap::new(),
@@ -344,22 +361,27 @@ fn cmap_stream_is_vertical(doc: &Document, stream: &crate::pdf::Stream) -> bool 
 
 fn composite(doc: &Document, dict: &Dictionary, font: &mut Font) {
     match entry(doc, dict, b"Encoding") {
-        Some(Object::Name(name)) if name == b"Identity-H" => font.code_len = 2,
-        Some(Object::Name(name)) if name == b"Identity-V" => {
-            font.vertical = true;
-            font.unsupported = Some("vertical writing");
+        Some(Object::Name(name)) if name == b"Identity-H" || name == b"Identity-V" => {
+            font.vertical = name == b"Identity-V";
         }
         Some(Object::Name(name)) => {
-            if name.ends_with(b"-V") {
-                font.vertical = true;
+            font.encoding = std::str::from_utf8(name).ok().and_then(cmap::Encoding::named);
+            font.vertical = font.encoding.as_ref().map_or_else(|| name.ends_with(b"-V"), |e| e.vertical);
+            if font.encoding.is_none() {
+                font.unsupported = Some("unknown predefined CMap");
             }
-            font.unsupported = Some("predefined CMap");
         }
         Some(Object::Stream(stream)) => {
+            let base = name_of(doc, &stream.dict, b"UseCMap");
             font.vertical = cmap_stream_is_vertical(doc, stream);
-            font.unsupported = Some("embedded CMap");
+            if let Ok(bytes) = stream.decompressed_content() {
+                font.encoding = cmap::Encoding::embedded(&bytes, base.as_deref(), font.vertical);
+            }
+            if font.encoding.is_none() {
+                font.unsupported = Some("unrecognized embedded CMap");
+            }
         }
-        _ => font.unsupported = Some("predefined CMap"),
+        _ => font.unsupported = Some("missing CMap"),
     }
     font.code_len = 2;
     let descendant = match entry(doc, dict, b"DescendantFonts") {
@@ -370,6 +392,16 @@ fn composite(doc: &Document, dict: &Dictionary, font: &mut Font) {
         font.unsupported = Some("no descendant font");
         return;
     };
+    let registry = entry(doc, descendant, b"CIDSystemInfo").and_then(|o| o.as_dict().ok());
+    let property = |key: &[u8]| {
+        let obj = entry(doc, registry?, key)?;
+        std::str::from_utf8(obj.as_str().ok()?).ok()
+    };
+    let inferred = font.encoding.as_ref().map(|e| e.collection.as_str()).filter(|s| !s.is_empty());
+    let collection = inferred.or_else(|| {
+        if property(b"Registry")? == "Adobe" { property(b"Ordering") } else { None }
+    });
+    font.collection = collection.and_then(cmap::Unicode::for_collection);
     font.default_width = entry(doc, descendant, b"DW").map(|dw| whole(number(dw))).unwrap_or(1000.0);
     if let Some(Object::Array(list)) = entry(doc, descendant, b"W") {
         let items: Vec<&Object> = list.iter().map(|item| deref(doc, item).unwrap_or(item)).collect();
@@ -464,14 +496,15 @@ fn parse_cmap(bytes: &[u8]) -> HashMap<u32, Vec<u32>> {
                     let (low, high) = (code(low), code(high));
                     match tokens.get(at + 2) {
                         Some(Token::Hex(dest)) => {
-                            for (offset, cp) in (low..=high.min(low + 70_000)).enumerate() {
+                            for (offset, cp) in (low..=high.min(low.saturating_add(70_000))).enumerate() {
                                 found.insert(cp, text_of(dest, offset as u32));
                             }
                             at += 3;
                         }
                         Some(Token::List(list)) => {
                             for (offset, dest) in list.iter().enumerate() {
-                                found.insert(low + offset as u32, text_of(dest, 0));
+                                let Some(cp) = low.checked_add(offset as u32).filter(|n| *n <= high) else { break };
+                                found.insert(cp, text_of(dest, 0));
                             }
                             at += 3;
                         }

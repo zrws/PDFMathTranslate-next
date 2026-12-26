@@ -44,6 +44,15 @@ in this tree include the following.
   bounded. The optional runtime, model and font licenses are documented
   separately in [the distribution notices](../../../../build/RUST_NOTICES.md).
 
+The mixed-width Type 0 reader uses the Adobe CMaps under
+[LICENSE-ADOBE-CMAP](LICENSE-ADOBE-CMAP). Recreate the embedded data using
+`python3 build/rust-cmaps.py /usr/share/poppler/cMap` from the repository
+root with poppler-data 0.4.12. The only inputs are the Adobe cMap files
+and the encoding names in the historical asset manifest. The 144 named maps
+plus Identity-H and Identity-V cover that manifest. Five Unicode collections
+allow text extraction without explicit ToUnicode streams. Vertical writing
+remains in the original language, consistent with BabelDOC 0.6.2.
+
 Do not apply the historical preview patch to this source. Review changes to
 the shared PDF reader against the vendor tests and the application tests in
 [tests/native](../../../../tests/native) before replacing this revision.

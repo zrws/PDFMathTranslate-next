@@ -123,9 +123,10 @@ def rust_licenses(app, target, packages):
     dest.mkdir(exist_ok=True)
     copy(REPO / "source/LICENSE", app / "LICENSE")
     copy(BUILD / "RUST_NOTICES.md", app / "THIRD_PARTY_NOTICES.md")
+    copy(BUILD / "rust-quickstart.txt", app / "START-HERE.txt")
     copy(HOST / "Cargo.lock", dest / "Cargo.lock")
     copy(runtime.LOCK, dest / runtime.LOCK.name)
-    for filename in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "UPSTREAM.md"):
+    for filename in ("LICENSE-MIT", "LICENSE-APACHE", "LICENSE-ADOBE-CMAP", "NOTICE", "UPSTREAM.md"):
         copy(HOST / "vendor/brayer" / filename, dest / "brayer" / filename)
     # Licenses also travel with the small package: the application can install
     # the locked resources on demand at first use.
@@ -315,7 +316,8 @@ def stage(args):
             report["resources"] = stage_assets(app, args.assets, args.ocr)
         write_report(app / "version.json", {
             "version": version, "channel": "stable" if args.stable else "preview",
-            "source": f"{REPOSITORY}/tree/{commit}" if commit else REPOSITORY, "modified": dirty,
+            "source": f"{REPOSITORY}/tree/{commit}" if commit and args.stable else REPOSITORY,
+            "commit": commit, "modified": dirty,
         })
         if not args.installed:
             (app / "portable.marker").touch()

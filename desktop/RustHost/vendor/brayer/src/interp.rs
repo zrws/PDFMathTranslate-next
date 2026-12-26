@@ -133,6 +133,9 @@ pub struct Glyph {
     pub blank: bool,
     /// its advance in ems, as MuPDF's whole-thousandths widths give it
     pub advance: f32,
+    /// WMode 1 text advances along the second matrix axis, while the ink
+    /// box and font program still use the ordinary horizontal width.
+    pub vertical_advance: Option<f32>,
     /// text rendering mode (`Tr`) it is drawn in
     pub render: i64,
     /// its colour as an ARGB integer: the fill's, or the stroke's when only stroked, 0 when not drawn
@@ -1003,7 +1006,12 @@ impl<'a> Tracer<'a> {
                                 },
                                 Arg::Num(v) => {
                                     // MuPDF's `pdf_show_space`
-                                    tm = pre_translate(&tm, -(*v as f32) * state.size * 0.001 * state.scale, 0.0);
+                                    let delta = -(*v as f32) * state.size * 0.001;
+                                    tm = if state.font.as_ref().is_some_and(|font| font.vertical) {
+                                        pre_translate(&tm, 0.0, delta)
+                                    } else {
+                                        pre_translate(&tm, delta * state.scale, 0.0)
+                                    };
                                     kept.push(Piece::Gap(*v));
                                 }
                                 _ => {}
@@ -1506,15 +1514,36 @@ impl<'a> Tracer<'a> {
         let mut kept: Vec<u8> = Vec::new();
         let mut gap = 0.0;
         let mut gone = false;
-        for chunk in bytes.chunks(font.code_len) {
-            let code = chunk.iter().fold(0u32, |all, byte| all << 8 | u32::from(*byte));
+        for (chunk, raw, code) in font.codes(bytes) {
             let (width, guessed) = font.width(code);
             // `pdf_tos_make_trm`, then the device's matrix
             let local = then(&[state.size * state.scale, 0.0, 0.0, state.size, 0.0, state.rise], tm);
+            let (local, vertical_advance) = if font.vertical {
+                let (w, vx, vy) = font.vertical_metrics(code, width as f32);
+                (pre_translate(&local, -vx * 0.001, -vy * 0.001), Some(w * 0.001))
+            } else {
+                (local, None)
+            };
             let place = then(&local, &state.ctm);
+            let advance = width as f32 * 0.001;
+            // A one-byte space also takes Tw in a variable-length CMap.
+            let space = if chunk.len() == 1 && raw == 32 {state.word_space} else {0.0};
+            let (moved, unit) = if let Some(dy) = vertical_advance {
+                let dy = dy * state.size + state.char_space + space;
+                *tm = pre_translate(tm, 0.0, dy);
+                (dy, state.size)
+            } else {
+                let dx = (advance * state.size + state.char_space) * state.scale;
+                *tm = pre_translate(tm, dx, 0.0);
+                let extra = space * state.scale;
+                if extra != 0.0 {
+                    *tm = pre_translate(tm, extra, 0.0);
+                }
+                (dx + extra, state.size * state.scale)
+            };
             if !hidden {
                 // an unknown character is the code itself: PyMuPDF asks MuPDF for that
-                let sequence: Vec<u32> = font.unicode(code).into_iter().map(|u| if u == REPLACEMENT { code } else { u }).collect();
+                let sequence: Vec<u32> = font.unicode_for(raw, code).into_iter().map(|u| if u == REPLACEMENT { raw } else { u }).collect();
                 let number = self.trace.glyphs.len();
                 let new_object = !self.object_open || self.object_mode != state.render;
                 if new_object {
@@ -1538,8 +1567,8 @@ impl<'a> Tracer<'a> {
                     // no embedded font stream is present; simple unembedded fonts fall back to raw code.
                     (code, font.code_len == 2, None)
                 };
-                let advance = width as f32 * 0.001;
                 self.trace.glyphs.push(Glyph {
+                    vertical_advance,
                     code: sequence[0],
                     extra: sequence[1..].to_vec(),
                     raw_code: code,
@@ -1573,15 +1602,6 @@ impl<'a> Tracer<'a> {
                 if guessed {
                     self.trace.guessed += 1;
                 }
-                let moved = (advance * state.size + state.char_space) * state.scale;
-                *tm = pre_translate(tm, moved, 0.0);
-                let mut moved = moved;
-                if font.code_len == 1 && code == 32 {
-                    // MuPDF moves for the word space as a step of its own, after the glyph
-                    let space = state.word_space * state.scale;
-                    *tm = pre_translate(tm, space, 0.0);
-                    moved += space;
-                }
                 let wanted_drop = self.plan.drop_glyphs.contains(&number);
                 let mut should_drop = can_rewrite && wanted_drop;
                 if wanted_drop && !can_rewrite {
@@ -1613,7 +1633,6 @@ impl<'a> Tracer<'a> {
                         items.push(Piece::Text(std::mem::take(&mut kept)));
                     }
                     // TJ's number moves the pen by -n/1000 of the font size, times the scale
-                    let unit = state.size * state.scale;
                     let delta = if unit.is_finite() && unit != 0.0 && moved.is_finite() {
                         let d = f64::from(-moved / unit * 1000.0);
                         if d.is_finite() { d } else { 0.0 }
@@ -1627,13 +1646,6 @@ impl<'a> Tracer<'a> {
                         gap = 0.0;
                     }
                     kept.extend_from_slice(chunk);
-                }
-            } else {
-                // Hidden OC still advances the text matrix cleanly.
-                let moved = (width as f32 * 0.001 * state.size + state.char_space) * state.scale;
-                *tm = pre_translate(tm, moved, 0.0);
-                if font.code_len == 1 && code == 32 {
-                    *tm = pre_translate(tm, state.word_space * state.scale, 0.0);
                 }
             }
         }
