@@ -35,6 +35,12 @@ CLUSTERS = {
         ((370, 151, 400, 154), "q→1"),
     ],
     ("0302270", 10): [((377, 595, 411, 598), "|k|≥0")],
+    # CMEX summation glyphs have no Unicode on these pages. The glyph
+    # ID below is essential for distinguishing them from other operators.
+    ("0302270", 11): [
+        ((124, 459, 172, 480), "\ufffdi≤l<jml"),
+        ((311, 460, 393, 474), "q−(|k|2)+r\ufffdri=1(ki2)"),
+    ],
     ("0302270", 12): [
         ((377, 529, 400, 533), "r>1"),
         ((184, 541, 264, 545), "max(|az|,|b|)≥1"),
@@ -43,15 +49,21 @@ CLUSTERS = {
         ((125, 581, 201, 585), "max(|az|,|b|)≥1"),
         ((225, 581, 251, 585), "r≥1"),
     ],
+    ("9902004", 12): [
+        ((184, 121, 246, 126), "detMn(a,b)"),
+        ((425, 121, 490, 127), "detMn−1(.)"),
+        ((68, 131, 130, 140), "detMn−2(.)"),
+    ],
+    ("9902004", 59): [((68, 112, 144, 130), "\ufffdn≥0Λn(B)tn")],
 }
 
 
 def glyphs(page, start):
     for span in page.get_texttrace():
         font = span["font"].split("+")[-1]
-        for code, _, (x, y), _ in span["chars"]:
+        for code, gid, (x, y), _ in span["chars"]:
             if x >= start and not chr(code).isspace():
-                yield (font, chr(code)), x - start, y, span["size"]
+                yield (font, chr(code), gid), x - start, y, span["size"]
 
 
 def placement(group, locations):
