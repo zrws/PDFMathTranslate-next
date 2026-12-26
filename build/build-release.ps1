@@ -13,6 +13,7 @@ param(
     [string]$Assets,
     [string]$Ocr,
     [switch]$AppLocalCrt,
+    [switch]$IncludeSource,
     [string]$DotnetExe,
     [string]$UvExe,
     [string]$PythonRoot,
@@ -40,7 +41,7 @@ if (!$LegacyWebView -and !$LegacyWpf) {
         }
     }
     $native = @{ CacheRoot=$CacheRoot; RuntimeRoot=$RuntimeRoot; Assets=$Assets; Ocr=$Ocr
-                 AppLocalCrt=$AppLocalCrt; Offline=$Offline; Stable=($Channel -eq 'stable') }
+                 AppLocalCrt=$AppLocalCrt; IncludeSource=$IncludeSource; Offline=$Offline; Stable=($Channel -eq 'stable') }
     if (!$SkipInstaller) {
         if (!$IsccExe) {
             $iscc = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
@@ -67,6 +68,7 @@ if (!$LegacyWebView -and !$LegacyWpf) {
     & (Join-Path $PSScriptRoot 'build-rust.ps1') @native
     return
 }
+if ($IncludeSource) { throw '-IncludeSource requires the Rust target.' }
 if ($LegacyWpf) {
     $native=@{DotnetExe=$DotnetExe;UvExe=$UvExe;PythonRoot=$PythonRoot;IsccExe=$IsccExe;SkipInstaller=$SkipInstaller;Offline=$Offline;Channel=$Channel}
     if($Version){$native.Version=$Version}

@@ -6,6 +6,7 @@ param(
     [string]$Assets,
     [string]$Ocr,
     [switch]$AppLocalCrt,
+    [switch]$IncludeSource,
     [switch]$Offline,
     [switch]$ReuseWebModules
 )

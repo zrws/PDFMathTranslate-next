@@ -16,12 +16,13 @@ try {
     Set-Content -LiteralPath (Join-Path $hostDir.FullName 'Cargo.toml') -Value 'version = "2.11.0"'
     $stub = @'
 param([string]$CacheRoot,[string]$RuntimeRoot,[string]$Assets,[string]$Ocr,[string]$Iscc,
-      [switch]$AppLocalCrt,[switch]$Stable,[switch]$Offline,[switch]$ReuseWebModules)
+      [switch]$AppLocalCrt,[switch]$IncludeSource,[switch]$Stable,[switch]$Offline,[switch]$ReuseWebModules)
 [pscustomobject]@{
     Native=$true
     Stable=$Stable.IsPresent
     Offline=$Offline.IsPresent
     AppLocalCrt=$AppLocalCrt.IsPresent
+    IncludeSource=$IncludeSource.IsPresent
     Compiler=$Iscc
     Assets=$Assets
     Ocr=$Ocr
@@ -49,10 +50,11 @@ param([string]$CacheRoot,[string]$RuntimeRoot,[string]$Assets,[string]$Ocr,[stri
         $opts[$name] = if ($name -in 'CleanDist','IncludeLegacyGui') { $true } else { 'unused' }
         Assert-ReleaseRejected $opts "-$name"
     }
-    $zip = & $release -SkipInstaller -Version '2.11.0' -Offline -DotnetExe '' -CleanDist:$false -IncludeLegacyGui:$false
-    if (!$zip.Native -or $zip.Stable -or $zip.Compiler -or !$zip.Offline) { throw 'Preview ZIP options lost' }
-    $zip = & $portable -Assets 'path with space' -Ocr 'ocr 目录' -AppLocalCrt -ReuseWebModules
-    if (!$zip.Native -or !$zip.AppLocalCrt -or !$zip.WebModules -or $zip.Assets -ne 'path with space' -or $zip.Ocr -ne 'ocr 目录') {
+    Assert-ReleaseRejected @{IncludeSource=$true;LegacyWpf=$true} '-IncludeSource'
+    $zip = & $release -SkipInstaller -IncludeSource -Version '2.11.0' -Offline -DotnetExe '' -CleanDist:$false -IncludeLegacyGui:$false
+    if (!$zip.Native -or $zip.Stable -or $zip.Compiler -or !$zip.IncludeSource -or !$zip.Offline) { throw 'Preview ZIP options lost' }
+    $zip = & $portable -Assets 'path with space' -Ocr 'ocr 目录' -AppLocalCrt -IncludeSource -ReuseWebModules
+    if (!$zip.Native -or !$zip.AppLocalCrt -or !$zip.IncludeSource -or !$zip.WebModules -or $zip.Assets -ne 'path with space' -or $zip.Ocr -ne 'ocr 目录') {
         throw 'Portable entry did not use the native builder with the specified offline assets'
     }
     $six = Join-Path $env:LOCALAPPDATA 'Programs/Inno Setup 6/ISCC.exe'

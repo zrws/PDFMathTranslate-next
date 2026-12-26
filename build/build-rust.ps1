@@ -7,6 +7,7 @@ param(
     [string]$Ocr,
     [string]$Iscc,
     [switch]$AppLocalCrt,
+    [switch]$IncludeSource,
     [switch]$Stable,
     [switch]$Offline,
     [switch]$ReuseWebModules
@@ -44,6 +45,7 @@ if (!((rustc -vV) -contains "host: $target")) {
     throw '需要 Rust GNU x64 主机工具链。请用 rustup toolchain install stable-x86_64-pc-windows-gnu --profile default 安装。'
 }
 $stageOptions = @()
+if ($IncludeSource) { $stageOptions += '--include-source' }
 if ($Stable) {
     if (git status --porcelain) { throw '正式版需要干净且已提交的源码。' }
     $prefix = 'rust-stable-'
