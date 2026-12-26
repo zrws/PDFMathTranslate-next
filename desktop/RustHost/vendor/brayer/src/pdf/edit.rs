@@ -1,5 +1,5 @@
 //! [INPUT]: depends on crate::interp::page_box and crate::pdf::{filter, Dictionary, Document, Object, ObjectId, PdfError, Stream}
-//! [OUTPUT]: page creation, layer-aware Grafter, merging, rotation baking and destination matrices, Form XObject stamping, and save_dual with MAX_DUAL_PAGES
+//! [OUTPUT]: page creation, layer-aware Grafter with a width-table index, merging, rotation baking and destination matrices, Form XObject stamping, and save_dual with MAX_DUAL_PAGES
 //! [POS]: structural PDF editing layer of src/pdf/; replaces PyMuPDF insert_pdf, remove_rotation, show_pdf_page, merge_pages, and save_dual
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
@@ -11,6 +11,8 @@ use crate::interp::page_box;
 use crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError, Stream, filter};
 
 mod optional_content;
+mod widths;
+pub use widths::FontWidthIndex;
 
 /// Default blank page width (A4 portrait in PDF points, matching PyMuPDF `new_page()`).
 pub const DEFAULT_PAGE_WIDTH: f32 = 595.0;

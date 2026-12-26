@@ -26,6 +26,7 @@ pub(super) struct Pages {
     turns: HashMap<usize, i64>,
     originals: Vec<ObjectId>,
     copy: Grafter,
+    widths: edit::FontWidthIndex,
     translated: Document,
     order: Vec<usize>,
     /// Zero-based position in the output, not the original document.
@@ -38,6 +39,7 @@ impl Pages {
         Self {
             originals: source.get_pages().into_values().collect(),
             copy: Grafter::new(&source),
+            widths: edit::FontWidthIndex::default(),
             source,
             turns,
             translated: Document::new(),
@@ -67,7 +69,7 @@ impl Pages {
     pub fn append(&mut self, numbers: &[usize], chunk: &Document) -> Result<()> {
         let ids = chunk.get_pages();
         ensure!(numbers.len() == ids.len(), "翻译后页数不一致");
-        let mut graft = Grafter::new(chunk);
+        let mut graft = self.widths.grafter(chunk, &self.translated);
         for (&num, id) in numbers.iter().zip(ids.into_values()) {
             self.fill_before(num)?;
             self.first.get_or_insert(self.order.len());
