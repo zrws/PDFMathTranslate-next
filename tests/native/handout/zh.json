@@ -1,0 +1,19 @@
+{
+  "MEASUREMENT SCIENCE": "测量科学",
+  "Reducing noise by averaging": "多次测量取平均，能降低多少噪声？",
+  "A temperature sensor gives a slightly different reading each time. How many readings do we need to cut the standard error in half?": "温度传感器每次给出的读数都略有不同。要把标准误减半，需要测量多少次？",
+  "A simple model": "建立模型",
+  "Let {v0} be the true temperature. We take {v1} independent readings with the same sensor. The noise has mean zero and standard deviation {v2}.": "设真实温度为 {v0}。用同一传感器独立测量 {v1} 次，假设噪声的均值为零，标准差为 {v2}。",
+  "The sample mean gives an unbiased estimate of the temperature. Independence allows us to add the variances when we calculate the standard error of the mean.": "样本均值是温度的无偏估计。各次测量相互独立，因此计算均值的标准误时，可以把各次测量的方差相加。",
+  "A numerical example": "算一个例子",
+  "Suppose the standard deviation of a single reading is {v0}. The table and the curve show how the uncertainty changes as we collect more data.": "假设单次读数的标准差为 {v0}。下表和右图显示，随着测量次数增加，均值的不确定度如何变化。",
+  "Readings": "测量次数",
+  "Standard error": "标准误",
+  "What the result means": "如何理解结果",
+  "To halve the standard error, we need four times as many readings. Increasing the sample size from 4 to 16 cuts the standard error from 1.2 to 0.6 degrees.": "要把标准误减半，测量次数就要增加到原来的四倍。例如，把测量次数从 4 次增加到 16 次，标准误会从 1.2 度降至 0.6 度。",
+  "Averaging cannot correct a calibration error. If the sensor always reads one degree too high, the average will also be one degree too high.": "取平均无法消除校准误差。传感器每次读数都偏高一度，平均值也会偏高一度。",
+  "Choosing a sample size": "确定样本量",
+  "A laboratory needs a standard error of at most {v0}. We can solve the equation for the number of readings needed to reach this target.": "某实验室要求标准误不超过 {v0}。求解下式，即可算出达到这一目标至少需要测量多少次。",
+  "Illustrative data": "示例数据",
+  "PDFMathTranslate": "PDFMathTranslate"
+}

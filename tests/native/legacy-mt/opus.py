@@ -20,7 +20,7 @@ class Opus:
     lang_out = "zh-CN"
     model = "opus-mt-en-zh"
 
-    def __init__(self):
+    def __init__(self, *, use_disk_cache=True):
         root = ROOT / "models"
         self.sp = sp.SentencePieceProcessor(
             model_proto=(root / "source.spm").read_bytes()
@@ -41,9 +41,9 @@ class Opus:
         self.state = [
             v.name for v in self.dec.get_inputs() if v.name.startswith("past_key")
         ]
-        self.log = ROOT / "sentences.jsonl"
+        self.log = ROOT / "sentences.jsonl" if use_disk_cache else None
         self.cache = {}
-        if self.log.exists():
+        if self.log and self.log.exists():
             for l in self.log.read_text(encoding="utf8").splitlines():
                 k, v = json.loads(l)
                 self.cache[k] = v
@@ -102,8 +102,9 @@ class Opus:
                 self.time += time.perf_counter() - t
                 self.calls += 1
                 self.cache[source] = val
-                with self.log.open("a", encoding="utf8") as f:
-                    f.write(json.dumps([source, val], ensure_ascii=False) + "\n")
+                if self.log:
+                    with self.log.open("a", encoding="utf8") as f:
+                        f.write(json.dumps([source, val], ensure_ascii=False) + "\n")
         return val
 
     def translate(self, text, **kw):

@@ -183,7 +183,7 @@ class CLI:
             ["--pool-max-workers=-3"],
             ["--term-pool-max-workers=-1"],
             ["--no-mono", "--no-dual"],
-            ["--max-pages-per-part=0"],
+            ["--max-pages-per-part=-1"],
             ["--non-formula-line-iou-threshold=-0.2"],
             ["--figure-table-protection-threshold=1.1"],
             ["--split-short-lines", "--short-line-split-factor=0.05"],
@@ -256,7 +256,7 @@ class CLI:
         cfg = self.root / "cli.toml"
         cfg.write_text(
             "google=true\n[translation]\nqps=1\nlang_out='ja'\n"
-            "[pdf]\nno_dual=true\npages='2'\n",
+            "[pdf]\nno_dual=true\npages='2'\nmax_pages_per_part=1\n",
             encoding="utf-8",
         )
         before = cfg.read_bytes()
@@ -304,6 +304,7 @@ class CLI:
                     "--lang-out",
                     "zh",
                     "--pages=1",
+                    "--max-pages-per-part=0",
                     "--only-include-translated-page",
                     "--pool-max-worker=2",
                     "--ignore-cache",
@@ -342,6 +343,11 @@ class CLI:
                 server.shutdown()
         events = [json.loads(line) for line in call.stdout.splitlines()]
         assert all(ev["type"] != "heartbeat" for ev in events)
+        assert all(
+            ev["total_parts"] == 1 and ev["part_index"] == 1
+            for ev in events
+            if ev["type"].startswith("progress_")
+        )
         terminal = [ev for ev in events if ev["type"] in ("error", "finish")]
         assert len(terminal) == 1 and terminal[0]["type"] == "finish"
         debug_dir = Path(terminal[0]["debug_dir"])

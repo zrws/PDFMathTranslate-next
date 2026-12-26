@@ -1,0 +1,90 @@
+% Original, self-contained fixture for PDF layout and translation. Build with pdfLaTeX.
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=22mm,top=21mm,bottom=19mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amsfonts,booktabs,tikz}
+\input glyphtounicode
+\pdfgentounicode=1
+\pdfinfo{/Title (The effect of averaging on measurement noise) /Subject (Original numerical example for PDF translation)}
+\pagestyle{empty}
+\definecolor{ink}{HTML}{162F43}
+\definecolor{teal}{HTML}{006D69}
+\definecolor{hint}{HTML}{435B68}
+\definecolor{hair}{HTML}{BDCFD0}
+\definecolor{point}{HTML}{BF5330}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\color{ink}
+\newcommand\heading[1]{\par\addvspace{18pt}{\sffamily\bfseries\fontsize{16}{19}\selectfont\color{teal}#1\par}\vspace{5pt}}
+\begin{document}
+{\sffamily\bfseries\small\color{teal} MEASUREMENT SCIENCE\hfill 01\par}
+\vspace{5pt}
+{\color{teal}\hrule height 1.4pt}
+\vspace{17pt}
+{\sffamily\bfseries\fontsize{26}{31}\selectfont Reducing noise by averaging\par}
+\vspace{8pt}
+{\large\color{hint}A temperature sensor gives a slightly different reading each time. How many readings do we need to cut the standard error in half?\par}
+\heading{A simple model}
+Let $\mu$ be the true temperature. We take $n$ independent readings with the same sensor. The noise has mean zero and standard deviation $\sigma$.
+\begin{equation}
+  X_i=\mu+\varepsilon_i, \qquad
+  \mathbb{E}[\varepsilon_i]=0, \qquad
+  \mathrm{Var}(\varepsilon_i)=\sigma^2 .
+\end{equation}
+The sample mean gives an unbiased estimate of the temperature. Independence allows us to add the variances when we calculate the standard error of the mean.
+\begin{equation}
+  \overline X_n=\frac{1}{n}\sum_{i=1}^{n}X_i,\qquad
+  \mathrm{SE}(\overline X_n)=
+        \sqrt{\frac{1}{n^2}\sum_{i=1}^{n}\sigma^2}
+        =\frac{\sigma}{\sqrt n}.
+\end{equation}
+\heading{A numerical example}
+Suppose the standard deviation of a single reading is $2.4\,^{\circ}\mathrm{C}$. The table and the curve show how the uncertainty changes as we collect more data.
+\par\vspace{13pt}
+\noindent
+\begin{minipage}[c]{0.46\linewidth}
+\centering
+\renewcommand{\arraystretch}{1.28}
+\setlength\tabcolsep{8pt}
+\begin{tabular*}{.99\linewidth}{@{\extracolsep{\fill}}rr}
+\toprule
+\textsf{\textbf{Readings}} & \textsf{\textbf{Standard error}}\\
+\midrule
+$1$ & $2.40\,^{\circ}\mathrm{C}$ \\
+$4$ & $1.20\,^{\circ}\mathrm{C}$ \\
+$16$ & $0.60\,^{\circ}\mathrm{C}$ \\
+$64$ & $0.30\,^{\circ}\mathrm{C}$ \\
+\bottomrule
+\end{tabular*}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.5\linewidth}
+\centering
+\begin{tikzpicture}[x=0.104cm,y=1.34cm,font=\sffamily\small,text=hint]
+\foreach \n in {0,0.6,1.2,1.8,2.4} {
+    \draw[hair,line width=.4pt] (0,\n)--(64,\n);
+    \node[anchor=east] at (0,\n) {\n};
+}
+\foreach \n in {0,16,32,48,64} {
+    \node[anchor=north] at (\n,0) {\n};
+}
+\draw[hint,line width=.6pt](0,2.5)--(0,0)--(64,0);
+\draw[teal,line width=1.6pt,domain=1:64,samples=100] plot (\x,{2.4/sqrt(\x)});
+\foreach \n in {1,4,16,64} {\fill[point] (\n,{2.4/sqrt(\n)}) circle(2.1pt);}
+\node[anchor=south east,text=teal] at (64,1.4) {$2.4/\sqrt{n}$};
+\node[anchor=north] at (32,-.40) {$n$};
+\end{tikzpicture}
+\end{minipage}
+\heading{What the result means}
+To halve the standard error, we need four times as many readings. Increasing the sample size from 4 to 16 cuts the standard error from 1.2 to 0.6 degrees.
+\par\vspace{7pt}
+Averaging cannot correct a calibration error. If the sensor always reads one degree too high, the average will also be one degree too high.
+\heading{Choosing a sample size}
+A laboratory needs a standard error of at most $0.4\,^{\circ}\mathrm{C}$. We can solve the equation for the number of readings needed to reach this target.
+\begin{equation}
+ n \geq \left( \frac{2.4}{0.4} \right)^2=36 .
+\end{equation}
+\vfill
+{\color{hair}\hrule height .7pt}
+\vspace{7pt}
+{\sffamily\small\color{hint}Illustrative data\hfill PDFMathTranslate\par}
+\end{document}

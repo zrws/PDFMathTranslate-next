@@ -1,0 +1,219 @@
+"""Compare cold runs produced by rust-service-bench.py, including split runs.
+
+Use a direct worker invocation on each platform. The worker and model adapter
+are separate processes. RSS sums can include shared-library pages more than
+once. Keep the concurrent sampled sum separate from each system high-water mark.
+"""
+
+import argparse
+import json
+import re
+from html import escape
+from pathlib import Path
+
+
+def rows(paths):
+    for path in paths:
+        if path.is_dir():
+            path = path / "results.json"
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, list):
+            raise TypeError(f"Expected the full results.json in {path}")
+        yield from data
+
+
+def positive(row, key):
+    n = row[key]
+    if type(n) is not int or n <= 0:
+        raise ValueError(f"Missing positive measurement for {key}")
+    return n
+
+
+def validate(row):
+    if row["worker"] not in {"rust", "python"}:
+        raise ValueError("Unknown worker")
+    if not re.fullmatch(r"[a-f0-9]{64}", row["sha256"]):
+        raise ValueError("Input hash missing")
+    if (
+        row["engine_cache"]
+        or row["wine"]
+        or row.get("replay_opus")
+        or not row["isolated_adapter"]
+    ):
+        raise ValueError("Expected uncached native workers with a fresh adapter")
+    if row["provider"] == "opus":
+        positive(row, "inference_calls")
+    elif row["provider"] != "fixture":
+        raise ValueError("Unidentified benchmark adapter")
+    for key in ("worker_peak_rss", "worker_high_water_rss", "output_bytes", "requests"):
+        positive(row, key)
+    if positive(row, "worker_plus_adapter_peak_rss") < row["worker_peak_rss"]:
+        raise ValueError("Combined RSS cannot be lower than the concurrent worker RSS")
+    if (
+        row["disconnected"]
+        or row["leaked_placeholder_pages"]
+        or positive(row, "pages") != row["pages_with_chinese"]
+        or row.get("skipped_scans", 0)
+        or row.get("unplaced_lines", 0)
+    ):
+        raise ValueError(f"Check translation and connection quality for {row['input']}")
+
+
+def comparison(before, after):
+    return {
+        "python_bytes": before,
+        "rust_bytes": after,
+        "saving_percent": round(100 * (1 - after / before), 2),
+    }
+
+
+def compare(data):
+    pairs = {}
+    for row in data:
+        validate(row)
+        key = row["provider"], row["sha256"]
+        group = pairs.setdefault(key, {})
+        if row["worker"] in group:
+            raise ValueError(f"Duplicate worker measurement for {row['input']}")
+        group[row["worker"]] = row
+    if not pairs:
+        raise ValueError("No measurements")
+    result = []
+    for (provider, digest), group in sorted(pairs.items()):
+        if set(group) != {"python", "rust"}:
+            raise ValueError(f"Unpaired {provider} run for {digest}")
+        a, b = group["python"], group["rust"]
+        for key in ("policy", "timeout_override", "pages", "input"):
+            if a[key] != b[key]:
+                raise ValueError(f"Different {key} for {a['input']}")
+        result.append(
+            {
+                "input": a["input"],
+                "sha256": digest,
+                "pages": a["pages"],
+                "provider": provider,
+                "policy": a["policy"],
+                **{
+                    k: comparison(a[k], b[k])
+                    for k in (
+                        "worker_high_water_rss",
+                        "worker_peak_rss",
+                        "worker_plus_adapter_peak_rss",
+                        "output_bytes",
+                    )
+                },
+            }
+        )
+    return sorted(result, key=lambda r: (r["provider"], r["input"]))
+
+
+def mib(n):
+    return f"{n / 2**20:,.1f}"
+
+
+def show(report):
+    print(
+        "| 测试 | 文件 | 页数 | Python 主进程 MiB | Rust 主进程 MiB | 主进程降幅 |"
+        " 进程树采样降幅 | 进程树含适配器采样降幅 |"
+    )
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for row in report:
+        m = row["worker_high_water_rss"]
+        tree = row["worker_peak_rss"]
+        combined = row["worker_plus_adapter_peak_rss"]
+        print(
+            f"| {row['provider']} | {row['input']} | {row['pages']} |"
+            f" {mib(m['python_bytes'])} | {mib(m['rust_bytes'])} |"
+            f" {m['saving_percent']:.1f}% | {tree['saving_percent']:.1f}% |"
+            f" {combined['saving_percent']:.1f}% |"
+        )
+
+
+def html_report(report):
+    """Render inert, offline HTML. Escaped filenames are the only input strings."""
+    sections = []
+    metrics = [
+        (
+            "worker_high_water_rss",
+            "工作进程峰值",
+            "由系统记录单个文档工作进程的驻留内存高水位。",
+        ),
+        (
+            "worker_peak_rss",
+            "工作进程与子进程",
+            "同时采样翻译进程和它启动的子进程，取最高合计值。共享页可能重复计入。",
+        ),
+        (
+            "worker_plus_adapter_peak_rss",
+            "文档进程树与本地翻译服务",
+            "同时计入单独提供译文的进程。运行 OPUS 时包含其模型和推理内存。共享页可能重复计入。",
+        ),
+    ]
+    scenarios = [
+        ("opus", "本地机器翻译", "使用 OPUS 英译中模型实译。"),
+        (
+            "fixture",
+            "固定译文对照",
+            "本地服务返回受控文本，用于观察排版与文档处理的内存。",
+        ),
+    ]
+    for idx, (field, title, note) in enumerate(metrics):
+        ceiling = max(
+            r[field][k] for r in report for k in ("python_bytes", "rust_bytes")
+        )
+        sections.append(f'<section class="m{idx}"><h2>{title}</h2><p>{note}</p>')
+        for provider, heading, detail in scenarios:
+            group = sorted(
+                (r for r in report if r["provider"] == provider),
+                key=lambda r: r["pages"],
+            )
+            if not group:
+                continue
+            sections.append(f"<article><h3>{heading}</h3><p>{detail}</p>")
+            for row in group:
+                record = row[field]
+                change = record["saving_percent"]
+                direction = "降低" if change > 0 else "增加" if change < 0 else "变化"
+                sections.append(
+                    f'<div class="case"><div><b>{escape(row["input"])} <span>· {row["pages"]} 页</span></b>'
+                    f"<strong>{direction} {abs(change):.1f}%</strong></div>"
+                )
+                for name in ("Python", "Rust"):
+                    value = record[name.lower() + "_bytes"]
+                    width = 100 * value / ceiling
+                    sections.append(
+                        f'<div class="bar">{name}<i aria-hidden="true"><b class="{name.lower()}" '
+                        f'style="width:{width:.4f}%"></b></i><output>{mib(value)} MiB</output></div>'
+                    )
+                sections.append("</div>")
+            sections.append("</article>")
+        sections.append("</section>")
+    template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
+    return template.replace("<!-- measurements -->", "\n".join(sections))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("runs", type=Path, nargs="+", help="A directory or results.json")
+    cli.add_argument("--json", type=Path)
+    cli.add_argument("--html", type=Path, help="Write a self-contained Chinese report")
+    cli.add_argument(
+        "--min-saving", type=float, help="Minimum per-document reduction in percent"
+    )
+    args = cli.parse_args()
+    report = compare(rows(args.runs))
+    show(report)
+    if args.json:
+        with args.json.open("x", encoding="utf8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    if args.html:
+        with args.html.open("x", encoding="utf-8") as f:
+            f.write(html_report(report))
+    if args.min_saving is not None:
+        for item in report:
+            for metric in ("worker_high_water_rss", "worker_peak_rss"):
+                if item[metric]["saving_percent"] < args.min_saving:
+                    raise SystemExit(
+                        f"Memory target missed on {item['input']} ({metric})"
+                    )

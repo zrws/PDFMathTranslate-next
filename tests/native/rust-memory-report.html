@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>PDFMathTranslate · 内存对照</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.58 system-ui,"Microsoft YaHei",sans-serif;color:#162844;background:#f5f7f9;--python:#697b94;--rust:#007765;--line:#dfe6ea}
+body{max-width:960px;padding:42px 28px;margin:auto}
+header{display:flex;align-items:center;gap:12px;letter-spacing:.035em;font-size:.9rem}
+header b{border-radius:9px;background:#123954;color:white;display:inline-grid;place-items:center;width:34px;height:34px;font:600 24px Georgia}
+h1{font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.25;letter-spacing:-.03em;margin:26px 0 6px}
+p{margin:8px 0;color:#415675}
+h2{font-size:1.2rem;margin:0}
+.select{display:flex;flex-wrap:wrap;gap:8px;margin:26px 0 16px}
+.select input{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+label{display:inline-flex;align-items:center;border:1px solid #c6d0df;border-radius:24px;padding:7px 16px;background:white;cursor:pointer;line-height:1.35;min-height:40px;font-size:.95rem}
+input:checked+label{background:#123954;border-color:#123954;color:white}
+input:focus-visible+label{outline:3px solid #0e8dcb;outline-offset:2px}
+main:has(#m0:checked) section:not(.m0),main:has(#m1:checked) section:not(.m1),main:has(#m2:checked) section:not(.m2){display:none}
+article{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px 26px;margin-top:18px}
+article h3{font-size:1.15rem;margin:0}
+article>p,footer{font-size:.9rem}
+.case{margin-top:20px;padding-top:18px;border-top:1px solid var(--line);break-inside:avoid}
+.case>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:12px;overflow-wrap:anywhere}
+.case span{font-size:.9rem;font-weight:400;color:#536786}
+strong{color:var(--rust);font-size:1.08rem;font-variant-numeric:tabular-nums}
+.bar{display:grid;grid-template-columns:60px 1fr minmax(88px,auto);align-items:center;gap:12px;margin-top:5px;font-size:.94rem}
+.bar i{display:block;background:#edf1f6;border-radius:3px}
+.bar i b{display:block;height:15px;border-radius:3px;background:var(--python)}
+.bar i b.rust{background:var(--rust)}
+.bar output{text-align:right;font-variant-numeric:tabular-nums}
+footer{margin:28px 0;border-top:1px solid var(--line);padding-top:15px}
+footer h2{font-size:1rem}
+@media(max-width:570px){body{padding:24px 14px}article{padding:18px 14px}.bar{gap:6px;font-size:.88rem;grid-template-columns:48px 1fr 82px}label{padding:7px 12px}.case>div:first-child{margin-bottom:8px}}
+@media print{body{background:white;padding:0;font-size:11pt}.select{display:none}main section{display:block!important}section+section{break-before:page}article{padding:12px 18px}.case{margin-top:9px;padding-top:7px}.bar i b{print-color-adjust:exact}footer{break-inside:avoid}}
+</style>
+<header><b>Σ</b>PDFMathTranslate · 本机测试</header>
+<h1>同一份论文，翻译需要多少内存？</h1>
+<p>原分支的 Python 文档流程与 Rust 原生流程逐份对照。选择统计范围，查看本地模型对总用量的影响。</p>
+<main>
+<div class="select" role="radiogroup" aria-label="统计范围">
+<input id="m0" name="scope" type="radio" checked><label for="m0">工作进程</label>
+<input id="m1" name="scope" type="radio"><label for="m1">含子进程</label>
+<input id="m2" name="scope" type="radio"><label for="m2">含子进程和翻译服务</label>
+</div>
+<!-- measurements -->
+</main>
+<footer>
+<h2>读数说明</h2>
+<p>单位为 MiB，1 MiB 等于 1,048,576 字节。每个统计范围内的柱长按同一比例绘制。降幅按同一输入的原版实测值计算。各范围存在重叠，不能相加。</p>
+<p>每次测量都为一个文档新建工作进程和本地翻译服务。测试关闭引擎缓存和跨文档译文回放，核对输入摘要、资源档位、页数、中文覆盖、占位符及接口异常。分段与模型请求数量可能不同。</p>
+<p>这些读数不包含桌面窗口、WebView2 或其他应用。实际用量取决于页内图片、OCR、字体、模型和运行环境。语义质量与公式还原需单独核对。</p>
+</footer>
+</html>

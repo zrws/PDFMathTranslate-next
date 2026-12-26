@@ -5,17 +5,40 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 KEY = "legacy-only-test-credential"
 CONFIG = ".config/pdf2zh/config.v3.toml"
 DOCUMENT = b"%PDF-1.7\nlegacy output for byte-for-byte migration test\n%%EOF\n"
+UPLOAD = "87654321__旧文献.pdf"
 
 
-def read_session(base, expected_language):
+def pdf():
+    """One blank, parseable page without a test-side PDF dependency."""
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj in (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>",
+    ):
+        offsets.append(len(data))
+        data.extend(f"{len(offsets)} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(data)
+    data.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for pos in offsets:
+        data.extend(f"{pos:010} 00000 n \n".encode())
+    data.extend(b"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n")
+    return bytes(data) + str(xref).encode() + b"\n%%EOF\n"
+
+
+def read_session(base, expected_language, home):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def get(route):
@@ -36,13 +59,47 @@ def read_session(base, expected_language):
     assert get("api/tasks/translated/download?kind=dual") == DOCUMENT
     queued = json.loads(get("api/tasks/queued"))
     assert queued["status"] == "failed" and not queued["outputs"]
+    assert queued["legacy_web"] and queued["has_source"]
+    assert queued["pages"] == "1" and queued["options"]["no_dual"]
+    assert "private-value" not in json.dumps(queued)
+    info = json.loads(get("api/tasks/queued/source"))
+    assert info == {"file_id": UPLOAD, "filename": "旧文献.pdf", "pages": 1, "size": len(pdf())}
+    assert get("api/tasks/queued/source-preview").startswith(b"\x89PNG")
+    csrf = re.search(rb'name="pdf2zh-csrf" content="([^"]+)"', get("")).group(1)
+    retry = urllib.request.Request(
+        base + "api/tasks/queued/retry",
+        data=b"{}",
+        headers={"Content-Type": "application/json", "X-PDF2ZH-CSRF": csrf.decode()},
+    )
+    try:
+        opener.open(retry, timeout=30)
+        raise AssertionError("a task without a trusted settings snapshot cannot retry")
+    except urllib.error.HTTPError as error:
+        assert error.code == 409 and "配置快照" in json.load(error)["detail"]
+    # A moved or changed private copy cannot silently become a new job.
+    uploaded = home / "work/uploads" / UPLOAD
+    contents = uploaded.read_bytes()
+    for replacement in (None, contents.replace(b"200 300", b"300 200")):
+        try:
+            if replacement is None:
+                uploaded.unlink()
+            else:
+                uploaded.write_bytes(replacement)
+            get("api/tasks/queued/source")
+            raise AssertionError("unverified upload accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        finally:
+            uploaded.write_bytes(contents)
+    assert json.loads(get("api/tasks/queued"))["status"] == "failed"
+    assert len(json.loads(get("api/tasks"))) == 2
 
 
-async def start(binary, root, env, *args, language):
+async def start(binary, root, env, *args, language="ja", inspect_package=None):
     child = await asyncio.create_subprocess_exec(
         str(binary),
         "--gui",
-        "--disable-config-auto-save",
+        *([] if inspect_package else ["--disable-config-auto-save"]),
         "--server-port=0",
         *args,
         env=env,
@@ -54,7 +111,10 @@ async def start(binary, root, env, *args, language):
         line = await asyncio.wait_for(child.stdout.readline(), timeout=60)
         url = re.search(rb"http://127\.0\.0\.1:\d+/", line)
         assert url and KEY.encode() not in line, "Web startup failed"
-        await asyncio.to_thread(read_session, url[0].decode(), language)
+        if inspect_package:
+            await asyncio.to_thread(inspect_package, url[0].decode())
+        else:
+            await asyncio.to_thread(read_session, url[0].decode(), language, Path(env["PDF2ZH_HOME"]))
     finally:
         if child.returncode is None:
             child.terminate()
@@ -64,6 +124,70 @@ async def start(binary, root, env, *args, language):
             child.kill()
             stdout, stderr = await child.communicate()
         assert KEY.encode() not in stdout + stderr
+
+
+async def verify_packaged(binary, root, env, legacy):
+    # Execute beside the old installation while the writable profile lives
+    # elsewhere. No legacy-root variable, launch working directory, or user
+    # profile may override how we locate the distribution's source archive.
+    home = root / "first-run"
+    env = dict(env, PDF2ZH_HOME=str(home))
+    del env["PDF2ZH_LEGACY_ROOT"]
+    exe = legacy / binary.name
+    try:
+        os.link(binary, exe)
+    except OSError:
+        shutil.copy2(binary, exe)
+    archive = legacy / "licenses/source.zip"
+    archive.parent.mkdir()
+    with zipfile.ZipFile(archive, "w") as source:
+        source.writestr("src/main.rs", "fn main() {}")
+    for wrong_root in (root, home):
+        fake = wrong_root / "licenses/source.zip"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"PK\x03\x04private")
+    original = (legacy / "home" / CONFIG).read_bytes()
+
+    def inspect(base):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(base, timeout=30) as page:
+            markup = page.read()
+        with opener.open(base + "api/settings", timeout=30) as response:
+            body = response.read()
+            assert KEY.encode() not in body
+            cfg = json.loads(body)
+        assert cfg["service"] == "OpenAI" and cfg["model"] == "archived-model"
+        assert cfg["api_key_set"] and cfg["config_auto_save"] and cfg["lang_out"] == "ja"
+        if archive.exists():
+            assert cfg["qps"] == 3
+            assert b'href="/source.zip" download="source.zip"' in markup
+            with opener.open(base + "source.zip", timeout=30) as response:
+                assert response.headers.get_content_type() == "application/zip"
+                assert response.headers.get_filename() == "source.zip"
+                assert int(response.headers["Content-Length"]) == archive.stat().st_size
+                assert response.read() == archive.read_bytes()
+            csrf = re.search(rb'name="pdf2zh-csrf" content="([^"]+)"', markup).group(1)
+            request = urllib.request.Request(
+                base + "api/settings", method="PUT", data=b'{"qps":2}',
+                headers={"X-PDF2ZH-CSRF": csrf.decode(), "Content-Type": "application/json"},
+            )
+            with opener.open(request, timeout=30) as reply:
+                assert json.load(reply)["api_key_set"]
+        else:
+            assert cfg["qps"] == 2
+            assert b"github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop" in markup
+            try:
+                opener.open(base + "source.zip", timeout=30)
+                raise AssertionError("must not expose another directory's ZIP")
+            except urllib.error.HTTPError as ex:
+                assert ex.code == 404
+
+    await start(exe, root, env, inspect_package=inspect)
+    archive.unlink()
+    await start(exe, root, env, inspect_package=inspect)
+    assert (legacy / "home" / CONFIG).read_bytes() == original
+    assert KEY.encode() not in (home / CONFIG).read_bytes()
+    print("Implicit first launch, saved channel, fixed source ZIP and fallback passed")
 
 
 async def verify(binary, root):
@@ -93,10 +217,19 @@ async def verify(binary, root):
         f"[openai_detail]\nopenai_api_key='{KEY}'\nopenai_model='archived-model'\n",
         encoding="utf-8",
     )
+    # Keep the executable outside the full-tree byte comparison below.
+    package = root / "distribution"
+    package_profile = package / "home" / CONFIG
+    package_profile.parent.mkdir(parents=True)
+    shutil.copyfile(profile, package_profile)
+    await verify_packaged(binary, root, env, package)
     old = legacy / "pdf2zh_files"
     output = old / "outputs/paper.pdf"
     output.parent.mkdir(parents=True)
     output.write_bytes(DOCUMENT)
+    source = old / "uploads" / UPLOAD
+    source.parent.mkdir()
+    source.write_bytes(pdf())
     tasks = old / "tasks.json"
     tasks.write_text(
         json.dumps(
@@ -108,7 +241,18 @@ async def verify(binary, root):
                         "status": "done",
                         "outputs": {"dual": str(output), "mono": str(profile)},
                     },
-                    {"id": "queued", "status": "queued"},
+                    {
+                        "id": "queued",
+                        "status": "queued",
+                        "filename": "旧文献.pdf",
+                        "file_path": str(source),
+                        "page_count": 1,
+                        "pages": "1",
+                        "created_at": 123.125,
+                        "error": "private-value",
+                        "message": "private-value",
+                        "options": {"no_dual": True, "api_key": "private-value"},
+                    },
                 ]
             }
         ),
@@ -127,8 +271,30 @@ async def verify(binary, root):
     assert history["imported"] == 2 and history["missing_outputs"] == 1
     assert (home / CONFIG).is_file()
     assert (home / "work/outputs/translated/paper.pdf").read_bytes() == DOCUMENT
+    assert (home / "work/uploads" / UPLOAD).read_bytes() == pdf()
+    # A prior native installation has already consumed a migration marker.
+    # Its backup includes a removed task. It must never recreate that task.
+    previous_state = home / "config/desktop-state.json"
+    state = json.loads(previous_state.read_bytes())
+    recovered = state["tasks"]["queued"]
+    assert "private-value" not in json.dumps(recovered)
+    recovered.pop("legacy_web")
+    recovered.update(file_path="", file_sha256="", options={})
+    previous_state.write_text(json.dumps(state), encoding="utf-8")
+    (home / "work/uploads" / UPLOAD).unlink()
+    (home / "work/uploads" / UPLOAD).with_suffix(".meta.json").unlink()
+    backup = home / "config/legacy-history-backup.json"
+    archive = json.loads(backup.read_bytes())
+    archive["tasks"].append({"id": "removed", "status": "cancelled", "filename": "no_longer_visible.pdf"})
+    backup.write_text(json.dumps(archive), encoding="utf-8")
+    await start(binary, root, env, language="ja")
+    assert originals() == before
+    assert (home / "work/uploads" / UPLOAD).read_bytes() == pdf()
+    state = json.loads(previous_state.read_bytes())
+    assert set(state["tasks"]) == {"translated", "queued"} and not state["keys"]
     profile.write_text("google=true\n", encoding="utf-8")
     output.write_bytes(b"changed original")
+    source.write_bytes(b"changed source")
     changed = originals()
     await start(binary, root, env, language="ja")
     assert originals() == changed
@@ -148,7 +314,7 @@ async def verify(binary, root):
     for file in home.rglob("*"):
         if file.is_file():
             assert KEY.encode() not in file.read_bytes(), file.name
-    print("First-run settings, protected credentials, history, restart and portable move passed")
+    print("Old profiles, safe source recovery and backfill, retry guard, restart and portable move passed")
 
 
 if __name__ == "__main__":
