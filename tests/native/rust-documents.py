@@ -213,6 +213,11 @@ class Adapter(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/bad-layout/inference":
+            assert not self.headers.get("Authorization")
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_error(503, "Unavailable " + KEY)
+            return
         assert self.headers["Authorization"] == "Bearer " + KEY
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = body["messages"][-1]["content"]
@@ -586,6 +591,34 @@ class Validate:
                 assert body.startswith(b"\x89PNG\r\n\x1a\n")
                 w, h = struct.unpack(">II", body[16:24])
                 assert abs(w - min(width, 1600)) <= 1 and 0 < h <= 2401, (w, h)
+
+    def layout_failures(self):
+        # The override points to an ordinary text file. Test an actual loader
+        # failure without touching the distributed library or exposing paths.
+        invalid = self.root / f"{KEY}.dll"
+        invalid.write_bytes(b"not a dynamic library")
+        original = self.env
+        self.env = {**original, "PDF2ZH_ORT_DYLIB": self.native(invalid)}
+        before = len(self.server.requests)
+        try:
+            self.run(
+                "bad-runtime",
+                error="Visual C++ x64"
+                if self.prefix or os.name == "nt"
+                else "ONNX Runtime",
+                pdf={"pages": "1"},
+            )
+        finally:
+            self.env = original
+        self.run(
+            "bad-layout",
+            error="远程版面分析失败",
+            pdf={"pages": "1"},
+            translation={
+                "rpc_doclayout": f"http://127.0.0.1:{self.server.server_port}/bad-layout"
+            },
+        )
+        assert len(self.server.requests) == before
 
     def documents(self):
         import pymupdf as pdf
@@ -1519,6 +1552,7 @@ def main():
                 )
                 return
             test.preview()
+            test.layout_failures()
             if args.client:
                 subprocess.run(
                     [

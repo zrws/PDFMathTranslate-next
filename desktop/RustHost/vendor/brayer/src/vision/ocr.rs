@@ -130,7 +130,7 @@ impl OcrEngine {
             .metadata()?
             .custom("character")
             .ok_or_else(|| {
-                VisionError(format!(
+                VisionError::Operation(format!(
                     "OCR recognition model '{}' is missing 'character' metadata",
                     rec_path.display()
                 ))
@@ -256,13 +256,13 @@ impl OcrEngine {
             } = &mut *guard;
             let outputs = session.run(ort::inputs![input_name.as_str() => &input_tensor])?;
             if outputs.len() == 0 {
-                return Err(VisionError(
+                return Err(VisionError::Operation(
                     "OCR det model returned no output tensors".to_string(),
                 ));
             }
             let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
             if shape.len() != 4 || shape[0] < 1 || shape[1] < 1 || shape[2] <= 0 || shape[3] <= 0 {
-                return Err(VisionError(format!(
+                return Err(VisionError::Operation(format!(
                     "unexpected OCR det output shape: {:?}",
                     &**shape
                 )));
@@ -271,9 +271,9 @@ impl OcrEngine {
             let det_w = shape[3] as usize;
             let needed = det_h
                 .checked_mul(det_w)
-                .ok_or_else(|| VisionError("OCR det output dimensions overflow".to_string()))?;
+                .ok_or_else(|| VisionError::Operation("OCR det output dimensions overflow".to_string()))?;
             if data.len() < needed {
-                return Err(VisionError(format!(
+                return Err(VisionError::Operation(format!(
                     "OCR det output length {} shorter than expected {}",
                     data.len(),
                     needed
@@ -382,13 +382,13 @@ impl OcrEngine {
                 } = &mut *guard;
                 let outputs = session.run(ort::inputs![input_name.as_str() => &input_tensor])?;
                 if outputs.len() == 0 {
-                    return Err(VisionError(
+                    return Err(VisionError::Operation(
                         "OCR cls model returned no output tensors".to_string(),
                     ));
                 }
                 let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
                 if shape.len() != 2 || shape[0] as usize != batch_len || shape[1] < 2 {
-                    return Err(VisionError(format!(
+                    return Err(VisionError::Operation(format!(
                         "unexpected OCR cls output shape: {:?}",
                         &**shape
                     )));
@@ -396,9 +396,9 @@ impl OcrEngine {
                 let num_classes = shape[1] as usize;
                 let needed = batch_len
                     .checked_mul(num_classes)
-                    .ok_or_else(|| VisionError("OCR cls output size overflow".to_string()))?;
+                    .ok_or_else(|| VisionError::Operation("OCR cls output size overflow".to_string()))?;
                 if data.len() < needed {
-                    return Err(VisionError(format!(
+                    return Err(VisionError::Operation(format!(
                         "OCR cls output length {} shorter than expected {}",
                         data.len(),
                         needed
@@ -484,14 +484,14 @@ impl OcrEngine {
                 } = &mut *guard;
                 let outputs = session.run(ort::inputs![input_name.as_str() => &input_tensor])?;
                 if outputs.len() == 0 {
-                    return Err(VisionError(
+                    return Err(VisionError::Operation(
                         "OCR rec model returned no output tensors".to_string(),
                     ));
                 }
                 let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
                 if shape.len() != 3 || shape[0] as usize != batch_len || shape[1] < 0 || shape[2] <= 0
                 {
-                    return Err(VisionError(format!(
+                    return Err(VisionError::Operation(format!(
                         "unexpected OCR rec output shape: {:?}",
                         &**shape
                     )));
@@ -500,12 +500,12 @@ impl OcrEngine {
                 let num_classes = shape[2] as usize;
                 let item_elems = time_steps
                     .checked_mul(num_classes)
-                    .ok_or_else(|| VisionError("OCR rec output item size overflow".to_string()))?;
+                    .ok_or_else(|| VisionError::Operation("OCR rec output item size overflow".to_string()))?;
                 let total_elems = batch_len
                     .checked_mul(item_elems)
-                    .ok_or_else(|| VisionError("OCR rec output total size overflow".to_string()))?;
+                    .ok_or_else(|| VisionError::Operation("OCR rec output total size overflow".to_string()))?;
                 if data.len() < total_elems {
-                    return Err(VisionError(format!(
+                    return Err(VisionError::Operation(format!(
                         "OCR rec output length {} shorter than expected {}",
                         data.len(),
                         total_elems
@@ -583,19 +583,19 @@ fn validate_image_view(view: ImageView<'_>) -> Result<(), VisionError> {
         .checked_mul(view.height)
         .and_then(|px| px.checked_mul(3))
         .ok_or_else(|| {
-            VisionError(format!(
+            VisionError::Operation(format!(
                 "image dimensions overflow: {}x{}",
                 view.width, view.height
             ))
         })?;
     if view.width == 0 || view.height == 0 {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "image dimensions must be positive: {}x{}",
             view.width, view.height
         )));
     }
     if view.data.len() != expected {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "image byte length {} does not match {}x{}x3 ({expected})",
             view.data.len(),
             view.width,
@@ -610,9 +610,9 @@ fn check_tensor_budget(n: usize, c: usize, h: usize, w: usize) -> Result<(), Vis
         .checked_mul(c)
         .and_then(|v| v.checked_mul(h))
         .and_then(|v| v.checked_mul(w))
-        .ok_or_else(|| VisionError(format!("tensor shape overflows usize: [{n}, {c}, {h}, {w}]")))?;
+        .ok_or_else(|| VisionError::Operation(format!("tensor shape overflows usize: [{n}, {c}, {h}, {w}]")))?;
     if elems > MAX_TENSOR_ELEMENTS {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "tensor shape [{n}, {c}, {h}, {w}] ({elems} elements) exceeds safety limit"
         )));
     }
@@ -687,7 +687,7 @@ fn apply_vertical_padding(
     let out_h = view
         .height
         .checked_add(pad_h.saturating_mul(2))
-        .ok_or_else(|| VisionError("vertical padding height overflow".to_string()))?;
+        .ok_or_else(|| VisionError::Operation("vertical padding height overflow".to_string()))?;
     check_tensor_budget(1, 3, out_h, view.width)?;
     let padded = img::copy_make_border_constant(view, pad_h, pad_h, 0, 0, [0, 0, 0]);
     Ok((Some(padded), pad_h))

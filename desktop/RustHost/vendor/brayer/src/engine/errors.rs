@@ -183,7 +183,13 @@ impl From<crate::render::RenderError> for BridgeError {
 
 impl From<crate::vision::VisionError> for BridgeError {
     fn from(e: crate::vision::VisionError) -> Self {
-        Self::Engine(EngineError::new("VisionError", e.to_string()))
+        use crate::vision::VisionError;
+        let (kind, message) = match e {
+            VisionError::RuntimeLoad(m) => ("RuntimeLoadError", m),
+            VisionError::RemoteLayout(m) => ("RemoteLayoutError", m),
+            VisionError::Operation(m) => ("VisionError", m),
+        };
+        Self::Engine(EngineError::new(kind, message))
     }
 }
 

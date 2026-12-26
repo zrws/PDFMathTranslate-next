@@ -34,7 +34,7 @@ pub struct LayoutRpc {
 
 impl LayoutRpc {
     pub fn new(host: &str) -> Result<Self, VisionError> {
-        let invalid = || VisionError("请填写有效的版面分析服务地址。".into());
+        let invalid = || VisionError::RemoteLayout("请填写有效的版面分析服务地址。".into());
         let raw = host.trim().trim_end_matches('/');
         let mut url = Url::parse(raw).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https")
@@ -89,7 +89,7 @@ impl LayoutRpc {
         cancel: &AtomicBool,
     ) -> Result<Vec<LayoutBox>, VisionError> {
         if !conf_thresh.is_finite() {
-            return Err(VisionError("版面检测置信度无效。".into()));
+            return Err(VisionError::RemoteLayout("版面检测置信度无效。".into()));
         }
         check(cancel)?;
         let shape = (rgb.height, rgb.width);
@@ -121,18 +121,18 @@ impl LayoutRpc {
 
 fn check(cancel: &AtomicBool) -> Result<(), VisionError> {
     if cancel.load(Ordering::Relaxed) {
-        Err(VisionError("版面分析已取消。".into()))
+        Err(VisionError::RemoteLayout("版面分析已取消。".into()))
     } else {
         Ok(())
     }
 }
 
 fn network() -> VisionError {
-    VisionError("无法连接版面分析服务，或服务响应超时。".into())
+    VisionError::RemoteLayout("无法连接版面分析服务，或服务响应超时。".into())
 }
 
 fn invalid_reply() -> VisionError {
-    VisionError("版面分析服务未返回有效的 MessagePack 检测结果。".into())
+    VisionError::RemoteLayout("版面分析服务未返回有效的 MessagePack 检测结果。".into())
 }
 
 #[derive(Serialize)]
@@ -174,12 +174,12 @@ fn encode(rgb: ImageView<'_>) -> Result<Vec<u8>, VisionError> {
     encoder.set_sampling_factor(SamplingFactor::F_2_2);
     encoder
         .encode(pixels, EDGE as u16, EDGE as u16, ColorType::Rgb)
-        .map_err(|_| VisionError("无法编码版面分析图像。".into()))?;
+        .map_err(|_| VisionError::RemoteLayout("无法编码版面分析图像。".into()))?;
     rmp_serde::to_vec_named(&Payload {
         image: [Bytes::new(&jpeg)],
         imgsz: EDGE,
     })
-    .map_err(|_| VisionError("无法编码版面分析请求。".into()))
+    .map_err(|_| VisionError::RemoteLayout("无法编码版面分析请求。".into()))
 }
 
 async fn fetch(request: RequestBuilder) -> Result<Vec<u8>, VisionError> {
@@ -199,7 +199,7 @@ async fn fetch(request: RequestBuilder) -> Result<Vec<u8>, VisionError> {
             if attempt < 2 && matches!(status, 408 | 429 | 500..=599) {
                 continue;
             }
-            return Err(VisionError(format!("版面分析服务返回 HTTP {status}。")));
+            return Err(VisionError::RemoteLayout(format!("版面分析服务返回 HTTP {status}。")));
         }
         if response
             .content_length()
@@ -463,7 +463,7 @@ mod tests {
         });
         let pixels = vec![255; 200 * 400 * 3];
         let err = rpc.predict(page(&pixels), 0.5, &cancel).unwrap_err();
-        assert!(err.0.contains("取消"));
+        assert!(err.to_string().contains("取消"));
         server.join().unwrap();
     }
 }

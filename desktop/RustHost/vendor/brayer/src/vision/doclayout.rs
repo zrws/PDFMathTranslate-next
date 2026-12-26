@@ -186,7 +186,7 @@ impl LayoutModel {
     ) -> Result<Vec<LayoutBox>, VisionError> {
         validate_image_view(rgb)?;
         if !conf_thresh.is_finite() {
-            return Err(VisionError(format!(
+            return Err(VisionError::Operation(format!(
                 "invalid confidence threshold: {conf_thresh}"
             )));
         }
@@ -366,7 +366,7 @@ where
         Ok(val) => Ok(val),
         Err(first_err) if *on_gpu => {
             let cpu_session = rebuild_cpu().map_err(|rebuild_err| {
-                VisionError(format!(
+                VisionError::Operation(format!(
                     "DirectML run failed ({first_err}) and CPU fallback failed ({rebuild_err})"
                 ))
             })?;
@@ -420,13 +420,13 @@ fn run_session_once(
     } = inner;
     let outputs = session.run(ort::inputs![input_name.as_str() => input_tensor])?;
     if outputs.len() == 0 {
-        return Err(VisionError(
+        return Err(VisionError::Operation(
             "DocLayout model returned no output tensors".to_string(),
         ));
     }
     let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
     if shape.len() != 3 || shape[0] < 1 || shape[1] < 0 || shape[2] < 6 {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "unexpected DocLayout output tensor shape: {:?}",
             &**shape
         )));
@@ -436,9 +436,9 @@ fn run_session_once(
     let cols = shape[2] as usize;
     let required = num_boxes
         .checked_mul(cols)
-        .ok_or_else(|| VisionError("DocLayout output tensor size overflow".to_string()))?;
+        .ok_or_else(|| VisionError::Operation("DocLayout output tensor size overflow".to_string()))?;
     if data.len() < required {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "DocLayout output data length {} shorter than expected {}",
             data.len(),
             required
@@ -470,19 +470,19 @@ fn validate_image_view(view: ImageView<'_>) -> Result<(), VisionError> {
         .checked_mul(view.height)
         .and_then(|px| px.checked_mul(3))
         .ok_or_else(|| {
-            VisionError(format!(
+            VisionError::Operation(format!(
                 "image dimensions overflow: {}x{}",
                 view.width, view.height
             ))
         })?;
     if view.width == 0 || view.height == 0 {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "image dimensions must be positive: {}x{}",
             view.width, view.height
         )));
     }
     if view.data.len() != expected {
-        return Err(VisionError(format!(
+        return Err(VisionError::Operation(format!(
             "image byte length {} does not match {}x{}x3 ({expected})",
             view.data.len(),
             view.width,
@@ -778,7 +778,7 @@ mod tests {
             |s| {
                 s.runs += 1;
                 if s.fail {
-                    Err(VisionError("DXGI_ERROR_DEVICE_REMOVED".to_string()))
+                    Err(VisionError::Operation("DXGI_ERROR_DEVICE_REMOVED".to_string()))
                 } else {
                     Ok(s.provider)
                 }
@@ -805,7 +805,7 @@ mod tests {
             |s| {
                 s.runs += 1;
                 if s.fail {
-                    Err(VisionError("DXGI_ERROR_DEVICE_REMOVED".to_string()))
+                    Err(VisionError::Operation("DXGI_ERROR_DEVICE_REMOVED".to_string()))
                 } else {
                     Ok(s.provider)
                 }
@@ -849,7 +849,7 @@ mod tests {
             |s| {
                 s.runs += 1;
                 if s.fail {
-                    Err(VisionError("cpu runtime error".to_string()))
+                    Err(VisionError::Operation("cpu runtime error".to_string()))
                 } else {
                     Ok(s.provider)
                 }
@@ -860,7 +860,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.0.contains("cpu runtime error"));
+        assert!(err.to_string().contains("cpu runtime error"));
         assert_eq!(rebuilds, 1);
     }
 

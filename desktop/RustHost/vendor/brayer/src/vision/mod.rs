@@ -27,11 +27,18 @@ use sha2::{Digest, Sha256};
 // ============================================================================
 
 #[derive(Debug)]
-pub struct VisionError(pub String);
+pub enum VisionError {
+    /// Keep loader details (which can contain private paths) internal.
+    RuntimeLoad(String),
+    RemoteLayout(String),
+    Operation(String),
+}
 
 impl fmt::Display for VisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::RuntimeLoad(m) | Self::RemoteLayout(m) | Self::Operation(m) => f.write_str(m),
+        }
     }
 }
 
@@ -39,13 +46,13 @@ impl std::error::Error for VisionError {}
 
 impl From<ort::Error> for VisionError {
     fn from(e: ort::Error) -> Self {
-        Self(format!("ONNX Runtime error: {e}"))
+        Self::Operation(format!("ONNX Runtime error: {e}"))
     }
 }
 
 impl From<std::io::Error> for VisionError {
     fn from(e: std::io::Error) -> Self {
-        Self(format!("I/O error: {e}"))
+        Self::Operation(format!("I/O error: {e}"))
     }
 }
 
@@ -62,15 +69,15 @@ impl<'a> ImageView<'a> {
         let expected = width
             .checked_mul(height)
             .and_then(|px| px.checked_mul(3))
-            .ok_or_else(|| VisionError(format!("image dimensions overflow: {width}x{height}")))?;
+            .ok_or_else(|| VisionError::Operation(format!("image dimensions overflow: {width}x{height}")))?;
         if data.len() != expected {
-            return Err(VisionError(format!(
+            return Err(VisionError::Operation(format!(
                 "image byte length {} does not match {width}x{height}x3 ({expected})",
                 data.len()
             )));
         }
         if width == 0 || height == 0 {
-            return Err(VisionError(format!(
+            return Err(VisionError::Operation(format!(
                 "image dimensions must be positive: {width}x{height}"
             )));
         }
@@ -138,7 +145,7 @@ fn preload_windows_ort_dll(path: &Path) -> Result<usize, VisionError> {
         )
     };
     if handle.is_null() {
-        return Err(VisionError(format!(
+        return Err(VisionError::RuntimeLoad(format!(
             "LoadLibraryExW failed for '{}': {}",
             abs.display(),
             std::io::Error::last_os_error()
@@ -165,7 +172,7 @@ pub fn init_ort(explicit_dylib: Option<&Path>) -> Result<(Environment, PathBuf),
     let dylib_path = match explicit_dylib {
         Some(p) if p.is_file() => p.to_path_buf(),
         Some(p) => {
-            return Err(VisionError(format!(
+            return Err(VisionError::RuntimeLoad(format!(
                 "explicit ONNX Runtime library not found: {}",
                 p.display()
             )));
@@ -178,13 +185,14 @@ pub fn init_ort(explicit_dylib: Option<&Path>) -> Result<(Environment, PathBuf),
 
     let env = ort::init_from(&dylib_path)
         .map_err(|e| {
-            VisionError(format!(
+            VisionError::RuntimeLoad(format!(
                 "failed to load ONNX Runtime library '{}': {e}",
                 dylib_path.display()
             ))
         })?
         .with_name("pdf2zh")
-        .build()?;
+        .build()
+        .map_err(|error| VisionError::RuntimeLoad(error.to_string()))?;
 
     *guard = Some(OrtState {
         env: env.clone(),
@@ -280,7 +288,7 @@ fn discover_ort_dylib() -> Result<PathBuf, VisionError> {
         }
     }
 
-    Err(VisionError(
+    Err(VisionError::RuntimeLoad(
         "ONNX Runtime shared library not found; set PDF2ZH_ORT_DYLIB or place it beside the executable"
             .to_string(),
     ))

@@ -774,6 +774,17 @@ pub fn run() -> Result<()> {
                 match cause.error_type() {
                     "MissingGlyph" => "当前字体无法完整显示译文，请检查目标语言或更换主字体。",
                     "AssetMissing" => "缺少排版资源，请先准备资源。",
+                    #[cfg(windows)]
+                    "RuntimeLoadError" => {
+                        "无法加载 ONNX Runtime。请完整解压或重新安装程序，并安装或修复 Microsoft Visual C++ x64 运行库。"
+                    }
+                    #[cfg(not(windows))]
+                    "RuntimeLoadError" => {
+                        "无法加载 ONNX Runtime。请检查随包动态库是否完整、是否与系统兼容，以及 PDF2ZH_ORT_DYLIB 设置。"
+                    }
+                    "RemoteLayoutError" => {
+                        "远程版面分析失败。请检查服务地址和状态，或清空远程版面分析地址后使用本地模型。"
+                    }
                     "OSError" => "读写 PDF 或排版资源失败，请检查目录权限和磁盘空间。",
                     _ => "翻译引擎执行失败，请检查排版资源、翻译服务和输入文件。",
                 }
