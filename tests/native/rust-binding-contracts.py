@@ -118,6 +118,7 @@ class Contracts(unittest.TestCase):
         env = patch.dict(
             os.environ,
             PDF2ZH_NATIVE_EXE=sys.executable,
+            PDF2ZH_HOME=str(Path(tmp.name).resolve()),
             PDF2ZH_OPENAI_API_KEY="unrelated-test-value",
         )
         env.start()
@@ -271,6 +272,61 @@ class Contracts(unittest.TestCase):
         self.assertIn(plugin.lang_out, plugin.prompt("text")[0]["content"])
         self.assertIn("tester", str(plugin))
 
+    def test_custom_translator_cache_uses_private_keys_and_reports_real_calls(self):
+        from pdf2zh_next.desktop import call_history
+        from pdf2zh_next.translator import BaseTranslator, cache
+
+        class Example(BaseTranslator):
+            name = "example"
+            model = "local-fixture"
+
+            def do_translate(self, value, rate_limit_params=None):
+                call_history.report_usage(2, 3)
+                return "translated"
+
+        self.settings.translation.ignore_cache = False
+        plugin = Example(self.settings)
+        plugin.add_cache_impact_parameters("option", {"a": "private-param", "b": 2})
+        calls = []
+        with patch.object(call_history, "_emit", calls.append):
+            self.assertEqual(plugin.translate("private-input"), "translated")
+            sibling = Example(self.settings)
+            sibling.cache.update_params({"option": {"b": 2, "a": "private-param"}})
+            self.assertEqual(sibling.translate("private-input"), "translated")
+            self.assertEqual(sibling.translate_cache_call_count, 1)
+            sibling.add_cache_impact_parameters("option", 42)
+            self.assertEqual(sibling.translate("private-input"), "translated")
+            sibling.translate("private-input", ignore_cache=True)
+            self.assertEqual(sibling.translate_call_count, 3)
+            self.assertEqual(sibling.translate_cache_call_count, 1)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(
+            all(c["input_tokens"] == 2 and c["output_tokens"] == 3 for c in calls)
+        )
+        self.assertNotIn("private-", repr(calls))
+        path = Path(".cache/pdf2zh/python-plugins.v1.db")
+        self.assertNotIn(b"private-", path.read_bytes())
+        self.assertFalse(path.with_name("translations.v1.db").exists())
+        cache.init_db(remove_exists=True)
+        self.assertIsNone(sibling.cache.get("private-input"))
+
+    def test_plugin_thread_pool_has_no_persistent_model_threads_or_databases(self):
+        from pdf2zh_next.translator import cache
+
+        values = cache.TranslationCache("parallel", {"model": "m"})
+        with ThreadPoolExecutor(8) as pool:
+
+            def check(i):
+                key = str(i)
+                values.set(key, "answer" + key)
+                self.assertEqual(values.get(key), "answer" + key)
+
+            list(pool.map(check, range(64)))
+        with patch.object(cache, "_path", return_value=Path("good.pdf/invalid")):
+            values.set("will not persist", "answer")
+            self.assertIsNone(values.get("will not persist"))
+        self.assertEqual(values.get("1"), "answer1")
+
     def test_http_api_launches_only_the_local_rust_server_and_returns(self):
         from pdf2zh_next import http_api
 
@@ -306,7 +362,9 @@ class Contracts(unittest.TestCase):
                     http_api.run_server(port=port)
             start.assert_not_called()
 
-    def test_asgi_never_starts_a_process_without_optional_dependencies_or_lifespan(self):
+    def test_asgi_never_starts_a_process_without_optional_dependencies_or_lifespan(
+        self,
+    ):
         from pdf2zh_next import http_api
 
         async def check():

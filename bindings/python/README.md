@@ -86,7 +86,7 @@ Uvicorn 启动时在空闲回环端口拉起一个 Rust 子进程，退出时回
 
 每个工厂调用会打开一个独立的 Rust 客户端，可以多次翻译。创建时不发送测试译文。使用完毕请退出 `with` 或调用 `close()`。正文和术语工厂可分别关闭。术语工厂读取 `term_extraction_engine_settings`，未设置时返回 `None`。显式调用与文档的自动提词开关相互独立。Rust 根据原配置中的 `qps`、`term_qps` 和工作线程数执行限流。
 
-六个原导出还包括 `BaseTranslator`、`BaseRateLimiter`、`QPSRateLimiter` 和 `get_rate_limiter`。后者返回供调用方自行使用的限流器。内置渠道均返回 `NativeTranslator`，支持 `isinstance(translator, BaseTranslator)`。自定义子类可继续实现 `do_translate` 或 `do_llm_translate`，自行管理缓存和调用记录。此包不包含旧版桌面模块、Python 服务商 SDK、`translator_impl` 内部类及旧 SQLite 缓存对象。
+六个原导出还包括 `BaseTranslator`、`BaseRateLimiter`、`QPSRateLimiter` 和 `get_rate_limiter`。后者返回供调用方自行使用的限流器。内置渠道均返回 `NativeTranslator`，支持 `isinstance(translator, BaseTranslator)`。自定义子类可继续实现 `do_translate` 和可选的 `do_llm_translate`。此包保留自定义类使用的限速与调用记录接口，不含旧版桌面服务、Python 服务商 SDK、`translator_impl` 内部类或 Peewee。
 
 ## 旧版低层接口
 
@@ -96,21 +96,28 @@ Uvicorn 启动时在空闲回环端口拉起一个 Rust 子进程，退出时回
 
 桌面、命令行和三个高层翻译接口不走此兼容分支。跨语言调用协议见 [Rust 引擎说明](../../desktop/RustHost/README.md)。
 
+## 自定义 Python 翻译器
+
+自己继承 `BaseTranslator` 并实现 `do_translate` 的扩展仍可用 `self.add_cache_impact_parameters(name, value)`、`self.cache` 和调用历史的 `set_worker_sink`。为避免不同模型共用译文，请给自定义类指定唯一的 `name`，并在并发翻译前登记会影响译文的参数。实例会合并相同的并发请求。`health_check()` 与 `ignore_cache=True` 跳过缓存和合并。
+
+这一扩展接口在 Python 进程内运行用户回调。它用标准库 SQLite 保存译文，路径为 `<PDF2ZH_HOME 或用户目录>/.cache/pdf2zh/python-plugins.v1.db`。数据库键为渠道、语言、附加参数及原文的摘要，译文以明文保存。旧 Peewee 文件保留原样。仅此接口使用插件缓存。内置翻译渠道的缓存、进程和限速由 Rust 管理。
+
 ## 兼容边界
 
 - `do_translate_async_stream` 每次只处理传入的文件，批量接口使用 `settings.basic.input_files`。即使启用调试也运行原生工作进程。`finish` 中的 `translate_result` 是绑定提供的只读对象，保留原有路径、时长、字符和 token 统计字段，峰值内存单位为 MiB。遇到翻译错误，生成器会先返回 `error` 事件，再抛出 `TranslationError` 的子类。
 - `ConfigManager` 沿用原 Python 配置模块的路径和行为。需要将设置明确传给 Python 翻译接口。原生进程只接收这次调用的配置，渠道凭据经匿名管道传入。请避免记录配置对象和请求正文。
 - 单个 JSON 请求和文本响应各限 16 MiB，PDF 进度事件每行限 1 MiB。文本服务启动以及 PDF 请求写入的等待上限各为 60 秒。上游翻译时限由渠道控制。关闭时先给原生进程 6 秒回收任务，超时后强制终止。异步调用方提前退出时建议使用 `contextlib.aclosing`。
-- `BaseTranslator` 保留自定义实现常用的 `prompt`、占位符、限流和调用计数接口。内置翻译器使用 Rust 缓存及并发合并。自定义 Python 子类需要自行管理这些行为，不提供旧版 `cache` 对象、`add_cache_impact_parameters` 或桌面调用追踪。
+- `BaseTranslator` 支持自定义实现常用的 `prompt`、占位符、限流和调用计数。通过工厂创建的内置翻译器是 `NativeTranslator`，无法通过 Python 直接改写其 Rust 缓存或注入任意 Python 排版回调。
 
 ## 本地验证
 
-在仓库根目录、已安装当前 wheel 的独立环境执行下列命令。将 `--bin` 指向实际原生程序，Windows 使用 `pdf2zh.exe`。
+在仓库根目录、已安装当前 wheel 的独立 Linux 环境执行下列命令。将 `--bin` 指向实际原生程序，Windows 使用 `pdf2zh.exe`。
 
     python tests/native/rust-binding-contracts.py -v
+    python -I -m pytest -c /dev/null --import-mode=importlib source/test/test_cache.py source/tests/test_translator_inflight.py
     python tests/native/rust-bindings.py --bin desktop/RustHost/target/release/pdf2zh --profiles
 
-第一组通过本机模拟进程检查超长帧、写入阻塞、取消、异常传播和内存释放。第二组对 24 个渠道分别用原始和经 Python 校验后的配置握手，再通过回环服务器检查翻译、提词、缓存、并发和用量。测试不使用真实供应商账户。额外安装 BabelDOC 0.6.2 并准备其离线资源后，可加 `--legacy` 检查低层接口。
+第一组通过本机模拟进程检查超长帧、写入阻塞、取消、异常传播和内存释放。第二组用原有的 12 项回归检查自定义翻译器的缓存、并发和错误处理，需要 pytest。第三组对 24 个渠道分别用原始和经 Python 校验后的配置握手，再通过回环服务器检查翻译、提词、缓存、并发和用量。测试不使用真实供应商账户。额外安装 BabelDOC 0.6.2 并准备其离线资源后，可加 `--legacy` 检查低层接口。
 
 原配置兼容性可复用 [原单元测试](../../source/tests/config/) 和 [配置完整性测试](../../source/tests/test_config_engine_integrity.py)。在安装了 pytest 的 Linux 环境中执行以下命令，先确认导入路径指向安装的 wheel。
 
