@@ -329,6 +329,12 @@ img, svg, a {
 #glossary-body .term-value { display: block; white-space: pre-wrap; max-height: 9rem; overflow: auto; }
 #terms-list > .chip { max-width: 100%; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #shared-notice { margin: 0; border-left: 4px solid var(--status-running); line-height: 1.6; }
+.layout-warning { margin: 0; border-left: 4px solid var(--status-queued); padding-inline-start: 12px; }
+#rpc-layout-hint, .layout-warning { font-size: 13px; font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
+#rpc-doclayout { min-width: 0; }
+@media (max-width: 600px) {
+  #layout-address .directory-picker { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 720px) {
   #topbar-lang { max-width: 105px; }
   .sidebar { justify-content: space-between; }
@@ -338,6 +344,7 @@ img, svg, a {
 }
 
 #topbar-lang { height: 35px; width: auto; min-width: 0; font-size: 13px; }
+#topbar-github { text-decoration: none; }
 .clear-key { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 #term-options > .clear-key { margin-top: 12px; }
 .nav-item, .card-title, .card-desc, .page-title, .page-subtitle, .switch-label, .file-actions, .hint {
@@ -348,7 +355,7 @@ img, svg, a {
 #page-home .card-content > .row:has(#swap-languages) { flex-wrap: nowrap; }
 #page-home .card-content > .row:has(#swap-languages) .field { flex: 1; min-width: 0; }
 @media (max-width: 720px) {
-  #topbar-github { display: none; }
+  #topbar-github .icon { display: none; }
   .topbar-actions { flex-wrap: nowrap; }
   .brand-name { font-size: 12px; }
   .main .page-header .btn { max-width: 100%; white-space: normal; height: auto; min-height: 34px; }

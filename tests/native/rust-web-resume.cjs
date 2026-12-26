@@ -24,6 +24,9 @@ const cancellations = [];
 const keys = [];
 let attempts = 0;
 let shared = false;
+let layoutUrl = "https://layout.invalid/api";
+let invalidLayout = false;
+let locked = false;
 const located = [];
 let tasks = { active: [earlier, next], history: [aborted], next_cursor: null };
 const longTerm = "A".repeat(3800) + "\r\n" + "B".repeat(3800);
@@ -69,10 +72,23 @@ async function routeRequest(route) {
     return send(glossary);
   }
   if (tail === "api/prefs") return send({});
-  if (tail === "api/settings") return send({
-    services: ["SiliconFlowFree"], service: "SiliconFlowFree", channel_guides: { SiliconFlowFree: {} },
-    term_services: [], qps: 4, lang_in: "en", lang_out: "zh-CN", min_text_length: 5,
-  });
+  if (tail === "api/settings") {
+    if (request.method() === "PUT") {
+      const payload = request.postDataJSON();
+      if (shared || locked && "rpc_doclayout" in payload) errors.push("unauthorized remote layout setting");
+      if ("rpc_doclayout" in payload) {
+        layoutUrl = payload.rpc_doclayout;
+        invalidLayout = false;
+      }
+    }
+    return send({
+      services: ["SiliconFlowFree"], service: "SiliconFlowFree", channel_guides: { SiliconFlowFree: {} },
+      term_services: [], qps: 4, lang_in: "en", lang_out: "zh-CN", min_text_length: 5,
+      rpc_doclayout: locked || shared ? undefined : layoutUrl,
+      rpc_doclayout_enabled: !!layoutUrl, rpc_doclayout_invalid: invalidLayout,
+      sensitive_input_disabled: locked || shared,
+    });
+  }
   errors.push("Unexpected endpoint " + tail);
   return route.fulfill({ status: 404 });
 }
@@ -89,7 +105,11 @@ async function main() {
     assert.ok(attempts >= 2, "Should reconnect after the first queue read fails");
     await page.click("#cancel-btn");
     await page.waitForSelector('[data-role="confirm"]');
-    tasks = { active: [{ ...next, status: "running" }], history: [{ ...earlier, status: "failed" }, aborted], next_cursor: null };
+    const migrated = { ...aborted, id: "old", legacy_web: true };
+    tasks = { active: [{ ...next, status: "running" }], history: [
+      { ...earlier, status: "failed" }, aborted, migrated,
+      { ...migrated, id: "missing", has_source: false },
+    ], next_cursor: null };
     await page.waitForFunction(() => document.querySelector("#progress-desc").textContent.includes("原文二"));
     await page.click('[data-role="confirm"]');
     await page.waitForResponse(r => r.url().includes("/api/history?"));
@@ -98,6 +118,10 @@ async function main() {
     console.log("Reconnect and cancellation of the originally confirmed task passed");
 
     await page.click('[data-page="queue"]');
+    await page.waitForSelector('[data-source-task="old"]');
+    assert.equal(await page.locator('[data-retry="old"],[data-retry="missing"],[data-source-task="missing"]').count(), 0);
+    assert.equal(await page.locator('[data-task-id="missing"]').count(), 1);
+    console.log("Historical uploads without snapshots only offer manual source reload");
     const lost = page.waitForEvent("requestfailed", r => r.url().endsWith("/aborted/retry"));
     await page.click('[data-retry="aborted"]');
     await lost;
@@ -132,8 +156,46 @@ async function main() {
     ]);
     assert.deepEqual(located, [{ task_id: next.id, kind: "mono_no_watermark" }]);
     assert.ok(await page.locator("[data-reveal-output]").isVisible());
+    await page.click('[data-page="home"]');
+    assert.ok(await page.isVisible("#layout-remote"));
+    await page.click('[data-page="settings"]');
+    assert.equal(await page.inputValue("#rpc-doclayout"), layoutUrl);
+    assert.match(await page.textContent("#rpc-layout-hint"), /填写后会向该地址发送页面图片/);
+    const save = async () => {
+      const reread = page.waitForResponse(r => r.url().endsWith("/api/settings") && r.request().method() === "GET");
+      await page.click("#save-settings");
+      await reread;
+    };
+    await page.click("#clear-layout");
+    await save();
+    assert.equal(layoutUrl, "");
+    await page.click('[data-page="home"]');
+    await page.waitForSelector("#layout-remote", { state: "hidden" });
+    invalidLayout = true;
+    await page.reload();
+    await page.click('[data-page="settings"]');
+    await page.waitForSelector("#layout-invalid-hint");
+    assert.equal(await page.inputValue("#rpc-doclayout"), "");
+    await page.fill("#rpc-doclayout", "https://new.invalid/");
+    await save();
+    assert.equal(layoutUrl, "https://new.invalid/");
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /new\.invalid/);
+    locked = true;
+    await page.reload();
+    await page.click('[data-page="settings"]');
+    await page.waitForSelector("#svc option", { state: "attached" });
+    assert.equal(await page.inputValue("#rpc-doclayout"), "");
+    assert.equal(await page.isVisible("#layout-address"), false);
+    await save();
+    assert.equal(layoutUrl, "https://new.invalid/");
+    locked = false;
+    console.log("Remote layout warning, explicit changes, legacy recovery and settings lock passed");
     shared = true;
     await page.reload();
+    await page.click('[data-page="home"]');
+    await page.waitForSelector("#layout-remote");
+    assert.equal(await page.inputValue("#rpc-doclayout"), "");
+    assert.equal(await page.isDisabled("#rpc-doclayout"), true);
     await page.click('[data-page="outputs"]');
     await page.waitForSelector("[data-reveal-output]");
     assert.equal(await page.locator("[data-locate-task]").count(), 0);

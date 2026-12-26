@@ -232,7 +232,9 @@ def compare_contracts(rust, python):
     )
 
 
-def measure(command, data, count, reference=None, *, inspect=False):
+def measure(
+    command, data, count, reference=None, *, inspect=False, probe=None, verify=None
+):
     with tempfile.TemporaryDirectory(prefix="pdfmath-history-") as home:
         root = Path(home)
         state = root / "config/desktop-state.json"
@@ -273,6 +275,8 @@ def measure(command, data, count, reference=None, *, inspect=False):
                 port = handshake(process, boot)
                 if inspect:
                     rows = contract(port, boot["token"], root)
+                elif probe:
+                    rows = probe(process.pid, port, boot["token"])
                 else:
                     start = memory(process.pid)
                     check(port, boot["token"], count)
@@ -286,6 +290,10 @@ def measure(command, data, count, reference=None, *, inspect=False):
                     process.wait()
                     raise
             assert process.returncode == 0
+        if verify:
+            verify(json.loads(state.read_bytes()))
+        if probe:
+            return rows
         if inspect:
             check_writer_lock(root, False)
             return rows

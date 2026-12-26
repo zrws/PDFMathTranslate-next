@@ -7,6 +7,7 @@ fn req(action: &str, data: Value) -> Request {
         action: action.to_owned(),
         data,
         file: None,
+        preview_stop: None,
     }
 }
 impl App {
@@ -92,6 +93,7 @@ async fn batch() -> Result<()> {
         assert_eq!(app.state["activeModel"], format!("test-{code}"));
         assert!(app.key.is_empty() && !app.state.to_string().contains("fixture-"));
     }
+    let secondary = app.state["activeChannelId"].clone();
     let active = app.state["channels"][1]["id"].clone();
     app.dispatch(req("switchChannel", json!({"id":active})))
         .await?;
@@ -127,13 +129,24 @@ async fn batch() -> Result<()> {
     let mut stale = options(json!({"skip_clean":true}));
     stale.data["revision"] = json!(0);
     assert!(app.dispatch(stale).await.is_err());
+    assert!(
+        app.dispatch(options(
+            json!({"rpc_doclayout":"https://user:secret@layout.invalid"})
+        ))
+        .await
+        .is_err()
+    );
     app.dispatch(options(json!({
+        "rpc_doclayout":"https://layout.invalid/v1",
         "min_text_length":11, "term_service":info["service"], "term_model":"test-a",
         "term_base_url":format!("http://127.0.0.1:{port}/a/v1"), "term_api_key":"fixture-term",
         "max_pages_per_part":33
     })))
     .await?;
     let updated = app.advanced_settings().await?;
+    assert_eq!(updated["rpc_doclayout"], "https://layout.invalid/v1");
+    assert_eq!(app.state["layoutMode"], "remote");
+    assert!(!app.state.to_string().contains("layout.invalid"));
     assert_eq!(updated["min_text_length"], 11);
     assert_eq!(updated["max_pages_per_part"], 33);
     assert_eq!(updated["term_api_key_set"], true);
@@ -141,10 +154,11 @@ async fn batch() -> Result<()> {
     assert!(!app.state.to_string().contains("fixture-"));
     app.dispatch(options(json!({
         "min_text_length":info["min_text_length"],"max_pages_per_part":info["max_pages_per_part"],
-        "term_service":"", "term_api_key":""
+        "term_service":"", "term_api_key":"", "rpc_doclayout":""
     })))
     .await?;
     assert_eq!(app.advanced_settings().await?, info);
+    assert_eq!(app.state["layoutMode"], "local");
     app.set("useSourceDirectory", json!(true)).await?;
     app.set("mono", json!(false)).await?;
     let inputs: Vec<PathBuf> = serde_json::from_slice(&fs::read(sandbox.join("inputs.json"))?)?;
@@ -163,7 +177,9 @@ async fn batch() -> Result<()> {
         ))
         .await?;
         app.wait_for(&mut rx, |a| a.preview.is_none()).await?;
-        let r = replies.take().pop_back().unwrap();
+        let Some(crate::frames::Frame::Message(r)) = replies.take().pop_back() else {
+            panic!("missing preview reply")
+        };
         assert_eq!(r["ok"], true, "{}", r["data"]);
         assert!(text(&r["data"]["image"]).starts_with("data:image/png;base64,"));
         assert_eq!(
@@ -245,6 +261,22 @@ async fn batch() -> Result<()> {
     );
     assert_eq!(app.state["useSourceDirectory"], false);
     assert_eq!(app.tasks.entries.len(), 2);
+    // A copied pre-upgrade outbox may still refer to a writable directory
+    // on another drive. Startup must leave the operation and its key intact.
+    let old = sandbox.join("过期目录");
+    let pending = json!({"legacy":{
+        "Identity":"legacy","Key":uuid::Uuid::new_v4().to_string(),"Kind":"export",
+        "Endpoint":format!("api/tasks/{}/export",text(&app.tasks.entries[0]["id"])),
+        "Payload":{"directory":old,"save_mode":"custom","kinds":["dual"]}
+    }});
+    assert_eq!(app.outbox.as_ref().unwrap().pending, json!({}));
+    storage::save(&home.join("ui/operation-outbox.json"), &pending)?;
+    app.outbox = Some(Outbox::load(&home)?);
+    app.resume(false).await;
+    assert!(!old.exists());
+    assert_eq!(Outbox::load(&home)?.pending, pending);
+    assert!(text(&app.state["notice"]).contains("尚未确认保存位置"));
+    app.outbox.as_mut().unwrap().clear()?;
     // Reimport identical bytes after a real service restart, with a fresh file ID.
     let mut elapsed = Vec::new();
     for round in 0..2 {
@@ -266,6 +298,9 @@ async fn batch() -> Result<()> {
         app.test_command("submit").await?;
         app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
         elapsed.push(start.elapsed().as_millis() as u64);
+        // The final SSE event updates the underlying task before the scheduled
+        // UI refresh. Wait for its display without adding that delay to timing.
+        app.wait_for(&mut rx, |a| !a.dirty).await?;
         let task = &app.tasks.entries[0];
         assert_eq!(task["status"], "done", "{}", task["error"]);
         assert!(
@@ -273,7 +308,7 @@ async fn batch() -> Result<()> {
             "no CSV for round {round}"
         );
         assert_eq!(task["glossary_reused"] == true, round == 1);
-        assert_eq!(app.state["tasks"][0]["glossaryReused"], round == 1);
+        assert_eq!(app.tasks.table[0]["glossaryReused"], round == 1);
         assert_eq!(
             rows(&task["saved_paths"]).len(),
             2,
@@ -298,7 +333,9 @@ async fn batch() -> Result<()> {
         .iter()
         .find(|g| g["filename"] == "含术语论文.pdf")
         .unwrap();
-    assert_eq!(paper["tasks"], 2);
+    // On the second import both term extraction and translation were cached.
+    // A task that sent no requests must not inflate the provider log.
+    assert_eq!(paper["tasks"], 1);
     let page = app
         .dispatch(req(
             "modelCalls",
@@ -308,9 +345,9 @@ async fn batch() -> Result<()> {
         .unwrap();
     assert!(!rows(&page["rows"]).is_empty());
     assert!(
-        rows(&page["rows"])
-            .iter()
-            .all(|r| r["filename"] == "含术语论文.pdf")
+        rows(&page["rows"]).iter().all(
+            |r| r["filename"] == "含术语论文.pdf" && r["task_id"] != app.tasks.entries[0]["id"]
+        )
     );
     // Repeat the same document with different output choices. Verify disk paths,
     // not just the frontend flags, including the next version in each series.
@@ -337,6 +374,11 @@ async fn batch() -> Result<()> {
         }
     }
     {
+        // Switching the actual endpoint and model forces another provider call
+        // for identical input bytes, independent of output choices.
+        app.dispatch(req("switchChannel", json!({"id":secondary})))
+            .await?;
+        assert_eq!(app.state["activeModel"], "test-b");
         app.set("watermarkMode", json!("both")).await?;
         app.set("mono", json!(false)).await?;
         let mut request = req("import", Value::Null);
@@ -351,6 +393,33 @@ async fn batch() -> Result<()> {
         assert!(task["outputs"]["mono"].is_null());
         assert!(task["outputs"]["dual"].is_string());
         assert!(task["outputs"]["dual_no_watermark"].is_string());
+        let groups = app
+            .dispatch(req("modelCalls", json!({"grouped":true})))
+            .await?
+            .unwrap();
+        assert_eq!(rows(&groups["groups"]).len(), 4);
+        let filename = inputs[1].file_name().unwrap().to_str().unwrap();
+        let paper = rows(&groups["groups"])
+            .iter()
+            .find(|g| g["filename"] == filename)
+            .expect("calls for the repeated paper");
+        assert_eq!(paper["tasks"], 2);
+        let page = app
+            .dispatch(req(
+                "modelCalls",
+                json!({"grouped":true,"document":paper["id"]}),
+            ))
+            .await?
+            .unwrap();
+        let calls = rows(&page["rows"]);
+        assert!(calls.iter().all(|r| r["filename"] == filename));
+        for model in ["test-a", "test-b"] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|r| r["model"] == model && r["kind"] == "translation")
+            );
+        }
     }
     {
         let table = sandbox.join("查询测试.csv");
@@ -388,7 +457,7 @@ async fn batch() -> Result<()> {
         sandbox.join("result.json"),
         serde_json::to_vec_pretty(&json!({
             "rust_native":true,"tasks":7,"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
-            "glossary_search_and_delete":true,"glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
+            "glossary_search_and_delete":true,"glossary_reused_after_restart":true,"translation_reused_after_restart":true,"document_across_channels":true,"paper_elapsed_ms":elapsed,
             "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,
             "auto_saved_files":11,"manual_exports":4,"document_groups":3,"source_and_custom_exports":15
         }))?,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Minus, Square, Copy, X } from 'lucide-react';
 import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
@@ -169,8 +169,11 @@ function WorkerStats({task}:{task:Task}) {
   </div>;
 }
 
-function ScanWarning({task}:{task:Task}) {
-  return task.skippedScans?<Alert tone="warning">有 {task.skippedScans} 页未识别扫描图像。需要翻译这些内容时，请启用 OCR 并重试。</Alert>:null;
+function WorkerWarnings({task}:{task:Task}) {
+  return <>
+    {!!task.skippedScans&&<Alert tone="warning">有 {task.skippedScans} 页未识别扫描图像。需要翻译这些内容时，请启用 OCR 并重试。</Alert>}
+    {task.extractionComplete===false&&<Alert tone="warning">部分术语未能提取。请核对译文和术语表。</Alert>}
+  </>;
 }
 
 function TaskProgress({task}:{task:Task}) {
@@ -181,30 +184,44 @@ function TaskProgress({task}:{task:Task}) {
     <div className="flex justify-between gap-3 text-xs text-text-secondary"><span>{task.error||task.stage}</span><span>{Math.round(task.progress)}%</span></div>
     <ProgressBar value={task.progress} label="翻译进度"/>
     <WorkerStats task={task}/>
-    <ScanWarning task={task}/>
+    <WorkerWarnings task={task}/>
     {task.glossaryReused&&<p className={quiet}>已复用{task.glossaryScope==='document'?'全文':'所选页'}术语表，跳过本次提取</p>}
   </div>;
 }
 
-function Preview({state,task}:{state:State;task?:Task}) {
-  const [page,setPage]=useState(1);
-  const [output,setOutput]=useState(false);
-  const [fitWidth,setFitWidth]=useState(false);
+type PreviewSelection={identity:string;page:number;output:boolean;fitWidth:boolean};
+type PreviewMemory=RefObject<PreviewSelection|null>;
+function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemory}) {
+  // Remember just the last selection across navigation, never its PNG.
+  const last=memory.current;
+  const remembered=last&&last.identity===(state.selectedFile||task?.id)?last:null;
+  const [page,setPage]=useState(remembered?.page??1);
+  const [output,setOutput]=useState(remembered?.output??false);
+  const [fitWidth,setFitWidth]=useState(remembered?.fitWidth??false);
   const [frame,setFrame]=useState<{image:string;page:number;pages:number}|null>(null);
   const [visible,setVisible]=useState(!document.hidden);
   useEffect(()=>{
-    const visibility=()=>setVisible(!document.hidden);
+    let minimized=false;
+    const visibility=()=>setVisible(!minimized&&!document.hidden);
+    const hostVisibility=(event:Event)=>{minimized=(event as CustomEvent<boolean>).detail;visibility();};
     document.addEventListener('visibilitychange',visibility);
-    return ()=>document.removeEventListener('visibilitychange',visibility);
+    window.addEventListener('host-minimized',hostVisibility);
+    return ()=>{
+      document.removeEventListener('visibilitychange',visibility);
+      window.removeEventListener('host-minimized',hostVisibility);
+    };
   },[]);
   const [failed,setFailed]=useState(false);
   const [retry,setRetry]=useState(0);
   const [pageInput,setPageInput]=useState('1');
   const file=state.files.find(item=>item.id===state.selectedFile);
-  const translated=output && !file && task?.status==='done';
+  const missingOriginal=!file && task?.legacyWeb && !task.hasSource;
+  const translated=(output || !!missingOriginal) && !file && task?.status==='done';
   const identity=file?.id || task?.id;
-  const valid=Boolean(identity);
-  useEffect(()=>{setPage(1);},[identity,output]);
+  const valid=Boolean(identity) && (!missingOriginal || translated);
+  useEffect(()=>{
+    if(identity)memory.current={identity,page,output,fitWidth};
+  },[identity,page,output,fitWidth,memory]);
   useEffect(()=>{setPageInput(String(frame?.page??page));},[page,frame?.page]);
   useEffect(()=>{
     setFrame(null);
@@ -212,26 +229,27 @@ function Preview({state,task}:{state:State;task?:Task}) {
     // Release the decoded bitmap and base64 payload while minimized.
     if(!valid || !visible)return;
     let cancelled=false;
-    void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity}).then(value=>{
+    const stop=state.host==='rust'?new AbortController():undefined;
+    void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity},undefined,stop?.signal).then(value=>{
       if(cancelled)return;
       if(value)setFrame(value);
       else setFailed(true);
     }).catch(()=>{if(!cancelled)setFailed(true);});
-    return()=>{cancelled=true;};
-  },[valid,visible,identity,page,translated,retry]);
+    return()=>{cancelled=true;stop?.abort();};
+  },[valid,visible,identity,page,translated,retry,state.host]);
   const title=file?.filename || task?.filename || '文档预览';
   return <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" aria-label="文档预览">
     <div className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
       <h2 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h2>
       <div className="flex shrink-0 items-center gap-2">
-        {!file && task?.status==='done' && <StretchSwitch checked={translated} onChange={setOutput} label="译文"/>}
+        {!file && !missingOriginal && task?.status==='done' && <StretchSwitch checked={translated} onChange={value=>{setOutput(value);setPage(1);}} label="译文"/>}
         <Button size="icon" variant="ghost" aria-label={fitWidth?'适合整页':'适合宽度'} title={fitWidth?'适合整页':'适合宽度'} onClick={()=>setFitWidth(!fitWidth)}>{fitWidth?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</Button>
       </div>
     </div>
     <div className={"min-w-0 h-[clamp(20rem,56vh,48rem)] overflow-auto rounded-lg bg-surface-raised p-4 " + (fitWidth && frame && !failed ? "" : "flex items-center justify-center")}>
       {frame && !failed?<img className={fitWidth ? "mx-auto block h-auto w-full shadow-sm" : "block max-h-full max-w-full object-contain shadow-sm"} src={frame.image} alt={`PDF 第 ${frame.page} 页`} onError={()=>setFailed(true)}/>
         :failed?<Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={()=>setRetry(value=>value+1)}>重试预览</Button>}>暂时无法预览这一页。</Alert>
-        :<p role="status" className="text-sm text-text-secondary">{valid?'正在读取预览…':'请选择要预览的文档。'}</p>}
+        :<p role="status" className="text-sm text-text-secondary">{valid?'正在读取预览…':missingOriginal?'原文不可用，请重新导入 PDF。':'请选择要预览的文档。'}</p>}
     </div>
     {frame && !failed && <form className="flex items-center justify-center gap-2" onSubmit={event=>{
       event.preventDefault();
@@ -248,7 +266,7 @@ function Preview({state,task}:{state:State;task?:Task}) {
   </section>;
 }
 
-function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>void}) {
+function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:string)=>void;memory:PreviewMemory}) {
   const hasDocument=Boolean(state.files.length || task);
   const systemReduced=useReducedMotion();
   const destination=state.workSaveDestination || state.taskDirectory || state.defaultDirectory || state.saveDirectory;
@@ -275,7 +293,8 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
      </div>},
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
      content:<div className="grid min-w-0 grid-cols-1 gap-3">
-       <Toggle name="useSourceDirectory" value={state.useSourceDirectory} label="直接保存到源 PDF 旁边"/>
+       {state.files.some(f=>f.legacyWeb)?<p className={quiet}>旧 Web 原文没有源目录，请为本批选择保存目录。</p>
+         :<Toggle name="useSourceDirectory" value={state.useSourceDirectory} label="直接保存到源 PDF 旁边"/>}
        {!state.useSourceDirectory&&<><TextField name="taskDirectory" label="本次目录" value={state.taskDirectory} placeholder={state.defaultDirectory??state.saveDirectory}/>
          <Button size="sm" variant="secondary" onClick={()=>invoke('folder',{target:'task'})}><FolderOpen size={15}/>选择目录</Button>
          {state.taskDirectory&&<Button variant="ghost" size="sm" onClick={()=>invoke('field',{field:'taskDirectory',value:''})}>恢复默认目录</Button>}</>}
@@ -296,7 +315,7 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
         <FileActions key={task.id} task={task} compact/>
       </section>}
       {task&&<section className="grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
-      {hasDocument&&<div className="order-last min-w-0 min-[900px]:order-none"><Preview key={state.selectedFile || task?.id} state={state} task={task}/></div>}
+      {hasDocument&&<div className="order-last min-w-0 min-[900px]:order-none"><Preview key={state.selectedFile || task?.id} state={state} task={task} memory={memory}/></div>}
       {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
     </div>
     <aside id="translation-options" tabIndex={-1} aria-label="翻译设置" className="grid min-w-0 scroll-mt-24 grid-cols-1 content-start gap-6 rounded-3xl border border-border bg-surface p-5 shadow-sm sm:p-6">
@@ -346,11 +365,15 @@ function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCall
     <div data-component="AdvancedDataTable"><AdvancedDataTable title="翻译任务" searchPlaceholder="搜索文档、语言或状态" data={state.tasks} columns={taskColumns} renderSubComponent={task=><div className="grid gap-4 p-2" data-task-id={task.id}>
       <TaskProgress task={task}/>
       <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" onClick={()=>showTask(task.id,'workbench')}>预览文档</Button>
+        {(!task.legacyWeb || task.hasSource || task.kinds.some(k=>k==='dual'||k==='mono'))&&
+          <Button variant="secondary" onClick={()=>showTask(task.id,'workbench')}>预览文档</Button>}
+        {task.legacyWeb&&(task.hasSource?
+          <Button variant="secondary" disabled={state.importBusy} onClick={()=>void call('loadTaskSource',{id:task.id}).then(()=>go('workbench')).catch(report)}>按当前设置载入原文</Button>:
+          <span className={quiet}>原文不可用，请重新导入 PDF。</span>)}
         <Button variant="secondary" onClick={()=>showCalls(task)}>查看调用记录</Button>
         {task.status==='done'&&<Button variant="secondary" onClick={()=>showTask(task.id,'results')}>查看结果与另存</Button>}
         {!task.terminal&&!task.saving&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'cancel'})}>取消任务</Button>}
-        {['failed','cancelled'].includes(task.status)&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'retry'})}>按原配置重试</Button>}
+        {!task.legacyWeb&&['failed','cancelled'].includes(task.status)&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'retry'})}>按原配置重试</Button>}
         {task.status==='done'&&<div className="w-full"><FileActions task={task} compact/></div>}
       </div>
     </div>}/></div>
@@ -373,7 +396,7 @@ function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
     catch(e){setProblem(e instanceof Error?e.message:'打开失败，请另存一份。');}
   }
   return <div className="grid min-w-0 grid-cols-1 gap-2">
-    {!compact&&<><WorkerStats task={task}/><ScanWarning task={task}/></>}
+    {!compact&&<><WorkerStats task={task}/><WorkerWarnings task={task}/></>}
     {!!task.unplacedLines&&<Alert tone="warning">有 {task.unplacedLines} 行无法放入原位置，已保留原文。请核对译文。</Alert>}
     {task.saveError&&<Alert tone="warning">{task.saveError}</Alert>}
     {!saved.length&&<Alert tone="warning">{staged.length?'译文仍在应用暂存目录，请保存到自己的文件夹。':'此版本没有保存记录，请检查可用的输出。'}</Alert>}
@@ -637,6 +660,7 @@ function Glossary({state}:{state:State}) {
 }
 
 function App() {
+  const previewSelection=useRef<PreviewSelection|null>(null);
   const [state,setState]=useState<State>();
   const [page,setPage]=useState('workbench');
   const systemReducedMotion=useReducedMotion();
@@ -693,9 +717,14 @@ function App() {
       <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 grid-cols-1 gap-4 wrap-anywhere">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
+        {state.ready&&['workbench','tasks','settings'].includes(page)&&state.layoutMode&&state.layoutMode!=='local'&&
+          <Alert tone="warning" action={page!=='settings'&&<Button variant="secondary" size="sm" onClick={()=>go('settings')}>设置</Button>}>
+            {state.layoutMode==='remote'?'当前为远程排版，翻译时会向排版服务发送页面图片。可在高级翻译设置中清空地址，恢复本机排版。'
+              :'远程排版地址无效，已隐藏并停用。请在高级翻译设置中重新填写，或留空保存以清除。'}
+          </Alert>}
         {showNotice&&<Alert key={state.notice} className="wrap-anywhere" dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
         <Suspense fallback={<p role="status" className={quiet}>正在加载…</p>}>
-          {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}
+          {page==='workbench'&&<Workbench state={state} task={task} go={go} memory={previewSelection}/>}
           {page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}
           {page==='results'&&<Results state={state} task={task}/>}
           {page==='channels'&&<Channels state={state} go={go}/>}

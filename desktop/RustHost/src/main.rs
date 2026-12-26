@@ -3,6 +3,7 @@ mod advanced;
 mod backend;
 mod data_dir;
 mod frames;
+mod locations;
 mod state;
 mod storage;
 mod tasks;
@@ -50,6 +51,7 @@ struct Request {
     action: String,
     data: Value,
     file: Option<PathBuf>,
+    preview_stop: Option<oneshot::Receiver<()>>,
 }
 enum Message {
     Request(Request),
@@ -76,6 +78,7 @@ struct App {
     key: String,
     revision: u64,
     tasks: Tasks,
+    locations: locations::Locations,
     outbox: Option<Outbox>,
     server: Option<Server>,
     events: Option<JoinHandle<()>>,
@@ -96,6 +99,7 @@ impl App {
     fn new(root: PathBuf, home: PathBuf, tx: Sender<Message>, output: Output) -> Self {
         let release = Release::read(&root);
         let state = state::initial(&home, &release);
+        let locations = locations::Locations::load(&home, backend::downloads(&root, &home));
         Self {
             root,
             home,
@@ -104,6 +108,7 @@ impl App {
             key: String::new(),
             revision: 0,
             tasks: Tasks::default(),
+            locations,
             outbox: None,
             server: None,
             events: None,
@@ -130,7 +135,7 @@ impl App {
             state::derived(&mut self.state);
             self.state["channelDirty"] = json!(state::channel_dirty(&self.state, &self.key));
             self.tasks.selection(&mut self.state);
-            self.output.emit(json!({"type":"state","data":self.state}));
+            self.output.state(&self.state, &self.tasks.table);
         }
     }
     fn reply(&self, id: u64, result: Result<Value>) {
@@ -139,8 +144,10 @@ impl App {
         }
         let ok = result.is_ok();
         let data = result.unwrap_or_else(|e| json!(e.to_string()));
-        self.output
-            .emit(json!({"type":"reply","ok":ok,"id":id,"data":data}));
+        let mut reply = json!({"type":"reply","ok":ok,"id":id});
+        // Move large preview strings into the frame, without a JSON clone.
+        reply["data"] = data;
+        self.output.emit(reply);
     }
     fn cancel(&mut self, probe: bool) {
         let pending = if probe {
@@ -177,12 +184,18 @@ impl App {
         if let Some(server) = self.server.take() {
             server.stop().await;
         }
-        let server = timeout(
-            Duration::from_secs(45),
-            Server::start(&self.root, &self.home),
-        )
-        .await
-        .context("启动服务超时")??;
+        let (progress, migration) = oneshot::channel();
+        let (root, home) = (self.root.clone(), self.home.clone());
+        let mut start = std::pin::pin!(Server::start(&root, &home, progress));
+        let server = tokio::select! {
+            result = timeout(Duration::from_secs(45), &mut start) => result.context("启动服务超时")??,
+            Ok(()) = migration => {
+                self.state["serviceState"] = json!("正在迁移并校验历史文档，大批文件可能需要几分钟…");
+                self.publish();
+                timeout(Duration::from_secs(15 * 60), &mut start).await
+                    .context("迁移历史文档超时，原件已保留。请检查磁盘后重试。")??
+            }
+        };
         let api = server.api.clone();
         self.outbox = Some(Outbox::load(&self.home)?);
         state::settings(&mut self.state, &api.get("api/settings").await?);
@@ -197,7 +210,7 @@ impl App {
         self.server = Some(server);
         self.state["serviceState"] = json!("翻译服务已就绪");
         self.state["ready"] = json!(true);
-        self.resume().await;
+        self.resume(false).await;
         Ok(())
     }
     async fn initialize(&mut self) {

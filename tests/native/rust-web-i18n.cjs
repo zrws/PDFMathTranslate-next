@@ -64,8 +64,10 @@ async function runSite(browser, args, callback) {
 async function main() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
-    await runSite(browser, [], async page => {
+    await runSite(browser, ["--rpc-doclayout", "https://layout.invalid/api"], async page => {
       assert.equal(await page.inputValue("#topbar-lang"), "zh");
+      assert.ok(await page.isVisible("#layout-remote"));
+      assert.equal(await page.inputValue("#rpc-doclayout"), "https://layout.invalid/api");
       assert.equal(await page.locator("#topbar-lang option").count(), languages.length);
       await page.selectOption("#langto", "pt-BR");
       await page.selectOption("#pagerange", { label: "自定义页码" });
@@ -79,6 +81,7 @@ async function main() {
       await page.click("#term-options summary");
       await page.click('[data-page="home"]');
       const titles = new Set();
+      const layoutWarnings = new Set();
       for (const code of languages) {
         if (code !== "zh") {
           const prefs = page.waitForResponse(r => r.url().endsWith("api/prefs") && r.request().method() === "PUT");
@@ -94,6 +97,7 @@ async function main() {
         const title = await page.textContent("#page-home h1");
         assert.ok(title);
         titles.add(title.trim());
+        layoutWarnings.add(await page.textContent("#layout-remote"));
         for (const width of [390, 768, 1440]) {
           await page.setViewportSize({ width, height: 900 });
           const overflows = await page.evaluate(() => {
@@ -114,6 +118,7 @@ async function main() {
         assert.equal(await page.inputValue("#apikey"), "unsaved local value");
       }
       assert.equal(titles.size, languages.length, "Expected distinct localized home titles");
+      assert.equal(layoutWarnings.size, languages.length, "Expected localized page transfer warnings");
       await page.reload();
       assert.equal(await page.inputValue("#topbar-lang"), "pt");
       assert.equal(await page.inputValue("#apikey"), "");
@@ -145,7 +150,10 @@ async function main() {
       await page.fill("#qps", "9");
       await page.fill("#term-workers", "12");
       await page.fill("#term-qps", "5");
+      await page.click("#clear-layout");
       await saveRates([9, 17, 5, 12]);
+      await page.waitForFunction(() => document.querySelector("#layout-remote").style.display === "none");
+      assert.equal(await page.inputValue("#rpc-doclayout"), "");
     });
     await runSite(browser, ["--ui-lang", "en"], async page => {
       assert.equal(await page.inputValue("#topbar-lang"), "en");

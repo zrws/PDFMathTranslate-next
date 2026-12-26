@@ -1,4 +1,8 @@
-use crate::{Message, Request, text};
+use crate::{
+    Message, Request,
+    frames::{Frame, Queue, Snapshot},
+    text,
+};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
 };
-use tokio::sync::mpsc::Sender;
+use tokio::sync::{mpsc::Sender, oneshot};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::{
@@ -28,12 +32,47 @@ thread_local! {
     static BUSY:Cell<bool>=const{Cell::new(false)};
     static MINIMIZED:Cell<bool>=const{Cell::new(false)};
     static FRAMES: RefCell<crate::frames::Frames> = RefCell::default();
-    static LAST_STATE:RefCell<Option<Value>>=const{RefCell::new(None)};
+    static LAST_STATE:RefCell<Option<Snapshot>>=const{RefCell::new(None)};
+    static PREVIEW:RefCell<Option<(u64,oneshot::Sender<()>)>>=const{RefCell::new(None)};
 }
-unsafe fn send_message(view: &ICoreWebView2, message: Value) {
-    let json = FRAMES.with_borrow_mut(|frames| frames.next(message));
-    if unsafe { view.PostWebMessageAsJson(&HSTRING::from(json.to_string())) }.is_err() {
+
+// Dropping this sender cancels only the requested page. It also works while
+// the command dispatcher is busy and cannot consume another queued command.
+fn end_preview(id: u64) -> bool {
+    PREVIEW.with_borrow_mut(|active| {
+        if active.as_ref().is_some_and(|(current, _)| *current == id) {
+            active.take();
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn finish_preview(message: &mut Value) {
+    if message["type"] == "reply"
+        && let Some(id) = message["id"].as_u64()
+    {
+        let current = end_preview(id);
+        // A completed preview can be in the output queue when its page is
+        // hidden. Do not serialize this image or send it to WebView2.
+        if !current && message["data"]["image"].is_string() {
+            message["data"] = Value::Null;
+        }
+    }
+}
+
+unsafe fn send_message(view: &ICoreWebView2, mut message: Value) {
+    finish_preview(&mut message);
+    if unsafe { view.PostWebMessageAsJson(&HSTRING::from(message.to_string())) }.is_err() {
         FRAMES.with_borrow_mut(crate::frames::Frames::reset);
+    }
+}
+
+unsafe fn send_snapshot(view: &ICoreWebView2, state: Snapshot) {
+    let message = FRAMES.with_borrow_mut(|frames| frames.next(state));
+    unsafe {
+        send_message(view, message);
     }
 }
 
@@ -309,6 +348,10 @@ fn configure(
             let id=msg["id"].as_u64().unwrap_or_default();
             if action=="ready"{FRAMES.with_borrow_mut(crate::frames::Frames::reset);connected.set(true);}
             else if !connected.get()||id==0||id>i32::MAX as u64{return Ok(());}
+            if action=="cancelPreview" {
+                end_preview(id);
+                return Ok(());
+            }
             if action=="window" {
                 let w=hwnd(host_id);
                 let op=text(&msg["data"]["op"]);
@@ -339,8 +382,20 @@ fn configure(
             }
             let file=if action=="import"{attached_file(&a)}else{None};
             let data=msg.get_mut("data").map(Value::take).unwrap_or_default();
-            if tx.try_send(Message::Request(Request{id,action,data,file})).is_err() &&
+            let preview_stop = if action=="preview" {
+                if MINIMIZED.get() {
+                    if let Some(view)=sender{
+                        view.PostWebMessageAsJson(&HSTRING::from(json!({"type":"reply","id":id,"ok":true,"data":null}).to_string()))?;
+                    }
+                    return Ok(());
+                }
+                let (stop, receiver)=oneshot::channel();
+                PREVIEW.set(Some((id,stop)));
+                Some(receiver)
+            } else {None};
+            if tx.try_send(Message::Request(Request{id,action,data,file,preview_stop})).is_err() &&
                 let Some(sender)=sender {
+                end_preview(id);
                 sender.PostWebMessageAsJson(&HSTRING::from(json!({"type":"reply","id":id,"ok":false,"data":"操作过于频繁，请稍后重试。"}).to_string()))?;
             }
             Ok(())
@@ -429,6 +484,12 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 {
                     let minimized = wp.0 == SIZE_MINIMIZED as usize;
                     if MINIMIZED.replace(minimized) != minimized {
+                        if minimized {
+                            PREVIEW.set(None);
+                            // Release the last visible rows. On restore only a
+                            // complete image of the latest state can be sent.
+                            FRAMES.with_borrow_mut(crate::frames::Frames::reset);
+                        }
                         // WebView2 can evict renderer caches while the independent
                         // native worker continues to run, cancel and export.
                         let _ = c.SetIsVisible(!minimized);
@@ -441,11 +502,11 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                             let _ = v.SetMemoryUsageTargetLevel(level);
                         }
                         if !minimized && let Some(last) = LAST_STATE.take() {
-                            send_message(&view, last);
+                            send_snapshot(&view, last);
                         }
                     }
                     let _ = view.PostWebMessageAsJson(&HSTRING::from(
-                        json!({"type":"windowState","maximized":IsZoomed(w).as_bool()}).to_string(),
+                        json!({"type":"windowState","maximized":IsZoomed(w).as_bool(),"minimized":minimized}).to_string(),
                     ));
                 }
             }
@@ -498,7 +559,7 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 #[derive(Clone)]
 pub struct Output {
     pub id: usize,
-    pending: Arc<Mutex<VecDeque<Value>>>,
+    pending: Arc<Mutex<Queue>>,
 }
 impl Output {
     pub fn new(id: usize) -> Self {
@@ -508,21 +569,22 @@ impl Output {
         }
     }
     pub fn emit(&self, data: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        let notify = pending.is_empty();
-        if data["type"] == "state" && pending.back().is_some_and(|v| v["type"] == "state") {
-            pending.pop_back();
-        }
-        pending.push_back(data);
-        drop(pending);
+        let notify = self.pending.lock().unwrap().message(data);
+        self.wake(notify);
+    }
+    pub fn state(&self, data: &Value, tasks: &crate::tasks::Table) {
+        let notify = self.pending.lock().unwrap().state(data, tasks);
+        self.wake(notify);
+    }
+    fn wake(&self, notify: bool) {
         if notify && self.id != 0 {
             unsafe {
                 let _ = PostMessageW(Some(hwnd(self.id)), WAKE, WPARAM(0), LPARAM(0));
             }
         }
     }
-    pub fn take(&self) -> VecDeque<Value> {
-        std::mem::take(&mut *self.pending.lock().unwrap())
+    pub fn take(&self) -> VecDeque<Frame> {
+        self.pending.lock().unwrap().take()
     }
 }
 
@@ -614,38 +676,36 @@ pub fn run() -> Result<()> {
         let mut dark = false;
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WAKE {
-                for data in updates.take() {
-                    if data["type"] == "quit" {
-                        BUSY.set(false);
-                        let _ = DestroyWindow(window);
-                        break;
-                    }
-                    if data["type"] == "state" {
-                        let state = &data["data"];
-                        BUSY.set(
-                            state["submitting"] == true
-                                || crate::rows(&state["tasks"])
-                                    .iter()
-                                    .any(|t| t["terminal"] == false),
-                        );
-                        if dark != (state["dark"] == true) {
-                            dark = !dark;
-                            let value = dark as i32;
-                            let _ = DwmSetWindowAttribute(
-                                window,
-                                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                                (&value as *const i32).cast(),
-                                4,
-                            );
+                for frame in updates.take() {
+                    let state = match frame {
+                        Frame::State(state) => state,
+                        Frame::Message(data) if data["type"] == "quit" => {
+                            BUSY.set(false);
+                            let _ = DestroyWindow(window);
+                            break;
                         }
-                        // Progress events are snapshots. Keep just the latest
-                        // until restore. Replies always complete their request.
-                        if MINIMIZED.get() {
-                            LAST_STATE.set(Some(data));
+                        Frame::Message(data) => {
+                            // Replies are ordered and still complete when hidden.
+                            send_message(&view, data);
                             continue;
                         }
+                    };
+                    BUSY.set(state.busy());
+                    if dark != (state.fields["dark"] == true) {
+                        dark = !dark;
+                        let value = dark as i32;
+                        let _ = DwmSetWindowAttribute(
+                            window,
+                            DWMWA_USE_IMMERSIVE_DARK_MODE,
+                            (&value as *const i32).cast(),
+                            4,
+                        );
                     }
-                    send_message(&view, data);
+                    if MINIMIZED.get() {
+                        LAST_STATE.set(Some(state));
+                    } else {
+                        send_snapshot(&view, state);
+                    }
                 }
             } else {
                 let _ = TranslateMessage(&msg);
@@ -653,6 +713,7 @@ pub fn run() -> Result<()> {
             }
         }
         let _ = shutdown.send(());
+        PREVIEW.set(None);
         CONTROLLER.set(None);
         let _ = controller.Close();
         let Ok(pending) = worker.join() else {
@@ -665,6 +726,35 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_previews_stop_even_if_a_frame_is_already_queued() {
+        use super::*;
+        use tokio::sync::oneshot::error::TryRecvError;
+        let (sender, mut first) = oneshot::channel();
+        PREVIEW.set(Some((11, sender)));
+        let (sender, mut second) = oneshot::channel();
+        PREVIEW.set(Some((12, sender)));
+        assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
+        assert!(!end_preview(11));
+        let mut stale = json!({"type":"reply","id":11,"data":{"image":"page one"}});
+        finish_preview(&mut stale);
+        assert!(stale["data"].is_null());
+        assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+        let mut current = json!({"type":"reply","id":12,"data":{"image":"page two"}});
+        finish_preview(&mut current);
+        assert_eq!(current["data"]["image"], "page two");
+        let (sender, mut hidden) = oneshot::channel();
+        PREVIEW.set(Some((13, sender)));
+        PREVIEW.set(None);
+        assert_eq!(hidden.try_recv(), Err(TryRecvError::Closed));
+        let mut minimized = json!({"type":"reply","id":13,"data":{"image":"page three"}});
+        finish_preview(&mut minimized);
+        assert!(minimized["data"].is_null());
+        let mut ordinary = json!({"type":"reply","id":14,"data":{"success":true}});
+        finish_preview(&mut ordinary);
+        assert_eq!(ordinary["data"]["success"], true);
+    }
+
     #[test]
     fn installer_sees_instance_mutex_released_after_shutdown() -> anyhow::Result<()> {
         use super::*;
@@ -693,19 +783,30 @@ mod tests {
 
     #[test]
     fn state_queue_is_bounded_by_outstanding_replies() {
-        let sender = super::Output::new(0);
+        use super::*;
+        let sender = Output::new(0);
         let receiver = sender.clone();
+        let tasks = crate::tasks::Table::default();
         for index in 0..1000 {
-            sender.emit(serde_json::json!({"type":"state","index":index}));
+            sender.state(&json!({"index":index}), &tasks);
             if index == 700 {
-                sender.emit(serde_json::json!({"type":"reply","id":17}));
+                sender.emit(json!({"type":"reply","id":17}));
             }
         }
-        let items = receiver.take();
+        let mut items = receiver.take();
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0]["index"], 700);
-        assert_eq!(items[1]["id"], 17);
-        assert_eq!(items[2]["index"], 999);
+        let Some(Frame::State(first)) = items.pop_front() else {
+            panic!()
+        };
+        let Some(Frame::Message(reply)) = items.pop_front() else {
+            panic!()
+        };
+        let Some(Frame::State(last)) = items.pop_front() else {
+            panic!()
+        };
+        assert_eq!(first.fields["index"], 700);
+        assert_eq!(reply["id"], 17);
+        assert_eq!(last.fields["index"], 999);
         assert!(receiver.take().is_empty());
     }
 

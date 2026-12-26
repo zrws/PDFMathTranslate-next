@@ -49,7 +49,7 @@
         <option value="zh">简体中文</option>
       </select>
       <button class="btn sm btn-secondary" id="topbar-save">保存设置</button>
-      <button class="icon-btn" id="topbar-github" title="打开项目主页"><svg class="icon"><use href="#i-github"/></svg></button>
+      <a class="btn sm btn-outline" id="topbar-github" href="#project-source" rel="noopener noreferrer"><svg class="icon"><use href="#i-github"/></svg>源代码</a>
       <button class="icon-btn" id="topbar-theme" title="切换主题"><svg class="icon"><use href="#i-sun"/></svg></button>
     </div>
   </header>
@@ -87,6 +87,8 @@
         </div>
 
         <!-- web-welcome -->
+        <p class="assets-panel layout-warning" id="layout-remote" style="display:none" role="status">当前为远程排版，翻译时会向排版服务发送页面图片。</p>
+        <p class="assets-panel layout-warning" id="layout-invalid" style="display:none" role="alert">远程排版地址无效，已隐藏并停用。请重新填写，或留空保存以清除。</p>
         <p class="assets-panel" id="shared-notice" style="display:none" role="status">临时共享工作区 · 所有登录用户都能查看文档、下载译文和管理任务。请勿上传私密文件，请在本次共享结束前保存译文。</p>
         <section id="assets-panel" class="assets-panel" style="display:none" aria-label="排版资源">
           <span id="assets-status" role="status">正在检查排版资源…</span>
@@ -380,6 +382,16 @@
               <summary>服务高级参数</summary>
               <div class="advanced-grid" id="provider-options"></div>
             </details>
+
+            <div class="field" id="layout-address" style="display:none">
+              <label class="label" for="rpc-doclayout">远程排版服务地址</label>
+              <div class="directory-picker">
+                <input class="input" id="rpc-doclayout" type="url" maxlength="2048" placeholder="https://…" spellcheck="false" autocomplete="off" aria-describedby="rpc-layout-hint">
+                <button class="btn btn-outline" type="button" id="clear-layout">清空排版地址</button>
+              </div>
+              <p id="rpc-layout-hint">留空本机排版，填写后会向该地址发送页面图片。仅使用可信的 HTTP(S) 地址，请勿填写密钥。</p>
+              <p class="layout-warning" id="layout-invalid-hint" style="display:none">远程排版地址无效，已隐藏并停用。请重新填写，或留空保存以清除。</p>
+            </div>
 
             <div class="field">
               <label class="label" for="prompt">自定义系统提示词（可选）</label>

@@ -213,7 +213,7 @@ for n, path in enumerate(sys.argv[1:]):
     assert calls and all(ok for _, ok in calls)
     result = json.loads((sandbox / "result.json").read_text())
     assert terms[0] > 0 and terms[1] == 0, terms
-    assert sum(hints) > 0, hints
+    assert hints[0] > 0 and hints[1] == 0, hints
     csvs = list((sandbox / "自定义译文" / "含术语论文").glob("含术语论文_术语表*.csv"))
     assert len(csvs) == 2 and csvs[0].read_bytes() == csvs[1].read_bytes()
     assert "光谱成像" in csvs[0].read_text(encoding="utf-8-sig")
@@ -225,6 +225,13 @@ for n, path in enumerate(sys.argv[1:]):
         counts = dict(
             connection.execute("SELECT kind,COUNT(*) FROM calls GROUP BY kind")
         )
+        models = {
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT model FROM calls WHERE kind = 'translation'"
+            )
+        }
+    assert models == {"test-a", "test-b"}, models
     assert counts["translation"] > 0 and counts["test"] == counts["discovery"] == 2
     assert counts.get("terminology") == terms[0], counts
     assert len(calls) == sum(counts.values()), (calls, counts)

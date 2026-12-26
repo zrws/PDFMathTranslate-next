@@ -6,6 +6,7 @@ use reqwest::Method;
 
 const OPTIONS: &[&str] = &[
     "provider_options",
+    "rpc_doclayout",
     "term_service",
     "term_base_url",
     "term_model",
@@ -34,6 +35,7 @@ const READ_ONLY: &[&str] = &[
     "service",
     "term_services",
     "term_api_key_set",
+    "rpc_doclayout_invalid",
 ];
 
 impl App {
@@ -59,9 +61,11 @@ impl App {
         );
         body["expected_channel_id"] = data["channel"].take();
         body["expected_channel_revision"] = data["revision"].take();
-        self.api()?
+        let saved = self
+            .api()?
             .send(Method::PUT, "api/settings", &body, None)
             .await?;
+        state::layout_mode(&mut self.state, &saved);
         self.state["notice"] = json!("高级设置已保存，将用于新任务。");
         Ok(())
     }

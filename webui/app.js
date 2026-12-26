@@ -309,6 +309,7 @@
   function taskWarnings(task) {
     var parts = [];
     if (task.skipped_scans) parts.push(fmt("已跳过 {0} 个扫描页。请开启 OCR 后重试。", task.skipped_scans));
+    if (task.extraction_complete === false) parts.push(tr("部分术语未能提取。请核对译文和术语表。"));
     if (task.unplaced_lines) parts.push(fmt("有 {0} 行译文未能排入原版面，请核对输出。", task.unplaced_lines));
     return parts.join(" ");
   }
@@ -334,6 +335,7 @@
     if (!$("page-" + target).classList.contains("active")) main.scrollTop = 0;
     pages.forEach(function (page) { page.classList.toggle("active", page.id === "page-" + target); });
     navItems.forEach(function (item) { item.classList.toggle("active", item.dataset.page === target); });
+    syncPreview();
     if (window.history && window.history.replaceState) {
       window.history.replaceState(null, "", "#" + target);
     }
@@ -509,7 +511,7 @@
     if (!RUST_WEB) return true;
     var split = document.querySelector('[data-pdf-option="split_short_lines"]');
     document.querySelector('[data-pdf-value="short_line_split_factor"]').min = split.checked ? "0.1" : "0";
-    var candidates = "[data-pdf-value]" + (inSettings ? ",#qps,#workers,[data-provider-key]" : "");
+    var candidates = "[data-pdf-value]" + (inSettings ? ",#qps,#workers,#rpc-doclayout,[data-provider-key]" : "");
     var invalid = Array.from(document.querySelectorAll(candidates)).find(function (input) {
       return !input.disabled && !input.checkValidity();
     });
@@ -582,9 +584,11 @@
     labelFiles();
     updateSubmitButton();
     show($("preview-kind"), false);
+    $("preview-kind").onchange = null;
+    $("preview-kind").replaceChildren();
     if (file) {
       renderFileRow(file);
-      setPreviewSource("/api/files/" + encodeURIComponent(file.file_id) + "/preview", file.pages || 1);
+      setPreviewSource("/api/files/" + encodeURIComponent(file.file_id) + "/preview", file.pages || 1, file.file_id);
     } else {
       show($("file-row"), false);
       releasePreview();
@@ -604,8 +608,8 @@
       var index = state.files.findIndex(function (item) { return item.file_id === file.file_id; });
       if (index < 0) state.files.push(file);
       else state.files[index] = file;
-      showPage("home");
       selectFile(file);
+      showPage("home");
       ui.info("已载入原文", "请核对当前设置，再开始翻译。");
     } catch (error) {
       ui.error("导入失败", error.message);
@@ -946,8 +950,11 @@
             var previewKind = task.outputs && task.outputs.dual
               ? "dual"
               : (task.outputs && task.outputs.mono ? "mono" : null);
-            if (previewKind && (!state.file || state.file.taskId === task.id)) {
-              previewTask(task, previewKind);
+            // An unattended queue has no preview target. A manual selection
+            // (a page, original, or output version) wins over auto-preview.
+            if (previewKind && state.file && state.file.taskId === task.id &&
+                state.preview.followFile === state.file.file_id) {
+              previewTask(task, previewKind, state.file.file_id);
             }
             var warning = taskWarnings(task);
             if (warning) ui.info("部分内容保留原文", warning);
@@ -1029,8 +1036,8 @@
   function revealOutput(task, kind) {
     if (RUST_WEB) {
       kind = kind || (task.outputs.dual ? "dual" : "mono");
-      showPage("home");
       previewTask(task, kind);
+      showPage("home");
       $("preview-area").scrollIntoView({ block: "center" });
       return;
     }
@@ -1053,51 +1060,77 @@
       mono_no_watermark: tr("单语版") + " · " + tr("无水印"), dual_no_watermark: tr("双语版") + " · " + tr("无水印") };
   }
 
-  function previewTask(task, kind) {
+  function previewTask(task, kind, followFile) {
     var label = previewLabels();
     var choices = PDF_KINDS.filter(function (k) { return task.outputs[k]; });
-    if (RUST_WEB) choices.unshift("source");
+    if (RUST_WEB && task.has_source !== false) choices.unshift("source");
     var select = $("preview-kind");
     select.replaceChildren();
     choices.forEach(function (key) { select.add(new Option(label[key], key, false, key === kind)); });
     show(select, choices.length > 1);
-    select.onchange = function () {
+    function version(automatic) {
       var suffix = select.value === "source" ? "/source-preview" : "/preview?kind=" + encodeURIComponent(select.value);
-      setPreviewSource("/api/tasks/" + encodeURIComponent(task.id) + suffix, task.page_count);
-    };
-    select.onchange();
+      setPreviewSource("/api/tasks/" + encodeURIComponent(task.id) + suffix, task.page_count, automatic);
+    }
+    select.onchange = function () { version(); };
+    version(followFile);
   }
 
   function releasePreview() {
-    if (state.preview.controller) state.preview.controller.abort();
-    if (state.preview.blob) URL.revokeObjectURL(state.preview.blob);
-    $("preview-area").removeAttribute("aria-busy");
+    var preview = state.preview;
+    if (preview.controller) preview.controller.abort();
+    preview.controller = null;
+    if (preview.blob) URL.revokeObjectURL(preview.blob);
+    preview.blob = null;
+    var area = $("preview-area");
+    if (preview.source) area.replaceChildren();
+    area.removeAttribute("aria-busy");
   }
 
-  function setPreviewSource(source, fallbackPages) {
+  function previewVisible() {
+    return !document.hidden && $("page-home").classList.contains("active");
+  }
+
+  // Keep a small selection while hidden, without holding an image or a
+  // pending renderer. Restoring the same page does not change the selection.
+  function syncPreview() {
+    var preview = state.preview;
+    if (!preview.source) return;
+    if (!previewVisible()) releasePreview();
+    else if (!preview.controller && !preview.blob) loadPreview(preview.page);
+  }
+
+  function setPreviewSource(source, fallbackPages, followFile) {
     releasePreview();
-    state.preview = { source: source, page: 1, pages: fallbackPages || 1 };
-    loadPreview(1);
+    state.preview = { source: source, page: 1, pages: fallbackPages || 1, followFile: followFile };
+    $("preview-prev").disabled = $("preview-next").disabled = true;
+    syncPreview();
   }
 
-  function loadPreview(page) {
+  function loadPreview(page, manual) {
     var preview = state.preview;
     var area = $("preview-area");
-    if (!area || !preview.source) return;
+    if (!area || !preview.source || !previewVisible()) return;
+    if (manual) preview.followFile = null;
     if (preview.controller) preview.controller.abort();
     var controller = new AbortController();
     preview.controller = controller;
     var target = Math.max(1, Math.min(page, preview.pages || 1));
     preview.page = target;
+    function current() {
+      return !controller.signal.aborted && state.preview === preview &&
+        preview.controller === controller && previewVisible();
+    }
     var url = preview.source + (preview.source.indexOf("?") >= 0 ? "&" : "?") + "page=" + target + "&width=900";
     area.setAttribute("aria-busy", "true");
-    fetch(url, { signal: controller.signal }).then(function (res) {
+    fetch(url, { signal: controller.signal }).then(async function (res) {
+      if (!current()) return;
       if (!res.ok) return res.json().then(function (body) { throw new Error(body.detail || "页面不可用"); });
+      var blob = await res.blob();
+      // A late response must not even change the bounds of the next page.
+      if (!current()) return;
       preview.pages = parseInt(res.headers.get("X-Page-Count"), 10) || preview.pages;
       preview.page = parseInt(res.headers.get("X-Page-Index"), 10) || target;
-      return res.blob();
-    }).then(function (blob) {
-      if (controller.signal.aborted) return;
       if (preview.blob) URL.revokeObjectURL(preview.blob);
       preview.blob = URL.createObjectURL(blob);
       var image = new Image();
@@ -1111,17 +1144,25 @@
       $("preview-prev").disabled = preview.page <= 1;
       $("preview-next").disabled = preview.page >= preview.pages;
     }).catch(function (error) {
-      if (!controller.signal.aborted) setText(area, tr("预览失败") + " · " + tr(error.message));
+      if (!current()) return;
+      releasePreview();
+      setText(area, tr("预览失败") + " · " + tr(error.message));
     }).finally(function () {
-      if (!controller.signal.aborted) area.removeAttribute("aria-busy");
+      if (preview.controller === controller) {
+        preview.controller = null;
+        area.removeAttribute("aria-busy");
+      }
     });
   }
 
   function initPreviewNav() {
     var prev = $("preview-prev");
     var next = $("preview-next");
-    if (prev) prev.addEventListener("click", function () { loadPreview(state.preview.page - 1); });
-    if (next) next.addEventListener("click", function () { loadPreview(state.preview.page + 1); });
+    if (prev) prev.addEventListener("click", function () { loadPreview(state.preview.page - 1, true); });
+    if (next) next.addEventListener("click", function () { loadPreview(state.preview.page + 1, true); });
+    document.addEventListener("visibilitychange", syncPreview);
+    window.addEventListener("pagehide", releasePreview);
+    window.addEventListener("pageshow", syncPreview);
   }
 
   /* ------------------------------------------------------- 偏好与主题 */
@@ -1172,10 +1213,9 @@
 
   function initTopbar() {
     var github = $("topbar-github");
-    if (github) {
-      github.addEventListener("click", function () {
-        window.open("https://github.com/zrws/PDFMathTranslate-next", "_blank", "noopener,noreferrer");
-      });
+    if (github && github.getAttribute("href") === "#project-source") {
+      github.href = "https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop";
+      github.target = "_blank";
     }
     var theme = $("topbar-theme");
     if (theme) {
@@ -1294,7 +1334,7 @@
         if (RUST_WEB && task.has_source) {
           actions += '<button class="icon-btn" title="' + esc(tr("按当前设置载入原文")) + '" data-source-task="' + esc(task.id) + '">' + icon("i-folder-open") + "</button>";
         }
-        if ((task.status === "failed" || task.status === "cancelled") && task.has_source !== false) {
+        if ((task.status === "failed" || task.status === "cancelled") && task.has_source !== false && !task.legacy_web) {
           actions += "<button class=\"icon-btn\" title=\"" + esc(tr("重试")) + "\" data-retry=\"" + esc(task.id) + "\">" + icon("i-loader") + "</button>";
         }
         if (task.status === "running" || task.status === "queued") {
@@ -1708,6 +1748,13 @@
       if (mono && typeof settings.no_mono === "boolean") mono.checked = !settings.no_mono;
       $("watermark-mode").value = settings.watermark_output_mode || "watermarked";
       if (RUST_WEB) {
+        var editLayout = !SHARED && !settings.sensitive_input_disabled;
+        show($("layout-remote"), !!settings.rpc_doclayout_enabled);
+        show($("layout-invalid"), !!settings.rpc_doclayout_invalid);
+        show($("layout-invalid-hint"), !!settings.rpc_doclayout_invalid);
+        show($("layout-address"), editLayout);
+        $("rpc-doclayout").disabled = !editLayout;
+        $("rpc-doclayout").value = editLayout ? settings.rpc_doclayout || "" : "";
         show($("layout-options"), true);
         document.querySelectorAll("[data-pdf-option]").forEach(function (input) {
           input.checked = !!settings[input.dataset.pdfOption];
@@ -1779,6 +1826,10 @@
       if (state.settings.sensitive_input_disabled) {
         ["api_key", "service", "base_url", "model"].forEach(function (name) { delete payload[name]; });
       } else {
+        var address = $("rpc-doclayout").value.trim();
+        if (state.settings.rpc_doclayout_invalid || address !== (state.settings.rpc_doclayout || "")) {
+          payload.rpc_doclayout = address;
+        }
         var guide = state.settings.channel_guides[payload.service] || {};
         if (!guide.endpoint) delete payload.base_url;
         if (!guide.model) delete payload.model;
@@ -1990,6 +2041,10 @@
   }
 
   function initSettings() {
+    $("clear-layout").addEventListener("click", function () {
+      $("rpc-doclayout").value = "";
+      $("rpc-doclayout").focus();
+    });
     $("svc").addEventListener("change", syncService);
     $("term-svc").addEventListener("change", syncTermService);
     $("rate").addEventListener("change", function () { syncRate(""); });

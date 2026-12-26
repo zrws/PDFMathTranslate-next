@@ -2,6 +2,7 @@ use super::*;
 use anyhow::bail;
 use reqwest::Method;
 use state::{destination, mode};
+use std::collections::HashSet;
 use tasks::{by_id, export_kinds};
 
 impl App {
@@ -18,35 +19,153 @@ impl App {
         self.tasks.merge(task);
         self.tasks.refresh(&mut self.state);
     }
-    pub(crate) async fn resume(&mut self) {
+    fn synchronized(&mut self, op: &Value, task: Value) {
+        if op["Kind"] == "create" {
+            self.remove(&op["Payload"]["file_id"]);
+        }
+        self.tasks.merge(task);
+    }
+
+    fn check_destination(&mut self, path: &str, interactive: bool) -> Result<()> {
+        let id = self.output.id;
+        self.locations.approve(path, self.state["defaultDirectory"] == path, |folder| {
+            interactive && id != 0 && window::confirm(id, &format!(
+                "当前工作区尚未确认以下保存位置。换盘或搬动程序后，原目录可能已属于其他人。\n\n{folder}\n\n是否继续保存并记住此位置？选择“否”会保留文档和待同步记录。"
+            ))
+        })
+    }
+
+    async fn check_pending(
+        &mut self,
+        api: &Api,
+        op: &Value,
+        interactive: bool,
+        declined: &mut HashSet<String>,
+    ) -> Result<()> {
+        let task = if locations::needs_task(op) {
+            let (endpoint, _) = text(&op["Endpoint"])
+                .rsplit_once('/')
+                .context("待同步操作格式错误。")?;
+            api.get(endpoint).await?
+        } else {
+            Value::Null
+        };
+        if let Some(path) = locations::pending(op, &task, &self.home, &self.state)? {
+            // A missing task must not prevent other recoverable operations
+            // from being confirmed. Ask at most once per path in this batch.
+            if let Err(error) =
+                self.check_destination(&path, interactive && !declined.contains(&path))
+            {
+                declined.insert(path);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn resume(&mut self, manual: bool) {
         let Ok(api) = self.api() else { return };
         let pending = self.outbox.as_ref().unwrap().pending.clone();
         let mut failures = 0;
+        let mut held = 0;
+        let mut declined = HashSet::new();
+        let mut uncertain = Vec::new();
         for op in pending.as_object().unwrap().values() {
-            match self.outbox.as_mut().unwrap().replay(&api, op).await {
-                Ok(task) => {
-                    if op["Kind"] == "create" {
-                        self.remove(&op["Payload"]["file_id"]);
-                    }
-                    self.tasks.merge(task);
+            // Export replay can write immediately, whereas translation
+            // receipt lookup never writes a file or sends a provider request.
+            let result = if op["Kind"] == "export" {
+                if self
+                    .check_pending(&api, op, manual, &mut declined)
+                    .await
+                    .is_err()
+                {
+                    held += 1;
+                    continue;
                 }
+                self.outbox
+                    .as_mut()
+                    .unwrap()
+                    .replay(&api, op)
+                    .await
+                    .map(Some)
+            } else {
+                self.outbox.as_mut().unwrap().reconcile(&api, op).await
+            };
+            match result {
+                Ok(Some(task)) => self.synchronized(op, task),
+                Ok(None) => uncertain.push(op),
                 Err(_) => failures += 1,
             }
         }
-        self.tasks.refresh(&mut self.state);
-        if !pending.as_object().unwrap().is_empty() {
-            self.state["notice"] = if failures == 0 {
-                json!("待同步操作已恢复，沿用原请求标识。")
-            } else {
-                json!(format!("仍有 {failures} 项操作待同步，请检查服务后重试。"))
-            };
+        // Never treat a server error as permission to submit a paid request.
+        // Only explicitly absent receipts can be sent again after confirmation.
+        if manual && !uncertain.is_empty() {
+            let count = uncertain.len();
+            let prompt = format!(
+                "有 {count} 个翻译请求没有有效回执，可能未送达，也可能已超过 24 小时。\n\n请先核对任务队列和渠道调用记录。重新发送可能再次上传文档内容并重复计费。\n\n要重新发送这 {count} 个请求吗？取消会保留待同步记录。"
+            );
+            if window::confirm(self.output.id, &prompt) {
+                for op in uncertain.drain(..) {
+                    if self
+                        .check_pending(&api, op, true, &mut declined)
+                        .await
+                        .is_err()
+                    {
+                        held += 1;
+                        continue;
+                    }
+                    match self.outbox.as_mut().unwrap().replay(&api, op).await {
+                        Ok(task) => self.synchronized(op, task),
+                        Err(_) => failures += 1,
+                    }
+                }
+            }
         }
+        self.tasks.refresh(&mut self.state);
+        if pending.as_object().unwrap().is_empty() {
+            if manual {
+                self.state["notice"] = json!("没有待同步操作。");
+            }
+            return;
+        }
+        self.state["notice"] = if held > 0 {
+            let unacknowledged = if uncertain.is_empty() {
+                String::new()
+            } else {
+                format!("另有 {} 个翻译请求无回执，未重发。", uncertain.len())
+            };
+            json!(format!(
+                "仍有 {} 项操作待同步，其中 {held} 项尚未确认保存位置。{unacknowledged}请求已保留，请在设置的「数据与维护」核对并重试，或为已完成的任务另选保存目录。",
+                held + failures + uncertain.len()
+            ))
+        } else if !uncertain.is_empty() {
+            json!(format!(
+                "仍有 {} 项待同步，其中 {} 个翻译请求没有有效回执，已保留且未重发。请核对任务队列，再到设置的「数据与维护」处理。",
+                failures + uncertain.len(),
+                uncertain.len()
+            ))
+        } else if failures > 0 {
+            json!(format!(
+                "仍有 {failures} 项操作待同步，已保留原请求，请检查服务后重试。"
+            ))
+        } else {
+            json!("待同步操作已恢复，沿用原请求标识。")
+        };
     }
     async fn submit(&mut self, api: &Api) -> Result<()> {
         ensure!(
             self.state["canSubmit"] == true,
             "请确认文件、语言、资源和输出选项。"
         );
+        if self.state["useSourceDirectory"] != true {
+            let path = text(destination(&self.state)).to_owned();
+            if text(&self.state["taskDirectory"]).trim().is_empty() {
+                self.check_destination(&path, true)?;
+            } else {
+                // A per-batch override was entered in the current window.
+                self.locations.approve(&path, false, |_| true)?;
+            }
+        }
         let s = &self.state;
         let pages = if s["allPages"] == true {
             ""
@@ -75,15 +194,32 @@ impl App {
                 .unwrap()
                 .send(api, "create", "api/tasks", payload.clone())
                 .await;
-            let task = result.map_err(|e| {
-                anyhow::anyhow!("已提交 {i}/{} 份，其余文件仍保留。{e}", batch.len())
-            })?;
-            self.tasks.batch.push(text(&task["id"]).to_owned());
+            let task = match result {
+                Ok(task) => task,
+                Err(e) => {
+                    // Show every accepted job, including a partial group of ten.
+                    self.tasks.refresh(&mut self.state);
+                    bail!("已提交 {i}/{} 份，其余文件仍保留。{e}", batch.len());
+                }
+            };
+            if task["options"]["save_mode"] == "source" {
+                // This fresh import was verified against its original PDF.
+                // A retry later can use the same target in this workspace.
+                let _ = self
+                    .locations
+                    .approve(text(&task["options"]["export_dir"]), false, |_| true);
+            }
+            self.tasks.batch.insert(text(&task["id"]).to_owned());
             self.remove(&file["id"]);
-            self.accepted(task);
+            self.state["selectedTask"] = task["id"].clone();
+            self.tasks.merge(task);
             if i % 10 == 9 {
+                self.tasks.refresh(&mut self.state);
                 self.publish();
             }
+        }
+        if !batch.len().is_multiple_of(10) {
+            self.tasks.refresh(&mut self.state);
         }
         self.state["submitting"] = json!(false);
         self.state["taskDirectory"] = json!("");
@@ -104,6 +240,16 @@ impl App {
         );
         let endpoint = format!("api/tasks/{}/export", text(&s["selectedTask"]));
         let body = json!({"directory":s["exportDirectory"],"save_mode":mode(&s["exportToSource"]),"kinds":export_kinds(s)});
+        if s["exportToSource"] == true {
+            let row = by_id(&self.tasks.entries, &s["selectedTask"]).context("找不到任务。")?;
+            let path = text(&row["options"]["source_directory"]).to_owned();
+            self.check_destination(&path, true)?;
+        } else if s["exportDirectory"] == s["defaultDirectory"] {
+            self.check_destination(text(&body["directory"]), true)?;
+        } else {
+            self.locations
+                .approve(text(&body["directory"]), false, |_| true)?;
+        }
         let task = self
             .outbox
             .as_mut()
@@ -124,6 +270,10 @@ impl App {
             &mut self.state,
             &api.send(Method::PUT, "api/prefs", &data, None).await?,
         );
+        if data["save_mode"] != "source" {
+            self.locations
+                .approve(text(&self.state["defaultDirectory"]), true, |_| true)?;
+        }
         self.state["notice"] = json!("已保存默认目录和保存方式。");
         Ok(())
     }
@@ -147,13 +297,23 @@ impl App {
         let mut body = json!({"qps":qps,"pool_max_workers":pool,
             "primary_font_family":if s["primaryFont"]=="auto"{""}else{text(&s["primaryFont"])},
             "custom_system_prompt":s["customPrompt"],"resource_tier":s["tier"],"lang_in":s["source"],"lang_out":s["target"],
-            "download_dir":s["saveDirectory"],"save_mode":mode(&s["defaultToSource"]),"auto_update":s["autoCheckUpdates"]});
+            "save_mode":mode(&s["defaultToSource"]),"auto_update":s["autoCheckUpdates"]});
+        // A routine provider/settings change must not implicitly authorize or
+        // even probe an old directory on a different drive or network share.
+        let changed = s["saveDirectory"] != s["defaultDirectory"];
+        if changed {
+            body["download_dir"] = s["saveDirectory"].clone();
+        }
         state::layout(s, &mut body);
         state::settings(
             &mut self.state,
             &api.send(Method::PUT, "api/settings", &body, None).await?,
         );
         state::prefs(&mut self.state, &api.get("api/prefs").await?);
+        if changed {
+            self.locations
+                .approve(text(&self.state["defaultDirectory"]), true, |_| true)?;
+        }
         self.state["notice"] = json!("设置已保存。");
         Ok(())
     }
@@ -386,7 +546,7 @@ impl App {
                         self.state["notice"] =
                             json!("已清除终态历史，正在翻译的任务和已保存文件仍保留。");
                     }
-                    "resume" => self.resume().await,
+                    "resume" => self.resume(true).await,
                     "dismissPending" => {
                         let outbox = self.outbox.as_mut().unwrap();
                         let count = outbox.pending.as_object().unwrap().len();
@@ -415,6 +575,7 @@ impl App {
             action,
             data,
             file,
+            mut preview_stop,
         } = req;
         let ident = &data["id"];
         match action.as_str() {
@@ -468,6 +629,32 @@ impl App {
                     self.state["selectedFile"] = ident.clone();
                 }
             }
+            "loadTaskSource" => {
+                let task = by_id(&self.tasks.entries, ident).context("此任务已移除。")?;
+                ensure!(tasks::legacy_web(task), "请选择旧 Web 任务。");
+                let row = self
+                    .api()?
+                    .get(&format!("api/tasks/{}/source", escape(text(ident))))
+                    .await?;
+                let files = rows(&self.state["files"]);
+                let exists = by_id(files, &row["file_id"]).is_some();
+                ensure!(exists || files.len() < 500, "每批最多导入 500 份文档。");
+                ensure!(
+                    files.is_empty() || self.state["useSourceDirectory"] != true,
+                    "旧 Web 任务没有源目录。请先在工作台选择保存目录，再载入原文。"
+                );
+                self.cancel(false);
+                if !exists {
+                    self.state["files"].as_array_mut().unwrap().push(json!({
+                        "id":row["file_id"],"filename":row["filename"],"pages":row["pages"],
+                        "bytes":row["size"],"legacyWeb":true
+                    }));
+                }
+                self.state["selectedFile"] = row["file_id"].clone();
+                self.state["useSourceDirectory"] = json!(false);
+                self.state["notice"] =
+                    json!("已载入旧 Web 原文。请核对当前渠道、页码和保存目录，再开始翻译。");
+            }
             "selectTask" | "previewTask" | "taskAction" => {
                 ensure!(
                     by_id(&self.tasks.entries, ident).is_some(),
@@ -485,6 +672,11 @@ impl App {
                     let path = format!("api/tasks/{}/{name}", text(ident));
                     let task = match name {
                         "retry" if self.state["canRetry"] == true => {
+                            let row = by_id(&self.tasks.entries, ident).context("找不到任务。")?;
+                            if row["options"]["auto_export"] == true {
+                                let target = text(&row["options"]["export_dir"]).to_owned();
+                                self.check_destination(&target, true)?;
+                            }
                             self.outbox
                                 .as_mut()
                                 .unwrap()
@@ -500,12 +692,29 @@ impl App {
                 }
             }
             "preview" => {
+                // The selection may already have changed during a file dialog
+                // or batch import. An abandoned page cannot report a new error.
+                if preview_stop.as_mut().is_some_and(|stop| {
+                    !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+                }) {
+                    return Ok(Some(Value::Null));
+                }
                 let api = self.api()?;
                 let url = self.tasks.preview_url(&self.state, &data)?;
                 self.cancel(false);
                 let tx = self.tx.clone();
                 let handle = tokio::spawn(async move {
-                    let result = api.preview(&url).await;
+                    // Closing the request drops the HTTP connection and
+                    // releases the renderer, even during a long batch upload.
+                    let result = if let Some(stop) = preview_stop {
+                        tokio::select! {
+                            biased;
+                            _ = stop => Ok(Value::Null),
+                            result = api.preview(&url) => result,
+                        }
+                    } else {
+                        api.preview(&url).await
+                    };
                     let _ = tx.send(Message::Preview(id, result)).await;
                 });
                 self.preview = Some(Pending { id, handle });

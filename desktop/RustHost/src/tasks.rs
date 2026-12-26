@@ -1,13 +1,24 @@
 use crate::{rows, text};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
+
+/// Rows are immutable once shown. All pending frames can share them until
+/// that specific task changes, including while the window is minimized.
+pub(crate) type Table = Arc<Vec<Arc<Value>>>;
 
 #[derive(Default)]
 pub struct Tasks {
     pub entries: Vec<Value>,
     pub cursor: Option<String>,
-    pub batch: Vec<String>,
+    pub batch: HashSet<String>,
+    pub table: Table,
+    changed: HashSet<String>,
+    reorder: bool,
     instance: String,
     watermark: u64,
     selected_shape: Option<(String, Value)>,
@@ -95,10 +106,12 @@ fn display(task: &Value) -> Value {
     })
     .collect();
     json!({"id":task["id"],"revision":task["revision"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
+        "legacyWeb":legacy_web(task), "hasSource":text(&task["file_sha256"]).len()==64,
         "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
         "requestedDirectory":text(&opts["export_dir"]),
         "peakRssBytes":task["peak_rss_bytes"].as_u64(),"totalSeconds":task["total_seconds"].as_f64(),
         "layoutCacheHits":task["layout_cache_hits"].as_u64(),"skippedScans":task["skipped_scans"].as_u64(),
+        "extractionComplete":task["extraction_complete"].as_bool(),
         "mainTokens":task["token_usage"]["main"]["total"].as_u64(),
         "termTokens":task["token_usage"]["term"]["total"].as_u64(),
         "unplacedLines":task["unplaced_lines"].as_u64().unwrap_or_default(), "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
@@ -106,6 +119,10 @@ fn display(task: &Value) -> Value {
         "articleKey":format!("{}|{name}",text(&opts["source_directory"])),"articleTitle":title,
         "createdLabel":short_date(&task["created_at"]),"channelName":opts["channel_name"].as_str().unwrap_or("历史配置"),
         "languages":format!("{} → {}",text(&task["lang_in"]),text(&task["lang_out"])),"kinds":outputs,"savedFiles":saved})
+}
+
+pub fn legacy_web(task: &Value) -> bool {
+    task["legacy_web"] == true || task["stage"] == "已迁移的历史"
 }
 
 pub fn export_kinds(state: &Value) -> Vec<&'static str> {
@@ -125,15 +142,32 @@ impl Tasks {
     pub fn active(&self) -> bool {
         self.entries.iter().any(|v| !terminal(v))
     }
+    fn accepts(current: &Value, next: &Value) -> bool {
+        if terminal(current) && !terminal(next) {
+            return false;
+        }
+        match next["revision"].as_u64().cmp(&current["revision"].as_u64()) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            // Legacy rows can lack a revision. A fresh event may also carry
+            // corrected metadata without advancing the task revision.
+            std::cmp::Ordering::Equal => current != next,
+        }
+    }
+
     pub fn merge(&mut self, new: Value) {
-        if let Some(row) = self.entries.iter_mut().find(|v| v["id"] == new["id"]) {
-            if new["revision"].as_u64() <= row["revision"].as_u64()
-                || terminal(row) && !terminal(&new)
-            {
+        let id = text(&new["id"]);
+        if let Some(row) = self.entries.iter_mut().find(|v| v["id"] == id) {
+            if !Self::accepts(row, &new) {
                 return;
             }
+            self.reorder |=
+                terminal(row) != terminal(&new) || row["created_at"] != new["created_at"];
+            self.changed.insert(id.to_owned());
             *row = new;
         } else {
+            self.reorder = true;
+            self.changed.insert(id.to_owned());
             self.entries.push(new);
         }
     }
@@ -146,13 +180,28 @@ impl Tasks {
             if instance == self.instance && seq < self.watermark {
                 return false;
             }
-            if instance != self.instance {
+            // A snapshot replaces membership. Keep newer HTTP responses
+            // already received from the same instance, in one linear pass.
+            let mut previous = HashMap::new();
+            if instance == self.instance {
+                previous.reserve(self.entries.len());
+                for old in self.entries.drain(..) {
+                    previous.insert(text(&old["id"]).to_owned(), old);
+                }
+            } else {
                 self.entries.clear();
             }
-            self.entries
-                .retain(|old| by_id(rows(&data["tasks"]), &old["id"]).is_some());
+            self.reorder = true;
             for row in rows(&data["tasks"]) {
-                self.merge(row.clone());
+                let id = text(&row["id"]);
+                if let Some(old) = previous.remove(id)
+                    && !Self::accepts(&old, row)
+                {
+                    self.entries.push(old);
+                } else {
+                    self.changed.insert(id.to_owned());
+                    self.entries.push(row.clone());
+                }
             }
             self.cursor = data["next_cursor"].as_str().map(String::from);
             self.instance = instance.to_string();
@@ -167,32 +216,73 @@ impl Tasks {
         self.watermark = seq;
         true
     }
+
+    fn refresh_table(&mut self) {
+        if self.reorder || self.table.len() != self.entries.len() {
+            self.entries.sort_by(|a, b| {
+                terminal(a).cmp(&terminal(b)).then_with(|| {
+                    b["created_at"]
+                        .as_f64()
+                        .partial_cmp(&a["created_at"].as_f64())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+            });
+            // A completion can move many other rows. Reuse their displays
+            // by identity even if their indices changed.
+            let previous: HashMap<_, _> = self.table.iter().map(|v| (text(&v["id"]), v)).collect();
+            let table = self
+                .entries
+                .iter()
+                .map(|task| {
+                    let id = text(&task["id"]);
+                    if !self.changed.contains(id)
+                        && let Some(row) = previous.get(id)
+                    {
+                        Arc::clone(row)
+                    } else {
+                        Arc::new(display(task))
+                    }
+                })
+                .collect();
+            self.table = Arc::new(table);
+            self.reorder = false;
+        } else if !self.changed.is_empty() {
+            // The common case is one progress row. Copy at most the vector
+            // of references, never all of the task strings and file lists.
+            let table = Arc::make_mut(&mut self.table);
+            for (task, row) in self.entries.iter().zip(table) {
+                if self.changed.contains(text(&task["id"])) {
+                    *row = Arc::new(display(task));
+                }
+            }
+        }
+        self.changed.clear();
+    }
+
     pub fn refresh(&mut self, s: &mut Value) {
-        self.entries.sort_by(|a, b| {
-            terminal(a).cmp(&terminal(b)).then_with(|| {
-                b["created_at"]
-                    .as_f64()
-                    .partial_cmp(&a["created_at"].as_f64())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-        });
-        let active = self.entries.iter().filter(|v| !terminal(v)).count();
-        let batch: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|v| self.batch.iter().any(|id| v["id"] == *id))
-            .collect();
-        let count = |status: &str| batch.iter().filter(|v| v["status"] == status).count();
-        s["batchSummary"] = if batch.is_empty() {
+        self.refresh_table();
+        let (mut active, mut batch, mut done, mut running, mut queued, mut failed) =
+            (0, 0, 0, 0, 0, 0);
+        for row in &self.entries {
+            if !terminal(row) {
+                active += 1;
+            }
+            if self.batch.contains(text(&row["id"])) {
+                batch += 1;
+                match text(&row["status"]) {
+                    "done" => done += 1,
+                    "running" => running += 1,
+                    "queued" => queued += 1,
+                    "failed" | "cancelled" => failed += 1,
+                    _ => {}
+                }
+            }
+        }
+        s["batchSummary"] = if batch == 0 {
             json!("支持一次选择多份 PDF，文档按队列逐份处理。")
         } else {
             json!(format!(
-                "本批 {} 份，完成 {}，进行中 {}，等待 {}，失败或取消 {}",
-                batch.len(),
-                count("done"),
-                count("running"),
-                count("queued"),
-                count("failed") + count("cancelled")
+                "本批 {batch} 份，完成 {done}，进行中 {running}，等待 {queued}，失败或取消 {failed}"
             ))
         };
         s["summary"] = json!(format!(
@@ -200,7 +290,6 @@ impl Tasks {
             self.entries.len() - active
         ));
         s["moreHistory"] = json!(self.cursor.is_some());
-        s["tasks"] = Value::Array(self.entries.iter().map(display).collect());
         self.selection(s);
     }
     pub fn selection(&mut self, s: &mut Value) {
@@ -232,7 +321,8 @@ impl Tasks {
         }
         s["canExport"] = json!(t["status"] == "done" && !export_kinds(s).is_empty());
         s["canCancel"] = json!(task.is_some() && !terminal(t) && t["saving"] != true);
-        s["canRetry"] = json!(matches!(text(&t["status"]), "failed" | "cancelled"));
+        s["canRetry"] =
+            json!(!legacy_web(t) && matches!(text(&t["status"]), "failed" | "cancelled"));
         s["exportDestination"] = if s["exportToSource"] == true {
             json!(src)
         } else {
@@ -282,6 +372,95 @@ impl Tasks {
 mod tests {
     use super::*;
     #[test]
+    fn batch_progress_only_rebuilds_changed_displays_even_after_sorting() {
+        let mut tasks = Tasks::default();
+        let mut state = json!({"selectedTask":"task50","defaultDirectory":"folder"});
+        for i in 0..500 {
+            let id = format!("task{i}");
+            tasks.batch.insert(id.clone());
+            tasks.merge(
+                json!({"id":id,"revision":1,"created_at":500-i,"filename":"example.pdf",
+                "status":if i==50 {"running"}else{"queued"},"outputs":{},"progress":0}),
+            );
+        }
+        tasks.refresh(&mut state);
+        let old = tasks.table.clone();
+        assert_eq!(
+            state["batchSummary"],
+            "本批 500 份，完成 0，进行中 1，等待 499，失败或取消 0"
+        );
+        let mut progress = tasks.entries[50].clone();
+        progress["progress"] = json!(62);
+        progress["revision"] = json!(2);
+        tasks.merge(progress.clone());
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table[50]["progress"], 62);
+        assert_eq!(old[50]["progress"], 0);
+        assert_eq!(
+            old.iter()
+                .zip(tasks.table.iter())
+                .filter(|(a, b)| Arc::ptr_eq(a, b))
+                .count(),
+            499
+        );
+        let current = tasks.table.clone();
+        tasks.merge(progress.clone());
+        tasks.refresh(&mut state);
+        assert!(Arc::ptr_eq(&current, &tasks.table));
+        progress["status"] = json!("done");
+        progress["revision"] = json!(3);
+        progress["outputs"]["dual"] = json!("result.pdf");
+        tasks.merge(progress);
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table.last().unwrap()["id"], "task50");
+        assert!(Arc::ptr_eq(&old[51], &tasks.table[50]));
+        assert_eq!(
+            state["batchSummary"],
+            "本批 500 份，完成 1，进行中 0，等待 499，失败或取消 0"
+        );
+        assert_eq!(state["canExport"], true);
+        assert_eq!(state["canCancel"], false);
+    }
+
+    #[test]
+    fn resync_keeps_newer_replies_and_refreshes_equal_revision_content() {
+        let mut tasks = Tasks::default();
+        let mut state = json!({"selectedTask":"b"});
+        let a = json!({"id":"a","status":"done","revision":12,"saved_paths":["A.pdf"]});
+        let b = json!({"id":"b","status":"failed"});
+        let snapshot = |instance: &str, seq: u64, rows: Value| {
+            json!({"type":"snapshot",
+            "instance_id":instance,"event_id":seq,"data":{"tasks":rows}})
+        };
+        assert!(tasks.apply(&snapshot("first", 2, json!([a, b]))));
+        tasks.refresh(&mut state);
+        let mut saved = a.clone();
+        saved["revision"] = json!(13);
+        saved["saved_paths"] = json!(["A.pdf", "B.pdf"]);
+        tasks.merge(saved.clone());
+        // A delayed snapshot lacks the export that the HTTP call just returned.
+        assert!(tasks.apply(&snapshot("first", 3, json!([a]))));
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table.len(), 1);
+        assert_eq!(tasks.table[0]["savedFiles"].as_array().unwrap().len(), 2);
+        assert!(state["selectedTask"].is_null());
+        saved["export_error"] = json!("missing");
+        assert!(tasks.apply(&snapshot("first", 4, json!([saved]))));
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table[0]["saveError"], "missing");
+        // Fresh service instances can reuse IDs and revisions.
+        saved["status"] = json!("running");
+        assert!(tasks.apply(&snapshot("other", 0, json!([saved, b]))));
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table[0]["status"], "running");
+        let mut legacy = b;
+        legacy["error"] = json!("legacy update");
+        tasks.merge(legacy);
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table[1]["error"], "legacy update");
+    }
+
+    #[test]
     fn stale_events_do_not_revive_finished_tasks() {
         let mut tasks = Tasks::default();
         assert!(tasks.apply(&json!({"type":"snapshot","instance_id":"A","event_id":8,"data":{"tasks":[{"id":"a","status":"done","revision":3}]}})));
@@ -290,6 +469,19 @@ mod tests {
         assert!(!tasks.apply(&json!({"type":"snapshot","instance_id":"A","event_id":7})));
         assert!(!tasks.apply(&json!({"type":"task.progress","instance_id":"B","event_id":99})));
         assert_eq!(tasks.entries.len(), 1);
+    }
+    #[test]
+    fn migrated_web_sources_can_be_loaded_but_not_retried_as_snapshots() {
+        let mut tasks = Tasks::default();
+        tasks.entries.push(json!({
+            "id":"old","legacy_web":true,"file_sha256":"a".repeat(64),
+            "status":"failed","options":{},"filename":"paper.pdf","outputs":{}
+        }));
+        let mut state = json!({"selectedTask":"old"});
+        tasks.refresh(&mut state);
+        assert_eq!(state["canRetry"], false);
+        assert_eq!(tasks.table[0]["legacyWeb"], true);
+        assert_eq!(tasks.table[0]["hasSource"], true);
     }
     #[test]
     fn preview_is_bound_to_selected_pdf() {

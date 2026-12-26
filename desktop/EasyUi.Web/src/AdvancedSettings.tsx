@@ -3,11 +3,13 @@ import { call, type ChannelGuide, type ProviderValue } from './bridge';
 import { Button } from './components/ui/Button';
 import { Checkbox, Input, Select } from './components/ui/Form';
 import { SettleModal } from './components/ui/SettleModal';
+import { Alert } from './components/ui/alert';
 
 type Values = Record<string,ProviderValue>;
 type Options = {
   active_channel_id:string; active_channel_revision:number; active_channel_name:string;
   service:string; provider_options:Values;
+  rpc_doclayout?:string; rpc_doclayout_invalid?:boolean;
   term_service:string; term_model:string; term_base_url:string; term_services:string[];
   term_api_key_set:boolean; term_provider_options:Values;
 } & Record<string,unknown>;
@@ -76,13 +78,14 @@ export default function AdvancedSettings({guides,onClose}:{
   const id=useId();
   const [options,setOptions]=useState<Options>();
   const [term,setTerm]=useState('');
+  const [layoutUrl,setLayoutUrl]=useState('');
   const [clear,setClear]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   useEffect(()=>{
     let active=true;
     call<Options>('readAdvanced').then(data=>{
-      if(active){setOptions(data);setTerm(data.term_service);}
+      if(active){setOptions(data);setTerm(data.term_service);setLayoutUrl(data.rpc_doclayout??'');}
     }).catch(e=>{if(active)setError(String(e.message??e));});
     return ()=>{active=false;};
   },[]);
@@ -98,6 +101,9 @@ export default function AdvancedSettings({guides,onClose}:{
       provider_options:readProvider(data,guides[options.service],'main.'),
       term_service:term,
     };
+    if(options.rpc_doclayout_invalid||layoutUrl.trim()!==(options.rpc_doclayout??'')){
+      settings.rpc_doclayout=layoutUrl.trim();
+    }
     for(const {key} of numbers)settings[key]=value(data,key)===''?null:Number(value(data,key));
     for(const [key] of patterns)settings[key]=value(data,key)||null;
     for(const [key] of switches)settings[key]=data.has(key);
@@ -128,7 +134,18 @@ export default function AdvancedSettings({guides,onClose}:{
     {!options&&!error&&<p role="status">正在读取设置…</p>}
     {options&&<form id={id} onSubmit={save} autoComplete="off"
       className="grid max-h-[min(58vh,calc(100dvh-15rem))] min-w-0 grid-cols-1 gap-5 overflow-y-auto overscroll-contain p-1.5 wrap-anywhere">
-      <section className="grid min-w-0 gap-3">
+      <section className="grid min-w-0 gap-2">
+        <label className={field}>远程排版服务地址
+          <Input name="rpc_doclayout" type="url" maxLength={2048} spellCheck={false}
+            placeholder="https://…" aria-describedby={id+'-layout'}
+            value={layoutUrl} onChange={event=>setLayoutUrl(event.target.value)}/>
+        </label>
+        <p id={id+'-layout'} className="text-sm font-medium">留空本机排版，填写后会向该地址发送页面图片。仅使用可信的 HTTP(S) 地址，请勿填写密钥。</p>
+        {options.rpc_doclayout_invalid&&<Alert tone="warning">原排版地址无效，已隐藏并停用。请重新填写，或留空保存以清除。</Alert>}
+        {layoutUrl&&<Button type="button" size="sm" className="justify-self-start" variant="secondary"
+          onClick={()=>setLayoutUrl('')}>清空排版地址</Button>}
+      </section>
+      <section className="grid min-w-0 gap-3 border-t border-border pt-4">
         <h3 className="font-semibold">正文引擎 · {options.service}</h3>
         <p className={hint}>当前渠道为「{options.active_channel_name}」。同一引擎的渠道共用这些参数。保存后对新任务生效。</p>
         <ProviderFields guide={guides[options.service]} values={options.provider_options} prefix="main."/>

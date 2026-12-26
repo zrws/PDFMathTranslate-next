@@ -57,7 +57,7 @@ pub fn initial(home: &Path, release: &Release) -> Value {
         "qps":"4","tiers":choices(&[("eco","节能"),("balanced","均衡（默认）"),("performance","性能")]),"tier":"balanced",
         "autoCheckUpdates":true,"updateState":release.status(),"supportsUpdates":release.can_update(),
         "canDownloadUpdate":false,"canInstallUpdate":false,"dark":false,"reduceMotion":appearance["reduce_motion"]==true,"theme":theme,
-        "themes":choices(&[("light","浅色"),("dark","深色"),("system","跟随系统")]),"selectedFile":null,"files":[],"tasks":[],
+        "themes":choices(&[("light","浅色"),("dark","深色"),("system","跟随系统")]),"selectedFile":null,"files":[],
         "selectedTask":null,"summary":"","moreHistory":false,"exportDirectory":"","exportDestination":"","exportToSource":false,"exportDual":false,
         "exportMono":false,"exportGlossary":false,"hasSourceDirectory":false,"hasDualOutput":false,"hasMonoOutput":false,"hasGlossaryOutput":false,
         "canExport":false,"canCancel":false,"canRetry":false,"dataDirectory":home,"glossaryRows":[],
@@ -69,6 +69,14 @@ pub fn initial(home: &Path, release: &Release) -> Value {
 pub fn derived(s: &mut Value) {
     s["dark"] = json!(s["theme"] == "dark" || s["theme"] == "system" && window::system_dark());
     let n = rows(&s["files"]).len();
+    if rows(&s["files"])
+        .iter()
+        .any(|file| file["legacyWeb"] == true)
+    {
+        // Web uploads have no trustworthy original directory. A preferences
+        // refresh must not silently re-enable source-adjacent batch export.
+        s["useSourceDirectory"] = json!(false);
+    }
     s["submitLabel"] = if n > 1 {
         json!(format!("翻译全部 {n} 份"))
     } else {
@@ -126,7 +134,20 @@ pub fn layout(s: &Value, payload: &mut Value) {
     payload["watermark_output_mode"] = s["watermarkMode"].clone();
 }
 
+// The workbench only needs the mode. Keep the endpoint out of routine state
+// updates and fetch it explicitly when the advanced dialog is opened.
+pub fn layout_mode(s: &mut Value, v: &Value) {
+    s["layoutMode"] = json!(if v["rpc_doclayout_invalid"] == true {
+        "invalid"
+    } else if v["rpc_doclayout_enabled"] == true {
+        "remote"
+    } else {
+        "local"
+    });
+}
+
 pub fn settings(s: &mut Value, v: &Value) {
+    layout_mode(s, v);
     for &(field, key) in LAYOUT_FIELDS {
         if v[key].is_boolean() {
             s[field] = v[key].clone();

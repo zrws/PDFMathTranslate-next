@@ -31,6 +31,7 @@ const task = {
   mainTokens: 45280,
   termTokens: 671,
   skippedScans: 1,
+  extractionComplete: false,
   terminal: true,
   articleKey: 'abc',
   articleTitle: long,
@@ -186,6 +187,7 @@ const data = {
           if (action === 'readAdvanced') {
             value={
               active_channel_id:'1',active_channel_revision:4,active_channel_name:state.activeChannelName,
+              rpc_doclayout:'https://layout.invalid/api',
               service: 'OpenAICompatible',provider_options:{openai_compatible_enable_json_mode:true},
               term_services: ['OpenAICompatible'],term_service:'OpenAICompatible',term_api_key_set:true,
               term_base_url:'https://example.org/v1',term_model:'test-model',term_provider_options:{},
@@ -381,6 +383,7 @@ const data = {
           assert(await p.getByText('用时 1 分 31 秒', {exact: true}).first().isVisible());
           assert(await p.getByText('复用 8 页版面', {exact: true}).first().isVisible());
           assert(await p.getByText(/有 1 页未识别扫描图像/).first().isVisible());
+          assert(await p.getByText(/部分术语未能提取/).first().isVisible());
         }
         if (index === 6) {
           await button('高级翻译设置').click();
@@ -391,6 +394,12 @@ const data = {
           await p.waitForTimeout(450);
           if (width===640 || width===1366) await p.screenshot({path:path.join(dest, width+'-advanced.png')});
           assert(await advanced.locator('form').evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+          const rpc = advanced.locator('[name="rpc_doclayout"]');
+          assert.equal(await rpc.inputValue(),'https://layout.invalid/api');
+          assert(await advanced.getByText(/留空本机排版，填写后会向该地址发送页面图片/).isVisible());
+          await advanced.getByText('清空排版地址').click();
+          assert.equal(await rpc.inputValue(),'');
+          if (width>900) await rpc.fill('https://new-layout.invalid');
           await advanced.locator('[name="main.openai_compatible_enable_json_mode"]').selectOption('false');
           await advanced.locator('[name="term.openai_compatible_timeout"]').fill('35');
           await advanced.locator('[name="min_text_length"]').fill('12');
@@ -401,6 +410,7 @@ const data = {
           assert.equal(chosen,'1');
           assert.equal(revision,4);
           assert.equal(settings.min_text_length,12);
+          assert.equal(settings.rpc_doclayout,width>900?'https://new-layout.invalid':'');
           assert.equal(settings.max_pages_per_part,null);
           assert(settings.skip_clean && settings.skip_formula_offset_calculation);
           assert.equal(settings.provider_options.openai_compatible_enable_json_mode,false);

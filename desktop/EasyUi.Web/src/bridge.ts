@@ -1,8 +1,9 @@
 export type Choice = {code: string; label: string};
 export type SavedFile = {filename: string; fullPath: string; format: string};
 export type Task = {
+  legacyWeb?:boolean; hasSource?:boolean;
   peakRssBytes?:number|null; totalSeconds?:number|null; layoutCacheHits?:number|null;
-  skippedScans?:number|null; mainTokens?:number|null; termTokens?:number|null;
+  skippedScans?:number|null; extractionComplete?:boolean|null; mainTokens?:number|null; termTokens?:number|null;
   id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; unplacedLines?:number; glossaryReused?:boolean; glossaryScope?:string};
 export type Channel = {id:string; name:string; summary:string; service:string; model:string; apiKeySet:boolean};
 export type ProviderValue = string | number | boolean | null;
@@ -20,9 +21,10 @@ export type State = {
   hasDualClean?:boolean; exportDualClean?:boolean; hasMonoClean?:boolean; exportMonoClean?:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
   activeChannelId:string; channelGuides:Record<string,ChannelGuide>;
+  layoutMode?:'local'|'remote'|'invalid';
   channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
   qps:string; tiers:Choice[]; tier:string; supportsUpdates?:boolean; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
-  dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number}[];
+  dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number; legacyWeb?:boolean}[];
   tasks:Task[]; selectedTask:string|null; summary:string; moreHistory:boolean; exportDirectory:string; exportDestination:string; exportToSource:boolean;
   exportDual:boolean; exportMono:boolean; exportGlossary:boolean; hasSourceDirectory:boolean; hasDualOutput:boolean; hasMonoOutput:boolean; hasGlossaryOutput:boolean;
   canExport:boolean; canCancel:boolean; canRetry:boolean; dataDirectory:string; glossaryRows:{source:string; target:string; file:string; rowKey?:string}[];
@@ -30,7 +32,7 @@ export type State = {
 };
 
 type Request = {id:number; action:string; data?:object};
-type Message = {type:'state';data:State}|{type:'patch';data:Partial<State>;changedTasks?:[number,Task][]}|{type:'reply';id:number;ok:boolean;data:unknown}|{type:'windowState';maximized:boolean};
+type Message = {type:'state';data:State}|{type:'patch';data:Partial<State>;changedTasks?:[number,Task][]}|{type:'reply';id:number;ok:boolean;data:unknown}|{type:'windowState';maximized:boolean;minimized?:boolean};
 type Host = {
   postMessage(message:Request|{action:'ready'}):void;
   postMessageWithAdditionalObjects(message:Request,objects:File[]):void;
@@ -59,7 +61,11 @@ export function connect(onState:(state:State)=>void) {
       onState(current);
       return;
     }
-    if(data.type === 'windowState') {window.dispatchEvent(new CustomEvent('host-maximized',{detail:data.maximized}));return;}
+    if(data.type === 'windowState') {
+      window.dispatchEvent(new CustomEvent('host-maximized',{detail:data.maximized}));
+      if(typeof data.minimized==='boolean')window.dispatchEvent(new CustomEvent('host-minimized',{detail:data.minimized}));
+      return;
+    }
     const request = pending.get(data.id);
     if(!request) return;
     clearTimeout(request.timer);
@@ -70,19 +76,34 @@ export function connect(onState:(state:State)=>void) {
   host?.postMessage({action:'ready'});
 }
 
-export function call<T=unknown>(action:string,data?:object,file?:File): Promise<T> {
+export function call<T=unknown>(action:string,data?:object,file?:File,previewSignal?:AbortSignal): Promise<T> {
   return new Promise<T>((resolve,reject)=>{
     if(!host){reject(new Error('请从 PDFMathTranslate 桌面窗口启动。'));return;}
+    if(previewSignal?.aborted){reject(new DOMException('Preview cancelled','AbortError'));return;}
     const id=++sequence;
-    const timer=window.setTimeout(()=>{pending.delete(id);reject(new Error('等待桌面操作超时。'));},300000);
-    pending.set(id,{resolve:value=>resolve(value as T),reject,timer});
+    const detach=()=>previewSignal?.removeEventListener('abort',cancel);
+    // Reuse the original request ID. An old effect's cleanup cannot abort
+    // another file, even if its successor is already rendering.
+    const cancel=()=>{
+      if(!pending.delete(id))return;
+      clearTimeout(timer);
+      detach();
+      try {host.postMessage({id,action:'cancelPreview'});} catch { /* Window closed. */ }
+      reject(new DOMException('Preview cancelled','AbortError'));
+    };
+    const timer=window.setTimeout(()=>{
+      if(previewSignal){cancel();return;}
+      pending.delete(id);reject(new Error('等待桌面操作超时。'));
+    },300000);
+    pending.set(id,{resolve:value=>{detach();resolve(value as T);},reject:error=>{detach();reject(error);},timer});
+    previewSignal?.addEventListener('abort',cancel,{once:true});
     try {
       const request={id,action,data};
       if(JSON.stringify(request).length>50000)throw new Error('桌面请求过长，请缩短输入内容后重试。');
       if(file) host.postMessageWithAdditionalObjects(request,[file]);
       else host.postMessage(request);
     } catch(error) {
-      clearTimeout(timer);pending.delete(id);reject(error);
+      clearTimeout(timer);pending.delete(id);detach();reject(error);
     }
   });
 }

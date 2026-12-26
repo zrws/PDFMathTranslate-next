@@ -11,9 +11,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::mpsc::Sender,
+    sync::{mpsc::Sender, oneshot},
     time::{sleep, timeout},
 };
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -41,6 +41,14 @@ pub fn home(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn downloads(root: &Path, home: &Path) -> PathBuf {
+    if root.join("portable.marker").is_file() {
+        home.join("Downloads")
+    } else {
+        crate::window::downloads().unwrap_or_else(|_| home.join("Downloads"))
+    }
+}
+
 fn own_tree(child: &Child) -> Result<OwnedHandle> {
     // The server blocks on stdin until the entire child tree is contained.
     unsafe {
@@ -59,8 +67,39 @@ fn own_tree(child: &Child) -> Result<OwnedHandle> {
     }
 }
 
+/// Only one optional, PID-checked progress frame may precede the port.
+/// Neither repeated messages nor a stalled service can extend startup forever.
+async fn handshake(
+    stdout: &mut (impl AsyncBufRead + Unpin),
+    pid: u32,
+    progress: oneshot::Sender<()>,
+) -> Result<u16> {
+    let mut progress = Some(progress);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        (&mut *stdout).take(4096).read_line(&mut line).await?;
+        ensure!(
+            line.ends_with('\n'),
+            "服务启动失败，请检查数据目录占用或运行环境。"
+        );
+        let hello: Value = serde_json::from_str(&line).context("本机服务启动消息无效。")?;
+        ensure!(hello["pid"] == pid, "服务身份验证失败");
+        if hello["type"] == "large_history" {
+            let sender = progress.take().context("重复的迁移通知。")?;
+            let _ = sender.send(());
+            continue;
+        }
+        return hello["port"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .context("服务端口无效");
+    }
+}
+
 impl Server {
-    pub async fn start(root: &Path, home: &Path) -> Result<Self> {
+    pub async fn start(root: &Path, home: &Path, progress: oneshot::Sender<()>) -> Result<Self> {
         let service = root.join("pdf2zh.exe");
         ensure!(service.is_file(), "找不到 pdf2zh.exe，请检查安装目录。");
         let mut cmd = Command::new(service);
@@ -105,25 +144,13 @@ impl Server {
         let mut child = cmd.spawn()?;
         let job = own_tree(&child)?;
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let downloads = if root.join("portable.marker").exists() {
-            home.join("Downloads")
-        } else {
-            crate::window::downloads().unwrap_or_else(|_| home.join("Downloads"))
-        };
-        let boot = json!({"token":token,"downloads":downloads});
+        let downloads = downloads(root, home);
+        let boot = json!({"token":token,"downloads":downloads,"history_progress":true});
         let stdin = child.stdin.as_mut().context("管道未连接")?;
         stdin.write_all(format!("{boot}\n").as_bytes()).await?;
         stdin.flush().await?;
         let mut stdout = BufReader::new(child.stdout.take().context("管道未连接")?);
-        let mut line = String::new();
-        stdout.read_line(&mut line).await?;
-        let hello: Value =
-            serde_json::from_str(&line).context("服务启动失败，请检查数据目录占用或运行环境。")?;
-        let port = hello["port"].as_u64().context("服务端口无效")?;
-        ensure!(
-            (1..=65535).contains(&port) && hello["pid"] == child.id().unwrap_or(0),
-            "服务身份验证失败"
-        );
+        let port = handshake(&mut stdout, child.id().context("后台进程已退出")?, progress).await?;
         tokio::spawn(async move {
             let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
         });
@@ -158,6 +185,99 @@ impl Server {
         self.child.stdin.take();
         let _ = timeout(Duration::from_secs(2), self.child.wait()).await;
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_one_pid_checked_history_notice_extends_startup() {
+    for (frames, expected, notified) in [
+        ("{\"pid\":15,\"port\":123}\n", Some(123), false),
+        (
+            "{\"pid\":15,\"type\":\"large_history\"}\n{\"pid\":15,\"port\":456}\n",
+            Some(456),
+            true,
+        ),
+        (
+            "{\"pid\":15,\"type\":\"large_history\"}\n{\"pid\":15,\"type\":\"large_history\"}\n",
+            None,
+            true,
+        ),
+        ("{\"pid\":99,\"type\":\"large_history\"}\n", None, false),
+        ("{\"pid\":15,\"port\":99999}\n", None, false),
+        ("{\"pid\":15,\"port\":0}\n", None, false),
+        ("{\"pid\":15,\"port\":123}", None, false),
+    ] {
+        let (tx, rx) = oneshot::channel();
+        let mut input = frames.as_bytes();
+        assert_eq!(handshake(&mut input, 15, tx).await.ok(), expected);
+        assert_eq!(rx.await.is_ok(), notified);
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn old_pending_retry_needs_a_valid_receipt_before_removal() -> Result<()> {
+    use crate::storage::{Outbox, save};
+    use std::io::{BufRead, Read, Write};
+
+    let home = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let path = home.join("ui/operation-outbox.json");
+    let key = Uuid::new_v4().to_string();
+    let endpoint = "api/tasks/old/retry";
+    let op = json!({"Identity":"legacy","Key":key,"Kind":"retry","Endpoint":endpoint,"Payload":{}});
+    let pending = json!({"legacy":op});
+    save(&path, &pending)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let api = Api::fixture(format!("http://{}/", listener.local_addr()?));
+    let server = std::thread::spawn(move || {
+        for reply in [
+            json!({"task":null}),
+            json!({"task":{}}),
+            json!({"task":{"id":"accepted","status":"failed"}}),
+        ] {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            let lower = headers.to_ascii_lowercase();
+            assert!(lower.starts_with("post /api/task-receipts "));
+            assert!(lower.contains(&format!("idempotency-key: {key}\r\n")));
+            let length = lower
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"parent_task_id":"old","payload":{}})
+            );
+            let body = reply.to_string();
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut out = Outbox::load(&home)?;
+    // Repeating the UI action on a pending retry cannot bypass the check.
+    assert!(out.send(&api, "retry", endpoint, json!({})).await.is_err());
+    assert_eq!(Outbox::load(&home)?.pending, pending);
+    assert!(out.reconcile(&api, &op).await.is_err());
+    assert_eq!(Outbox::load(&home)?.pending, pending);
+    assert_eq!(out.reconcile(&api, &op).await?.unwrap()["id"], "accepted");
+    assert_eq!(Outbox::load(&home)?.pending, json!({}));
+    server.join().unwrap();
+    fs::remove_file(path)?;
+    fs::remove_dir(home.join("ui"))?;
+    fs::remove_dir(home)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -319,9 +439,13 @@ impl Api {
             bytes.extend_from_slice(&chunk);
         }
         ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "预览内容无效");
-        Ok(
-            json!({"page":page,"pages":pages,"image":format!("data:image/png;base64,{}",STANDARD.encode(bytes))}),
-        )
+        const PREFIX: &str = "data:image/png;base64,";
+        let mut image = String::with_capacity(PREFIX.len() + 4 * bytes.len().div_ceil(3));
+        image.push_str(PREFIX);
+        STANDARD.encode_string(&bytes, &mut image);
+        let mut frame = json!({"page":page,"pages":pages});
+        frame["image"] = Value::String(image);
+        Ok(frame)
     }
     async fn connect(&self, cursor: &str) -> Result<Response> {
         let mut req = self
