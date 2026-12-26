@@ -169,6 +169,16 @@ impl App {
         };
     }
     async fn submit(&mut self, api: &Api) -> Result<()> {
+        // Only the saved, active channel ID is sent to the controller.
+        // Never route a new job to that ID behind an unsaved draft.
+        ensure!(
+            !state::channel_dirty(&self.state, &self.key),
+            "模型渠道有未保存的修改。请先保存或放弃修改，再提交翻译。"
+        );
+        ensure!(
+            !self.saved_options.changed(&self.state),
+            "资源、字体或提示词有未保存的修改。请先到设置中保存或还原这些选项。"
+        );
         ensure!(
             self.state["canSubmit"] == true,
             "请确认文件、语言、资源和输出选项。"
@@ -325,6 +335,7 @@ impl App {
             &mut self.state,
             &api.send(Method::PUT, "api/settings", &body, None).await?,
         );
+        self.saved_options = state::SavedJobOptions::capture(&self.state);
         state::prefs(&mut self.state, &api.get("api/prefs").await?);
         if changed {
             self.locations
@@ -528,6 +539,7 @@ impl App {
                     }
                     "saveDirectory" => self.save_dir(&api).await?,
                     "saveSettings" => self.save_settings(&api).await?,
+                    "restoreJobOptions" => self.saved_options.restore(&mut self.state),
                     "submit" => self.submit(&api).await?,
                     "export" => self.export(&api).await?,
                     "defaultExport" => {
@@ -613,8 +625,19 @@ impl App {
                 )?;
             }
             "discardCredential" => {
-                self.cancel(true);
-                state::discard(&mut self.state, &mut self.key);
+                // The host sees edits before the next batched UI update.
+                // Check the draft here as well as in the submit handler.
+                if data["leaving"] == true && state::channel_dirty(&self.state, &self.key) {
+                    if data["confirmed"] != true {
+                        return Ok(Some(json!({"unsaved":true})));
+                    }
+                    self.cancel(true);
+                    let active = self.state["activeChannelId"].clone();
+                    state::select(&mut self.state, &mut self.key, &active)?;
+                } else {
+                    self.cancel(true);
+                    state::discard(&mut self.state, &mut self.key);
+                }
             }
             "switchChannel" => {
                 ensure!(

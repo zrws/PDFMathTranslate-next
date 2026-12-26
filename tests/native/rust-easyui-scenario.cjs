@@ -102,6 +102,37 @@ async function exercise(page, model, fixture) {
   await main.getByText('当前使用', {exact: true}).waitFor();
   await shot('channel');
 
+  if (fixture.guardDraft) {
+    const before = {...model.calls};
+    const draft = label('手动输入模型 ID');
+    await draft.fill('unsaved-model');
+    const tryLeave = async () => {
+      if (await button('打开导航').isVisible()) await button('打开导航').click();
+      await page.getByRole('link', { name: '翻译工作台', exact: true }).click();
+      await page.getByText('渠道修改尚未保存', {exact: true}).waitFor();
+    };
+    await tryLeave();
+    await shot('draft');
+    await button('继续编辑').click();
+    assert.equal(await draft.inputValue(), 'unsaved-model');
+    await tryLeave();
+    await button('放弃并离开').click();
+    await page.getByRole('heading', {name: '翻译工作台', level: 1, exact: true}).waitFor();
+    assert.deepEqual(model.calls, before);
+    await go('模型渠道');
+    assert.equal(await draft.inputValue(), modelId);
+    await go('设置');
+    const qps = label('每秒请求上限');
+    const original = await qps.inputValue();
+    await qps.fill(original === '3' ? '5' : '3');
+    await button('还原这几项').waitFor();
+    await go('翻译工作台');
+    await button('前往设置').click();
+    await button('还原这几项').click();
+    await button('还原这几项').waitFor({state:'hidden'});
+    assert.equal(await qps.inputValue(), original);
+    assert.deepEqual(model.calls, before);
+  }
   await go('翻译工作台');
   const options = main.locator('#translation-options');
   await options.getByText(channel, {exact: true}).waitFor();

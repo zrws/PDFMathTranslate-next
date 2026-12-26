@@ -184,6 +184,10 @@ const data = {
             window.confirmed.push(data.name);
             return setTimeout(() => send({ type: 'reply', id, ok: true, data: value }), 320);
           }
+          if (action === 'discardCredential' && data?.leaving && window.draftPending) {
+            if (data.confirmed) window.draftPending = false;
+            else value = { unsaved: true };
+          }
           if (action === 'readAdvanced') {
             value={
               active_channel_id:'1',active_channel_revision:4,active_channel_name:state.activeChannelName,
@@ -268,6 +272,20 @@ const data = {
     const button = (name) => p.getByRole('button', { name, exact: true });
     const results = [];
     await p.setViewportSize({ width: 768, height: 700 });
+    await goto('模型渠道');
+    // Simulate a field edit that the host received before a batched state update.
+    await p.evaluate(() => { window.draftPending = true; });
+    for (const choice of ['继续编辑','放弃并离开']) {
+      const menu = button('打开导航');
+      if (await menu.isVisible()) await menu.click();
+      await p.getByRole('link', { name: '翻译工作台', exact: true }).click();
+      const draft = p.getByRole('dialog', {name: '渠道修改尚未保存'});
+      await draft.waitFor();
+      await draft.getByRole('button', {name: choice}).click();
+      await draft.waitFor({state: 'hidden'});
+      assert.equal(await p.evaluate(() => window.draftPending), choice === '继续编辑');
+      await p.getByRole('heading', {level: 1, name: choice === '继续编辑' ? '模型渠道' : '翻译工作台'}).waitFor();
+    }
     await goto('模型渠道');
     assert(await button('删除所选渠道').isDisabled());
     await button('第二渠道').click();

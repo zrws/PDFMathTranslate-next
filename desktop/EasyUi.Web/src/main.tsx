@@ -514,7 +514,7 @@ function Channels({state,go}:{state:State;go:(page:string)=>void}) {
           {state.host==='rust'&&<AsyncAction name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={!state.ready}/>}
           {profile&&!active&&<AsyncAction primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={!state.ready}/>}
           {(!profile||state.host!=='rust')&&<AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready}/>}
-          {active&&<Badge tone="success">当前使用</Badge>}
+          {state.channelDirty?<Badge tone="warning">修改未保存</Badge>:active&&<Badge tone="success">当前使用</Badge>}
         </div>
       </div>
       <div className="flex min-w-0 items-center gap-2 text-sm" title={state.activeChannelName+' · '+state.activeModel}>
@@ -674,13 +674,34 @@ function App() {
     const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();if(state?.ready)invoke('browsePdf');}};
     window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
   },[page,state?.ready]);
-  const go=(next:string)=>{
+  const [leavePage,setLeavePage]=useState('');
+  const leaving=useRef(false);
+  const [discardBusy,setDiscardBusy]=useState(false);
+  const navigate=(next:string)=>{
     document.querySelector('[data-motion]')?.scrollTo(0,0);
-    if(page==='channels'&&next!==page)invoke('discardCredential');
     if(next!==page)setDismissedNotice(state?.notice??'');
     setCallTask(undefined);
     setPage(next);setError('');
     if(next==='glossary')invoke('loadGlossary');
+  };
+  const leaveChannels=async(next:string,confirmed:boolean)=>{
+    if(leaving.current)return;
+    leaving.current=true;
+    if(confirmed)setDiscardBusy(true);
+    try {
+      const reply=await call<{unsaved?:boolean}>('discardCredential',{leaving:true,confirmed});
+      if(reply?.unsaved){setLeavePage(next);return;}
+      setLeavePage('');
+      navigate(next);
+    } catch(error){setLeavePage('');report(error);}
+    finally{leaving.current=false;setDiscardBusy(false);}
+  };
+  const go=(next:string)=>{
+    if(page==='channels'&&next!==page){
+      if(state?.host==='rust'){void leaveChannels(next,false);return;}
+      invoke('discardCredential');
+    }
+    navigate(next);
   };
   const task=state?.tasks.find(x=>x.id===state.selectedTask);
   const maximized=useMaximized(state?.host==='rust');
@@ -694,6 +715,15 @@ function App() {
   const reduced=state.reduceMotion||Boolean(systemReducedMotion);
   const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
   return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
+    {leavePage&&<Suspense fallback={null}>
+      <SettleModal open title="渠道修改尚未保存" size="sm" hideCloseButton closeOnBackdrop={false}
+        description="离开会放弃本次渠道修改，包括尚未保存的密钥。新任务将继续使用已保存的默认渠道。"
+        onClose={()=>{if(!discardBusy)setLeavePage('');}}
+        footer={<>
+          <Button variant="secondary" disabled={discardBusy} onClick={()=>setLeavePage('')}>继续编辑</Button>
+          <Button variant="destructive" isLoading={discardBusy} disabled={discardBusy} onClick={()=>void leaveChannels(leavePage,true)}>放弃并离开</Button>
+        </>}/>
+    </Suspense>}
     {state.host==='rust'&&!maximized&&<ResizeEdges/>}
     <GlassNavbar className={state.host==='rust'?'[app-region:drag] [&_a]:[app-region:no-drag] [&_button]:[app-region:no-drag]':undefined}
       activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
@@ -711,12 +741,18 @@ function App() {
             options?.focus({preventScroll:true});
             options?.scrollIntoView({behavior:reduced?'instant':'smooth',block:'start'});
           }}>翻译设置</Button>
-          <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={!state.canSubmit}/>
+          <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={state.optionsDirty||!state.canSubmit}/>
         </div>}
       </header>
       <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 grid-cols-1 gap-4 wrap-anywhere">
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
+        {state.ready&&state.optionsDirty&&(page==='workbench'||page==='settings')&&
+          <Alert tone="warning" action={page==='workbench'?
+            <Button variant="secondary" size="sm" onClick={()=>go('settings')}>前往设置</Button>:
+            <Button variant="secondary" size="sm" onClick={()=>void command('restoreJobOptions').catch(report)}>还原这几项</Button>}>
+            运行档位、请求速率、并发数、译文主字体或提示词已有更改。请在设置底部保存，或还原这几项，再提交新任务。
+          </Alert>}
         {state.ready&&['workbench','tasks','settings'].includes(page)&&state.layoutMode&&state.layoutMode!=='local'&&
           <Alert tone="warning" action={page!=='settings'&&<Button variant="secondary" size="sm" onClick={()=>go('settings')}>设置</Button>}>
             {state.layoutMode==='remote'?'当前为远程排版，翻译时会向排版服务发送页面图片。可在高级翻译设置中清空地址，恢复本机排版。'

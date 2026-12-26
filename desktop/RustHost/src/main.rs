@@ -75,6 +75,7 @@ struct App {
     home: PathBuf,
     release: Release,
     state: Value,
+    saved_options: state::SavedJobOptions,
     key: String,
     revision: u64,
     tasks: Tasks,
@@ -105,6 +106,7 @@ impl App {
             home,
             release,
             state,
+            saved_options: state::SavedJobOptions::default(),
             key: String::new(),
             revision: 0,
             tasks: Tasks::default(),
@@ -133,6 +135,7 @@ impl App {
     fn publish(&mut self) {
         if self.connected {
             state::derived(&mut self.state);
+            self.state["optionsDirty"] = json!(self.saved_options.changed(&self.state));
             self.state["channelDirty"] = json!(state::channel_dirty(&self.state, &self.key));
             self.tasks.selection(&mut self.state);
             self.output.state(&self.state, &self.tasks.table);
@@ -199,6 +202,7 @@ impl App {
         let api = server.api.clone();
         self.outbox = Some(Outbox::load(&self.home)?);
         state::settings(&mut self.state, &api.get("api/settings").await?);
+        self.saved_options = state::SavedJobOptions::capture(&self.state);
         state::prefs(&mut self.state, &api.get("api/prefs").await?);
         self.revision = state::channels(
             &mut self.state,

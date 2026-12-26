@@ -51,6 +51,7 @@ fn allowed(action: &str, data: &Value, url: &str) -> bool {
         "field" => match text(&data["field"]) {
             "baseUrl" => data["value"] == url,
             "apiKey" => data["value"] == "fixture-local",
+            "qps" => data["value"] == "3" || data["value"] == "5",
             "service" => data["value"] == "OpenAICompatible",
             "channelName" | "model" | "dual" | "mono" | "autoTerms" => true,
             _ => false,
@@ -63,6 +64,7 @@ fn allowed(action: &str, data: &Value, url: &str) -> bool {
                 | "saveProfile"
                 | "activateChannel"
                 | "saveChannel"
+                | "restoreJobOptions"
                 | "submit"
         ),
         "ready" | "cancelPreview" | "preview" | "previewTask" | "selectTask" | "selectFile"

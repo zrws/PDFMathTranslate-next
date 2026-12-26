@@ -12,7 +12,7 @@ export type ChannelGuide = {
   defaults?:Record<string,ProviderValue>; types?:Record<string,'int'|'str'|'bool'>;
 };
 export type State = {
-  host?:'rust'; channelDirty?:boolean;
+  host?:'rust'; channelDirty?:boolean; optionsDirty?:boolean;
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
   pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; watermarkMode?:string; translationFirst?:boolean; alternatePages?:boolean; selectedPagesOnly?:boolean;

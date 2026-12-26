@@ -146,6 +146,32 @@ pub fn layout_mode(s: &mut Value, v: &Value) {
     });
 }
 
+/// These controls affect new tasks only after PUT /api/settings. Page
+/// selection and layout switches travel directly in each job's payload.
+#[derive(Default)]
+pub struct SavedJobOptions(Vec<(&'static str, Value)>);
+
+impl SavedJobOptions {
+    pub fn capture(s: &Value) -> Self {
+        Self(
+            ["tier", "qps", "poolSize", "primaryFont", "customPrompt"]
+                .into_iter()
+                .map(|key| (key, s[key].clone()))
+                .collect(),
+        )
+    }
+
+    pub fn changed(&self, s: &Value) -> bool {
+        self.0.iter().any(|(key, value)| s[*key] != *value)
+    }
+
+    pub fn restore(&self, s: &mut Value) {
+        for (key, value) in &self.0 {
+            s[*key] = value.clone();
+        }
+    }
+}
+
 pub fn settings(s: &mut Value, v: &Value) {
     layout_mode(s, v);
     for &(field, key) in LAYOUT_FIELDS {
@@ -276,6 +302,8 @@ pub fn channels(s: &mut Value, key: &mut String, data: &Value) -> Result<u64> {
 pub fn channel_dirty(s: &Value, key: &str) -> bool {
     let Some(p) = by_id(rows(&s["channels"]), &s["selectedChannel"]) else {
         return !key.is_empty()
+            || !matches!(text(&s["service"]), "" | "OpenAICompatible")
+            || s["clearChannelKey"] == true
             || !text(&s["model"]).is_empty()
             || !text(&s["baseUrl"]).is_empty()
             || !matches!(text(&s["channelName"]), "" | "新渠道");
@@ -391,6 +419,24 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restoring_job_options_never_overwrites_workbench_or_layout_values() {
+        let mut s = json!({"tier":"balanced", "qps":"4", "poolSize":"", "primaryFont":"auto",
+            "customPrompt":"rule", "translateTables":true, "pages":"1"});
+        let saved = SavedJobOptions::capture(&s);
+        s["translateTables"] = json!(false);
+        s["pages"] = json!("2,5");
+        assert!(!saved.changed(&s));
+        for key in ["tier", "qps", "poolSize", "primaryFont", "customPrompt"] {
+            s[key] = json!("unsaved");
+            assert!(saved.changed(&s));
+            saved.restore(&mut s);
+            assert!(!saved.changed(&s));
+            assert_eq!(s["pages"], "2,5");
+            assert_eq!(s["translateTables"], false);
+        }
+    }
+
     #[test]
     fn credentials_never_return_to_the_view() -> Result<()> {
         let home = std::env::temp_dir().join("pdfmathtranslate-test-state");

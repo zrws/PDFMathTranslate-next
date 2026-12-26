@@ -60,6 +60,26 @@ async fn batch() -> Result<()> {
     })
     .await?;
     assert_eq!(app.state["allPages"], true);
+    let old_tier = app.state["tier"].clone();
+    app.set(
+        "tier",
+        if old_tier == "eco" {
+            json!("balanced")
+        } else {
+            json!("eco")
+        },
+    )
+    .await?;
+    assert!(
+        app.test_command("submit")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("未保存")
+    );
+    app.test_command("restoreJobOptions").await?;
+    assert_eq!(app.state["tier"], old_tier);
+    assert!(!app.saved_options.changed(&app.state));
     for code in ["a", "b"] {
         app.test_command("newChannel").await?;
         app.set("channelName", json!(format!("本地测试 {code}")))
@@ -92,6 +112,37 @@ async fn batch() -> Result<()> {
         app.test_command("activateChannel").await?;
         assert_eq!(app.state["activeModel"], format!("test-{code}"));
         assert!(app.key.is_empty() && !app.state.to_string().contains("fixture-"));
+    }
+    // Leaving a draft or racing a state patch must not send work using
+    // the saved destination or silently delete a newly entered credential.
+    let selected = app.state["activeChannelId"].clone();
+    for (name, value) in [
+        ("model", json!("draft-model")),
+        ("apiKey", json!("only-in-host")),
+        ("clearChannelKey", json!(true)),
+    ] {
+        app.set(name, value).await?;
+        let leave = app
+            .dispatch(req("discardCredential", json!({"leaving":true})))
+            .await?;
+        assert_eq!(leave, Some(json!({"unsaved":true})));
+        assert!(!app.state.to_string().contains("only-in-host"));
+        assert!(state::channel_dirty(&app.state, &app.key));
+        assert!(
+            app.test_command("submit")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("未保存")
+        );
+        app.dispatch(req(
+            "discardCredential",
+            json!({"leaving":true, "confirmed":true}),
+        ))
+        .await?;
+        assert_eq!(app.state["selectedChannel"], selected);
+        assert_eq!(app.state["model"], app.state["activeModel"]);
+        assert!(!state::channel_dirty(&app.state, &app.key));
     }
     let secondary = app.state["activeChannelId"].clone();
     let active = app.state["channels"][1]["id"].clone();

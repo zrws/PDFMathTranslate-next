@@ -168,7 +168,7 @@ async function run(model, browser, fixture) {
       }});
     });
     await page.goto(entry, { waitUntil: "load" });
-    const result = await exercise(page, model, fixture);
+    const result = await exercise(page, model, {...fixture, guardDraft: true});
     await delivery;
     assert.equal(stats.imports, 1);
     for (const k of ["state", "patch", "reply", "assets", "previews"]) assert(stats[k] > 0, k);
