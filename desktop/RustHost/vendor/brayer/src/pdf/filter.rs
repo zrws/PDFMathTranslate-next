@@ -486,7 +486,7 @@ fn apply_predictor(data: Vec<u8>, parms: Option<&Dictionary>) -> Result<(Vec<u8>
 
     match predictor {
         2 => unfilter_tiff(data, colors, bpc, columns, row_bytes),
-        10..=15 => unfilter_png(&data, row_bytes, bpp),
+        10..=15 => unfilter_png(data, row_bytes, bpp),
         _ => unreachable!(),
     }
 }
@@ -506,9 +506,7 @@ fn unfilter_tiff(
     match bpc {
         8 => {
             for row in data.chunks_mut(row_bytes) {
-                for i in colors..row.len() {
-                    row[i] = row[i].wrapping_add(row[i - colors]);
-                }
+                unfilter_tiff8_row(row, colors);
             }
         }
         16 => {
@@ -554,7 +552,13 @@ fn unfilter_tiff(
     Ok((data, had_warning))
 }
 
-fn unfilter_png(data: &[u8], row_bytes: usize, bpp: usize) -> Result<(Vec<u8>, bool), PdfError> {
+pub(crate) fn unfilter_tiff8_row(row: &mut [u8], colors: usize) {
+    for i in colors..row.len() {
+        row[i] = row[i].wrapping_add(row[i - colors]);
+    }
+}
+
+fn unfilter_png(mut data: Vec<u8>, row_bytes: usize, bpp: usize) -> Result<(Vec<u8>, bool), PdfError> {
     if data.is_empty() {
         return Ok((Vec::new(), false));
     }
@@ -568,36 +572,53 @@ fn unfilter_png(data: &[u8], row_bytes: usize, bpp: usize) -> Result<(Vec<u8>, b
         return Ok((Vec::new(), true));
     }
 
-    let mut out = Vec::with_capacity(full_rows.saturating_mul(row_bytes));
-    let (mut prev_row, mut cur_row) = (vec![0u8; row_bytes], vec![0u8; row_bytes]);
-
+    // Move each row over the consumed filter bytes. The previous row is
+    // already reconstructed and remains disjoint from the new destination.
+    let zero = vec![0; row_bytes];
     for r in 0..full_rows {
         let offset = r * encoded_row_len;
-        let filter_type = data[offset];
-        let src = &data[offset + 1..offset + encoded_row_len];
-        if filter_type > 4 {
-            return Err(PdfError::Filter(format!("unsupported PNG row filter: {filter_type}")));
-        }
-        if filter_type == 0 {
-            cur_row.copy_from_slice(src);
-        } else {
-            for i in 0..row_bytes {
-                let a = if i >= bpp { cur_row[i - bpp] } else { 0 };
-                let b = prev_row[i];
-                let pred = match filter_type {
-                    1 => a,
-                    2 => b,
-                    3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                    4 => paeth_predictor(a, b, if i >= bpp { prev_row[i - bpp] } else { 0 }),
-                    _ => unreachable!(),
-                };
-                cur_row[i] = src[i].wrapping_add(pred);
+        let filter = data[offset];
+        let start = r * row_bytes;
+        data.copy_within(offset + 1..offset + encoded_row_len, start);
+        let (prior, row) = data.split_at_mut(start);
+        let prev = if r == 0 { &zero[..] } else { &prior[start - row_bytes..] };
+        unfilter_png_row(filter, &mut row[..row_bytes], prev, bpp)?;
+    }
+    data.truncate(full_rows * row_bytes);
+    Ok((data, had_warning))
+}
+
+/// A single complete row, shared with the bounded image renderer.
+pub(crate) fn unfilter_png_row(
+    filter: u8,
+    row: &mut [u8],
+    prev: &[u8],
+    bpp: usize,
+) -> Result<(), PdfError> {
+    debug_assert_eq!(prev.len(), row.len());
+    match filter {
+        0 => (),
+        1 => unfilter_tiff8_row(row, bpp),
+        2 => {
+            for (cur, above) in row.iter_mut().zip(prev) {
+                *cur = cur.wrapping_add(*above);
             }
         }
-        out.extend_from_slice(&cur_row);
-        std::mem::swap(&mut prev_row, &mut cur_row);
+        3 | 4 => {
+            for i in 0..row.len() {
+                let a = if i >= bpp { row[i - bpp] } else { 0 };
+                let b = prev[i];
+                let pred = if filter == 3 {
+                    ((u16::from(a) + u16::from(b)) / 2) as u8
+                } else {
+                    paeth_predictor(a, b, if i >= bpp { prev[i - bpp] } else { 0 })
+                };
+                row[i] = row[i].wrapping_add(pred);
+            }
+        }
+        _ => return Err(PdfError::Filter(format!("unsupported PNG row filter: {filter}"))),
     }
-    Ok((out, had_warning))
+    Ok(())
 }
 
 fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {

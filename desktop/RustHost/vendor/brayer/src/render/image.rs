@@ -1,11 +1,14 @@
 //! [INPUT]: depends on `tiny-skia`, `zune-jpeg`, `hayro-jpeg2000`, `hayro-ccitt`, `hayro-jbig2`,
 //!          `crate::pdf::{Document, Dictionary, Object, Stream, filter}`,
 //!          `crate::render::{RenderError, MAX_IMAGE_PIXELS}`, and `crate::render::color::PdfColorSpace`
-//! [OUTPUT]: provides `decode_image_xobject` and `decode_inline_image` returning premultiplied RGBA
+//! [OUTPUT]: `packed` supports banded drawing of 1/2/4-bit and palette scans.
+//!           Also provides `decode_image_xobject` and `decode_inline_image` returning premultiplied RGBA
 //!           `tiny_skia::Pixmap` buffers with OOM bomb guards and integer downsampling for oversized scans
 //! [POS]: PDF image XObject and inline image decoder in `src/render/`; called by `canvas.rs` for
 //!        `Do` image XObjects and `BI`/`ID`/`EI` inline images
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
+
+pub(super) mod packed;
 
 use std::borrow::Cow;
 

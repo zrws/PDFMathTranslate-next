@@ -1,4 +1,4 @@
-"""Measure and validate cold PDF previews with a large RGB scan or equivalent tiles.
+"""Measure and validate cold PDF previews with tiled, RGB or monochrome scans.
 
 Read Linux VmHWM after rendering and before draining the PNG. wait4 can also
 count the driver's pre-exec memory, which is much larger than small previews.
@@ -27,7 +27,39 @@ def color(x, y):
     return bytes((35 + 42 * x, 23 + 49 * y, 242 - x * 23 - y * 19))
 
 
+MONOCHROME = {"ccitt", "mono-flate", "stencil"}
+
+
+def monochrome(encoding):
+    # Use the same 1-bit checkerboard for a scanned fax, an inverted Flate
+    # image and a stencil painted with the default black fill on white.
+    size = COUNT * SIDE
+    inv = int(encoding == "mono-flate")
+    packed = b"".join(
+        b"".join(bytes([255 * ((x + y + inv) % 2)]) * (SIDE // 8) for x in range(COUNT))
+        * SIDE
+        for y in range(COUNT)
+    )
+    if encoding == "ccitt":
+        from PIL import Image
+
+        out = io.BytesIO()
+        with Image.frombytes("1", (size, size), packed) as image:
+            image.save(out, "TIFF", compression="group4", tiffinfo={278: size, 262: 1})
+        with Image.open(out) as tiff:
+            (offset,) = tiff.tag_v2[273]
+            (length,) = tiff.tag_v2[279]
+        return out.getvalue()[offset : offset + length], (
+            "/Filter /CCITTFaxDecode /DecodeParms << /K -1 "
+            f"/Columns {size} /Rows {size} /BlackIs1 true >> "
+        )
+    decode = "/Decode [1 0] " if inv else ""
+    return zlib.compress(packed), "/Filter /FlateDecode " + decode
+
+
 def encoded_samples(encoding):
+    if encoding in MONOCHROME:
+        return monochrome(encoding)
     if encoding in ("jpeg-sequential", "jpeg-progressive-420"):
         from PIL import Image
 
@@ -57,21 +89,42 @@ def encoded_samples(encoding):
         )
         image = pdf.Pixmap(pdf.csRGB, size, size, samples, False)
         return image.tobytes("jpg", jpg_quality=94), "/Filter /DCTDecode "
-    if encoding == "flate":
+    if encoding in ("flate", "flate-png", "flate-tiff"):
+        predictor = {"flate": 1, "flate-tiff": 2, "flate-png": 12}[encoding]
+        width = COUNT * SIDE
+        previous = bytes(3 * width)
         compressor = zlib.compressobj()
         data = bytearray()
         for y in range(COUNT):
             row = b"".join(color(x, y) * SIDE for x in range(COUNT))
-            for _ in range(SIDE):
+            if predictor == 2:
+                # TIFF horizontal difference, with separate color components.
+                row = row[:3] + bytes((a - b) & 255 for a, b in zip(row[3:], row))
+            elif predictor == 12:
+                # PNG Up. Rows after the first one in a block have zero residual.
+                data.extend(
+                    compressor.compress(
+                        b"\x02" + bytes((a - b) & 255 for a, b in zip(row, previous))
+                    )
+                )
+                previous = row
+                row = b"\x02" + bytes(3 * width)
+            for _ in range(SIDE - int(predictor == 12)):
                 data.extend(compressor.compress(row))
         data.extend(compressor.flush())
-        return data, "/Filter /FlateDecode "
+        params = ""
+        if predictor > 1:
+            params = (
+                f"/DecodeParms << /Columns {width} /Colors 3 "
+                f"/BitsPerComponent 8 /Predictor {predictor} >> "
+            )
+        return data, "/Filter /FlateDecode " + params
     return None, ""
 
 
 def create(path, encoding):
     tiled = encoding == "tiled"
-    encoded, filters = encoded_samples(encoding)
+    encoded, filters = encoded_samples(encoding.removeprefix("rotated-"))
     # Same artwork, different PDF structures. Write uncompressed scan lines so
     # the generator need not hold an extra 75 MiB bitmap.
     offsets = [0]
@@ -103,13 +156,22 @@ def create(path, encoding):
             f"q {step} 0 0 {step} {(i % n) * step} {640 - (i // n + 1) * step} cm /Img{i} Do Q\n"
             for i in range(n * n)
         )
+        if encoding.startswith("rotated-"):
+            body = "q 0 640 -640 0 640 0 cm /Img0 Do Q\n"
         start()
         write(f"<< /Length {len(body)} >>\nstream\n{body}endstream\nendobj\n")
         size_bytes = len(encoded) if encoded else size * size * 3
+        image_type = "/ColorSpace /DeviceRGB /BitsPerComponent 8"
+        if encoding in MONOCHROME:
+            image_type = (
+                "/ImageMask true /BitsPerComponent 1"
+                if encoding == "stencil"
+                else "/ColorSpace /DeviceGray /BitsPerComponent 1"
+            )
         for i in range(n * n):
             start()
             write(
-                "<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8 "
+                f"<< /Type /XObject /Subtype /Image {image_type} "
                 f"/Width {size} /Height {size} {filters}/Length {size_bytes} >>\nstream\n"
             )
             if encoded:
@@ -168,6 +230,12 @@ def measure(binary, path):
     raw = pix.samples
     block = WIDTH // COUNT
     for y in range(COUNT):
+        if path.stem in MONOCHROME:
+            row = b"".join(
+                bytes([255 * ((x + y) % 2)]) * (block * 3) for x in range(COUNT)
+            )
+            assert raw[y * block * len(row) : (y + 1) * block * len(row)] == row * block
+            continue
         if path.stem.startswith("jpeg"):
             for x in range(COUNT):
                 sample = pix.pixel(block * x + block // 2, block * y + block // 2)
@@ -176,7 +244,15 @@ def measure(binary, path):
                     <= 4
                 ), sample
             continue
-        row = b"".join(color(x, y) * block for x in range(COUNT))
+        row = b"".join(
+            (
+                color(COUNT - 1 - y, x)
+                if path.stem.startswith("rotated-")
+                else color(x, y)
+            )
+            * block
+            for x in range(COUNT)
+        )
         assert raw[y * block * len(row) : (y + 1) * block * len(row)] == row * block
     return {
         "input_bytes": path.stat().st_size,
@@ -203,6 +279,10 @@ def main():
             "tiled",
             "single",
             "flate",
+            "flate-png",
+            "flate-tiff",
+            "rotated-flate-png",
+            *sorted(MONOCHROME),
             "jpeg",
             "jpeg-sequential",
             "jpeg-progressive-420",
@@ -215,7 +295,9 @@ def main():
                 assert before["pixels_sha256"] == results[name]["pixels_sha256"], name
                 results[name]["prior"] = before
         assert results["tiled"]["pixels_sha256"] == results["single"]["pixels_sha256"]
-        assert results["flate"]["pixels_sha256"] == results["single"]["pixels_sha256"]
+        for name in ["flate", "flate-png", "flate-tiff"]:
+            assert results[name]["pixels_sha256"] == results["single"]["pixels_sha256"]
+        assert len({results[k]["pixels_sha256"] for k in MONOCHROME}) == 1
         print(json.dumps(results, indent=2))
 
 

@@ -1,7 +1,7 @@
 //! [INPUT]: depends on `tiny-skia`, `png`, `crate::pdf::{Document, PdfError}`, and submodules
 //!          `color`, `image`, `glyph`, `shade`, `canvas`
 //! [OUTPUT]: provides `RenderError`, `RenderedImage`, `RenderedPng`, `render_page_rgb`,
-//!           `render_page_rgb_with_cache`, `render_page_png`, `render_page_png_with_cache`, `encode_rgb_png`, and OOM/recursion safety constants
+//!           `render_page_rgb_with_cache`, `render_page_png`, `render_page_png_with_cache`, `encode_rgb_png`, indexed page targets and OOM/recursion safety constants
 //! [POS]: pure-Rust PDF page rasterizer (Phase B2) replacing all remaining PyMuPDF `get_pixmap`
 //!        calls. Reuses the opaque RGBA canvas for preview, layout and OCR RGB output.
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
@@ -77,6 +77,35 @@ pub struct RenderedPng {
 // Public Entry Points
 // ============================================================================
 
+/// Keep public page-index entry points, but let the engines pass a page
+/// already resolved in this exact document. Object numbers never cross
+/// between the immutable source and the group's editable page copy.
+#[derive(Clone, Copy)]
+pub(crate) enum PageTarget {
+    Index(usize),
+    Resolved(crate::pdf::ObjectId),
+}
+
+impl PageTarget {
+    fn resolve(self, doc: &Document) -> Result<crate::pdf::ObjectId, RenderError> {
+        match self {
+            Self::Resolved(id) => {
+                doc.get_dictionary(id)?;
+                Ok(id)
+            }
+            Self::Index(index) => {
+                let pages = doc.get_pages();
+                pages.values().nth(index).copied().ok_or_else(|| {
+                    RenderError(format!(
+                        "page index {index} out of range (document has {} pages)",
+                        pages.len()
+                    ))
+                })
+            }
+        }
+    }
+}
+
 /// Renders 0-based `page_index` of `doc` at `dpi` (optionally cropped to top-down `clip`
 /// `[x0, y0, x1, y1]` in displayed page points) onto an opaque white background and returns RGB888.
 pub fn render_page_rgb(
@@ -85,8 +114,7 @@ pub fn render_page_rgb(
     dpi: f32,
     clip: Option<[f32; 4]>,
 ) -> Result<RenderedImage, RenderError> {
-    let mut font_cache = glyph::RenderFontCache::new();
-    render_page_rgb_with_cache(doc, page_index, dpi, clip, &mut font_cache)
+    render_target_rgb(doc, PageTarget::Index(page_index), dpi, clip)
 }
 
 /// Same as [`render_page_rgb`], reusing a caller-provided [`glyph::RenderFontCache`] across
@@ -98,8 +126,27 @@ pub fn render_page_rgb_with_cache(
     clip: Option<[f32; 4]>,
     font_cache: &mut glyph::RenderFontCache,
 ) -> Result<RenderedImage, RenderError> {
+    render_target_rgb_with_cache(doc, PageTarget::Index(page_index), dpi, clip, font_cache)
+}
+
+pub(crate) fn render_target_rgb(
+    doc: &Document,
+    page: PageTarget,
+    dpi: f32,
+    clip: Option<[f32; 4]>,
+) -> Result<RenderedImage, RenderError> {
+    render_target_rgb_with_cache(doc, page, dpi, clip, &mut glyph::RenderFontCache::new())
+}
+
+fn render_target_rgb_with_cache(
+    doc: &Document,
+    page: PageTarget,
+    dpi: f32,
+    clip: Option<[f32; 4]>,
+    font_cache: &mut glyph::RenderFontCache,
+) -> Result<RenderedImage, RenderError> {
     let (pixmap, origin_x, origin_y) =
-        canvas::render_page_to_pixmap_with_cache(doc, page_index, dpi, clip, font_cache)?;
+        canvas::render_target_to_pixmap(doc, page, dpi, clip, font_cache)?;
     let width = pixmap.width();
     let height = pixmap.height();
     let rgb = canvas_into_rgb(pixmap);
@@ -126,6 +173,35 @@ fn canvas_into_rgb(pixmap: tiny_skia::Pixmap) -> Vec<u8> {
     bytes.truncate(3 * pixels);
     bytes.shrink_to_fit();
     bytes
+}
+
+#[cfg(test)]
+#[test]
+fn resolved_raster_matches_indexed_and_does_not_revisit_the_page_tree() {
+    use crate::pdf::{Dictionary, Stream, edit};
+
+    let mut doc = Document::new();
+    edit::new_page(&mut doc, 17., 29.).unwrap();
+    let id = edit::new_page(&mut doc, 64., 36.).unwrap();
+    let ink = doc.add_object(Stream::new(Dictionary::new(), b"1 0 0 rg 3 8 40 21 re f\n".to_vec()));
+    let page = doc.get_dictionary_mut(id).unwrap();
+    page.set("Rotate", 90i64);
+    page.set("Contents", crate::pdf::Object::Reference(ink));
+    let target = PageTarget::Resolved(id);
+    let clips = [None, Some([2., 4., 29., 32.])];
+    let reference = clips.map(|clip| render_page_rgb(&doc, 1, 96., clip).unwrap());
+    assert!(reference[0].rgb.chunks_exact(3).any(|c| c == [255, 0, 0]));
+    // Make page indexing impossible after we resolved the target. A fallback
+    // that walks /Pages a second time would now fail the comparison.
+    doc.trailer.remove(b"Root");
+    assert!(render_page_rgb(&doc, 1, 96., None).is_err());
+    for (clip, expected) in clips.into_iter().zip(reference) {
+        let actual = render_target_rgb(&doc, target, 96., clip).unwrap();
+        assert_eq!((actual.width, actual.height), (expected.width, expected.height));
+        assert_eq!((actual.origin_x, actual.origin_y), (expected.origin_x, expected.origin_y));
+        assert_eq!(actual.rgb, expected.rgb);
+    }
+    assert!(render_target_rgb(&doc, target, 0., None).is_err());
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! [INPUT]: depends on crate::interp::page_box and crate::pdf::{filter, Dictionary, Document, Object, ObjectId, PdfError, Stream}
-//! [OUTPUT]: page creation, layer-aware Grafter, merging, rotation baking and destination matrices, Form XObject stamping, and save_dual
+//! [OUTPUT]: page creation, layer-aware Grafter, merging, rotation baking and destination matrices, Form XObject stamping, and save_dual with MAX_DUAL_PAGES
 //! [POS]: structural PDF editing layer of src/pdf/; replaces PyMuPDF insert_pdf, remove_rotation, show_pdf_page, merge_pages, and save_dual
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
@@ -18,7 +18,8 @@ pub const DEFAULT_PAGE_WIDTH: f32 = 595.0;
 pub const DEFAULT_PAGE_HEIGHT: f32 = 842.0;
 
 const MAX_GRAFT_DEPTH: usize = 128;
-const MAX_DUAL_PAGES: usize = 100_000;
+/// Upper bound on logical page numbers accepted by the dual PDF writer.
+pub const MAX_DUAL_PAGES: usize = 100_000;
 
 /// Inheritable page attributes copied on strict-whitelist page import (matching PyMuPDF `page_merge`).
 const IMPORT_INHERITABLE_KEYS: &[&[u8]] = &[

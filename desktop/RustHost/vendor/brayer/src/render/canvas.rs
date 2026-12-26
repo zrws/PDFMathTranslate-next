@@ -1,7 +1,7 @@
 //! [INPUT]: depends on `tiny-skia`, `crate::content`, `crate::encoding`, `crate::font`,
 //!          `crate::interp::page_box`, `crate::pdf::{Dictionary, Document, Object, ObjectId, Stream}`,
 //!          `crate::pdf::lexer`, and sibling render modules `color`, `glyph`, `image`, `shade`
-//! [OUTPUT]: provides `render_page_to_pixmap` and `render_page_to_pixmap_with_cache` (pure-Rust PDF page canvas executing content
+//! [OUTPUT]: provides `render_page_to_pixmap` and `render_page_to_pixmap_with_cache` (resolved or indexed PDF page canvas executing content
 //!           streams, graphics state, ExtGState `/SMask`, paths, rect-fast-path clipping, horizontal/vertical
 //!           text, cached XObjects, inline images, sub-bbox shadings, patterns, budgeted transparency groups,
 //!           optional content, and visible annotations onto a `tiny_skia::Pixmap`)
@@ -146,22 +146,21 @@ pub fn render_page_to_pixmap_with_cache(
     clip: Option<[f32; 4]>,
     font_cache: &mut RenderFontCache,
 ) -> Result<(Pixmap, i32, i32), RenderError> {
+    render_target_to_pixmap(doc, super::PageTarget::Index(page_index), dpi, clip, font_cache)
+}
+
+pub(super) fn render_target_to_pixmap(
+    doc: &Document,
+    page: super::PageTarget,
+    dpi: f32,
+    clip: Option<[f32; 4]>,
+    font_cache: &mut RenderFontCache,
+) -> Result<(Pixmap, i32, i32), RenderError> {
     if !dpi.is_finite() || dpi <= 0.0 {
         return Err(RenderError(format!("invalid DPI: {dpi}")));
     }
 
-    let pages = doc.get_pages();
-    let page_id = pages
-        .values()
-        .nth(page_index)
-        .copied()
-        .ok_or_else(|| {
-            RenderError(format!(
-                "page index {page_index} out of range (document has {} pages)",
-                pages.len()
-            ))
-        })?;
-
+    let page_id = page.resolve(doc)?;
     let (pbox, rotate) = page_box(doc, page_id);
     if !pbox.iter().all(|v| v.is_finite()) {
         return Err(RenderError("page box contains non-finite coordinates".to_string()));
@@ -2558,7 +2557,7 @@ impl<'a> PageRenderer<'a> {
                 if state.clip_mask.is_none() && state.soft_mask.is_none()
                     && !state.clip_rect_pending && state.fill_alpha == 1.0
                     && state.blend_mode == BlendMode::SourceOver
-                    && scan::paint(doc, stream, state.ctm, pixmap).is_some()
+                    && scan::paint(doc, stream, resources, state.fill_rgb(), state.ctm, pixmap).is_some()
                 {
                     return Ok(());
                 }
@@ -3021,11 +3020,31 @@ fn draw_image_pixmap(img_pix: &Pixmap, state: &mut GraphicsState, pixmap: &mut P
     }
     // PDF unit square has (0, 0) at bottom-left, whereas Pixmap has (0, 0) at top-left.
     let img_to_unit = Transform::from_row(1.0 / iw, 0.0, 0.0, -1.0 / ih, 0.0, 1.0);
-    let img_to_dev = pdf_concat(img_to_unit, state.ctm);
+    let mut img_to_dev = pdf_concat(img_to_unit, state.ctm);
     if !img_to_dev.is_finite() {
         return;
     }
-    let dev_bbox = transform_rect_bounds([0.0, 0.0, 1.0, 1.0], state.ctm);
+    let mut dev_bbox = transform_rect_bounds([0.0, 0.0, 1.0, 1.0], state.ctm);
+    // Some TeX producers paint fraction bars as stretched 1 x 1 stencils.
+    // A subpixel bar between two pixel centers disappears when sampled by
+    // tiny-skia. Cover the touched rows (or columns on a rotated page) before
+    // computing the clip. Reorientation is immaterial for a single sample.
+    if iw == 1.0 && ih == 1.0
+        && ((img_to_dev.kx == 0.0 && img_to_dev.ky == 0.0)
+            || (img_to_dev.sx == 0.0 && img_to_dev.sy == 0.0))
+    {
+        let [x0, y0, x1, y1] = dev_bbox;
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w.is_finite() && h.is_finite() && w.max(h) >= 1.0 && w.min(h) > 0.0 && w.min(h) < 1.0 {
+            if h < 1.0 {
+                dev_bbox = [x0, y0.floor(), x1, y1.ceil()];
+            } else {
+                dev_bbox = [x0.floor(), y0, x1.ceil(), y1];
+            }
+            let [left, top, right, bottom] = dev_bbox;
+            img_to_dev = Transform::from_row(right - left, 0., 0., bottom - top, left, top);
+        }
+    }
     let clip_status = state.rect_clip_status(dev_bbox);
     if clip_status == ClipStatus::Outside {
         return;
@@ -3875,6 +3894,36 @@ mod tests {
         let (pix, _, _) = render_page_to_pixmap(&doc, 0, 72.0, None).unwrap();
         // Self-recursion stops cleanly and the non-recursive paint inside Form still executes.
         assert_eq!(pixel_rgba(&pix, 20, 80), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn one_pixel_fraction_bars_cover_subpixel_rows_and_respect_clipping() {
+        // The first image falls strictly between pixel centers at 72 dpi.
+        // It crosses an integer boundary, the second is confined to one row.
+        // The third is fully transparent. Also exercise a clipped, colored bar.
+        let bytes = b"q 12 0 0 -0.48 2 8.24 cm BI /W 1 /H 1 /BPC 1 /IM true ID \x00\nEI Q
+                      q 12 0 0 -0.20 2 4.25 cm BI /W 1 /H 1 /BPC 1 /IM true ID \x00\nEI Q
+                      q 12 0 0 -0.48 2 2.24 cm BI /W 1 /H 1 /BPC 1 /IM true ID \xff\nEI Q
+                      q 1 0 0 rg 4 10 6 4 re W n 12 0 0 -0.48 2 12.24 cm
+                        BI /W 1 /H 1 /BPC 1 /IM true ID \x00\nEI Q";
+        for angle in [0, 90, 180, 270] {
+            let doc = make_test_doc([0., 0., 16., 16.], None, angle, bytes, None);
+            let (pix, _, _) = render_page_to_pixmap(&doc, 0, 72., None).unwrap();
+            for y in 0..16 {
+                for x in 0..16 {
+                    let (mut i, mut j) = (x, y);
+                    for _ in 0..angle / 90 {
+                        (i, j) = (15 - j, i);
+                    }
+                    let expected = match (x, y) {
+                        (2..=13, 7 | 8 | 11) => [0, 0, 0, 255],
+                        (4..=9, 3 | 4) => [255, 0, 0, 255],
+                        _ => [255; 4],
+                    };
+                    assert_eq!(pixel_rgba(&pix, i, j), expected, "angle {angle} ({x},{y})");
+                }
+            }
+        }
     }
 
     #[test]
