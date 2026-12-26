@@ -191,6 +191,9 @@ pub fn init_ort(explicit_dylib: Option<&Path>) -> Result<(Environment, PathBuf),
             ))
         })?
         .with_name("pdf2zh")
+        // Also covers runtimes such as Windows TraceLogging, which do
+        // not consult ORT_DISABLE_TELEMETRY during library initialization.
+        .with_telemetry(false)
         .build()
         .map_err(|error| VisionError::RuntimeLoad(error.to_string()))?;
 

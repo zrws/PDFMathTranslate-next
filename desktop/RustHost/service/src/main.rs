@@ -12,7 +12,15 @@ fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let first = args.next();
     match first.as_ref().and_then(|a| a.to_str()) {
-        Some("worker") => worker::run(),
+        Some("worker") => {
+            // ONNX Runtime can create an identifier and log a startup event
+            // before DisableTelemetryEvents is available. Apply its process
+            // opt-out before loading the library, including direct workers.
+            // SAFETY: This is the single-threaded binary entry point, before
+            // starting the worker, allocator helpers, Tokio or native libraries.
+            unsafe { env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+            worker::run()
+        }
         Some("translate-json") => pdfmath_service::api::run(),
         Some("provider-json") => pdfmath_service::providers::pipe::run(),
         Some("preview") => {

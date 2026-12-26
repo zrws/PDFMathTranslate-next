@@ -424,6 +424,11 @@ class Validate:
             self.env.pop("PDF2ZH_ORT_DYLIB", None)
         else:
             self.env["HOME"] = str(self.home)
+        # A clean cache distinguishes first-load telemetry from artifacts
+        # left in a reused asset home by an older runtime or the test driver.
+        if not self.prefix and sys.platform.startswith("linux"):
+            self.env["XDG_CACHE_HOME"] = str(self.root / "xdg-cache")
+            self.env.pop("ORT_DISABLE_TELEMETRY", None)
         self.env.pop("PYTHONPATH", None)
         self.report = []
 
@@ -493,6 +498,8 @@ class Validate:
             cwd=self.root,
         )
         assert KEY not in proc.stdout + proc.stderr
+        ort_state = self.root / "xdg-cache" / "Microsoft/DeveloperTools/.onnxruntime"
+        assert not ort_state.exists(), "ONNX telemetry initialized before opt-out"
         events = [json.loads(row) for row in proc.stdout.splitlines()]
         (self.root / f"{name}.json").write_text(
             json.dumps(events, ensure_ascii=False, indent=2), encoding="utf-8"
