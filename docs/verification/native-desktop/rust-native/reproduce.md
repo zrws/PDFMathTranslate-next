@@ -62,8 +62,10 @@ do
   "$PY" tests/native/dual-engine-audit.py "$D/papers" "$D/$mode" --worker python
 done
 "$PY" tests/native/rust-memory-report.py "$D/opus" "$D/fixture" \
-  --min-saving 50 --json "$D/comparison.json" --html "$D/comparison.html"
+  --verify-samples --min-saving 50 --json "$D/comparison.json" --html "$D/comparison.html"
 ~~~
+
+测试进程每轮等待 25 毫秒后读取操作系统内存计数。作业繁忙时实际间隔会更长。每份文档的 `rss.csv` 保留逐次采样和进程高水位。`--verify-samples` 核对 CSV 的 SHA-256、样本数、时间顺序和各峰值，并在 `dual.pdf` 存在时核对成品哈希。`worker_hwm` 是主进程高水位，`worker` 是工作进程树的 RSS 之和，`adapter` 是本地模拟服务或本地翻译模型的 RSS。合计取同一行之和的峰值。共享库页可能重复计入 RSS。两个不同文档的峰值不能相加。早期脚本仅按阶段和半秒间隔输出部分时间点，复核旧汇总时请省略 `--verify-samples`。
 
 核验脚本在 72 dpi 逐页对照原文与双语 PDF 的原文栏，在译文栏统计中文字号、字符重叠、标题与脚注、原样保留的正文片段和公式字体，并在选定的公式区域比较像素。不同语言、排版或渲染器需要重新核对阈值。
 
@@ -74,6 +76,18 @@ done
 表中的主进程是处理单份 PDF 的工作进程。子进程会增加进程树用量，例如旧版的字体子集处理。主进程指标使用 Linux `/proc/<pid>/status` 中的 `VmHWM`。并发采样每次等候 25 毫秒，再分别读取工作进程树 RSS 和模型适配器 RSS，分别记录进程树的最大值和同一轮两者之和的最大值。进程树已包含主进程。机器繁忙时采样间距会增大，瞬时峰值可能遗漏，跨进程共享库也可能重复计入。不能把三列相加。应用内部报告的是结束事件前本进程的峰值，可能略低于外部监控值。Windows 使用 `PeakWorkingSetSize`。
 
 两侧均使用平衡档、每次一份文档、2 个本地计算线程、QPS 4、上限 8 个请求、CPU 推理、英译简体中文、关闭术语提取、不写水印、仅写左右对照。每个文档和每个引擎使用新工作进程和新适配器。关闭引擎缓存、跨文件推理回放，操作系统文件页缓存不清空。主表未计浏览器或桌面宿主。构建和其他测试可能同时运行，时间仅用于排查卡顿，不能据此推断翻译速度。测试目录中的 PDF、请求日志和示例图片可能包含文档正文，请勿公开上传个人材料。
+
+### 跳转链接
+
+下面的检查会核对有效的站内目标、外部网址及原文栏位置，另统计译文中编号和链接矩形的重合情况。`--strict-moved` 要求调整过位置的编号逐一命中。源文件的数字需要有可读编码。保留未选页可以检查跳往未翻译章节的链接。局部生成或同时输出单语的记录不可混入上面的全本双语内存对照。
+
+~~~bash
+"$PY" tests/native/rust-service-bench.py --rust "$BIN" --home "$H" --out "$D/references" \
+  --provider fixture --pages 2,12,59,63 --also-mono "$D/papers/9902004.pdf"
+"$PY" tests/native/rust-navigation.py "$D/papers/9902004.pdf" --pages 2,12,59,63 \
+  --mono "$D/references/1-rust/mono.pdf" --dual "$D/references/1-rust/dual.pdf" \
+  --strict-pixels --strict-moved --json "$D/navigation.json"
+~~~
 
 ## 桌面后台与共享页
 

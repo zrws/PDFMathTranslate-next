@@ -172,12 +172,14 @@ def measure(server, pdf, target, exe, kind, args):
             "ignore_cache": not args.use_engine_cache,
         },
         "pdf": {
-            "no_mono": True,
+            "no_mono": not args.also_mono,
             "no_dual": False,
             "translate_table_text": True,
             "watermark_output_mode": "no_watermark",
         },
     }
+    if args.pages:
+        settings["pdf"]["pages"] = args.pages
     policy = {
         "tier": args.tier,
         "document_concurrency": 1,
@@ -221,6 +223,8 @@ def measure(server, pdf, target, exe, kind, args):
     final = {}
     started = time.perf_counter()
     peak = [0, 0, 0]
+    samples = 0
+    monitor_complete = threading.Event()
     phase = "start"
     stop = threading.Event()
     with (
@@ -236,42 +240,46 @@ def measure(server, pdf, target, exe, kind, args):
             encoding="utf-8",
         ) as child,
     ):
-        # Keep the timeline out of memory. It contains only stage names,
-        # elapsed time, process CPU time and resident bytes.
+        # Stream every observation, including the high-water mark. Keeping
+        # only periodic snapshots used to omit short peaks seen by the sampler.
         def sample():
+            nonlocal samples
             adapter = psutil.Process()
-            with (target / "rss.csv").open("w", newline="", encoding="utf-8") as log:
-                writer = csv.writer(log)
+            with (target / "rss.csv").open("w", newline="", encoding="utf-8") as track:
+                writer = csv.writer(track)
                 writer.writerow(
-                    ("seconds", "stage", "cpu_seconds", "worker", "adapter")
+                    (
+                        "seconds",
+                        "stage",
+                        "cpu_seconds",
+                        "worker",
+                        "adapter",
+                        "worker_hwm",
+                    )
                 )
-                last = -1
-                prev = None
                 proc = psutil.Process(child.pid)
                 while not stop.wait(0.025):
                     rss = tree_rss(child.pid)
                     external = adapter.memory_info().rss
-                    peak[0] = max(peak[0], rss)
-                    peak[2] = max(peak[2], worker_high_water(child.pid))
-                    peak[1] = max(peak[1], rss + external)
+                    hwm = worker_high_water(child.pid)
                     elapsed = time.perf_counter() - started
-                    if elapsed - last > 0.5 or prev != phase:
-                        prev = phase
-                        last = elapsed
-                        try:
-                            cpu = proc.cpu_times()
-                        except psutil.NoSuchProcess:
-                            break
-                        writer.writerow(
-                            (
-                                round(elapsed, 3),
-                                prev,
-                                round(cpu.user + cpu.system, 3),
-                                rss,
-                                external,
-                            )
-                        )
-                        log.flush()
+                    try:
+                        cpu = proc.cpu_times()
+                        seconds = round(cpu.user + cpu.system, 3)
+                    except psutil.NoSuchProcess:
+                        # The last observation can still contain a new peak.
+                        seconds = None
+                    writer.writerow(
+                        (round(elapsed, 6), phase, seconds, rss, external, hwm)
+                    )
+                    samples += 1
+                    peak[0] = max(peak[0], rss)
+                    peak[1] = max(peak[1], rss + external)
+                    peak[2] = max(peak[2], hwm)
+                    if seconds is None:
+                        break
+
+            monitor_complete.set()
 
         monitor = threading.Thread(target=sample, daemon=True)
         monitor.start()
@@ -310,6 +318,8 @@ def measure(server, pdf, target, exe, kind, args):
         raise RuntimeError(
             f"{kind} {pdf.name} {child.returncode} {failure}, see {target}/stderr.log"
         )
+    if not monitor_complete.is_set() or not samples:
+        raise RuntimeError("Worker memory sampler stopped before completion")
     if use_wine:
         outputs["dual"] = Path(
             outputs["dual"].removeprefix("\\\\?\\")[2:].replace("\\", "/")
@@ -328,6 +338,8 @@ def measure(server, pdf, target, exe, kind, args):
         requests=server.count,
         timeout_override=args.api_timeout,
         elapsed_seconds=round(seconds, 3),
+        sample_count=samples,
+        sample_sha256=sha256(target / "rss.csv"),
         worker_peak_rss=peak[0],
         worker_high_water_rss=peak[2] or None,
         worker_plus_adapter_peak_rss=peak[1],
@@ -337,6 +349,15 @@ def measure(server, pdf, target, exe, kind, args):
         disconnected=server.disconnected,
         output_bytes=Path(outputs["dual"]).stat().st_size,
     )
+    if args.pages:
+        result["page_selection"] = args.pages
+    if args.also_mono:
+        mono = str(outputs["mono"])
+        if use_wine:
+            mono = mono.removeprefix("\\\\?\\")[2:].replace("\\", "/")
+        with pymupdf.open(mono) as translated:
+            assert translated.page_count == expected
+        result["mono_sha256"] = sha256(mono)
     if server.model:
         result.update(
             replay_opus=args.reuse_inference,
@@ -383,6 +404,14 @@ def main():
     p.add_argument("--python", type=Path)
     p.add_argument("--pythonpath", default=str(Path("source").resolve()))
     p.add_argument("--rust", type=Path)
+    p.add_argument(
+        "--pages", help="Inspect selected pages, retaining the other source pages"
+    )
+    p.add_argument(
+        "--also-mono",
+        action="store_true",
+        help="Also generate a mono PDF for structural checks",
+    )
     p.add_argument(
         "--wine",
         type=Path,

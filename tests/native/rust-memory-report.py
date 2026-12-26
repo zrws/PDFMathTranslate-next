@@ -6,20 +6,71 @@ once. Keep the concurrent sampled sum separate from each system high-water mark.
 """
 
 import argparse
+import csv
+import hashlib
 import json
+import math
 import re
 from html import escape
 from pathlib import Path
 
 
-def rows(paths):
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def verify_samples(folder, summary):
+    if summary != json.loads((folder / "measurement.json").read_bytes()):
+        raise ValueError(f"Inconsistent run summary in {folder}")
+    path = folder / "rss.csv"
+    if digest(path) != summary["sample_sha256"]:
+        raise ValueError(f"Sample digest differs for {path}")
+    count = worker = combined = high_water = 0
+    last = 0
+    with path.open(newline="", encoding="utf-8") as f:
+        for item in csv.DictReader(f):
+            rss = int(item["worker"])
+            adapter = int(item["adapter"])
+            hwm = int(item["worker_hwm"])
+            when = float(item["seconds"])
+            if not math.isfinite(when) or when < last or min(rss, hwm, adapter) < 0:
+                raise ValueError(f"Invalid sample at {path} row {count + 2}")
+            last = when
+            count += 1
+            worker = max(worker, rss)
+            combined = max(combined, rss + adapter)
+            high_water = max(high_water, hwm)
+    for field, value in (
+        ("sample_count", count),
+        ("worker_peak_rss", worker),
+        ("worker_plus_adapter_peak_rss", combined),
+        ("worker_high_water_rss", high_water),
+    ):
+        if positive(summary, field) != value:
+            raise ValueError(f"Cannot reproduce {field} from {path}")
+    if last > float(summary["elapsed_seconds"]) + 0.001:
+        raise ValueError(f"Samples outlast measurement at {path}")
+    # The evidence bundle may omit third-party papers, including translations.
+    pdf = folder / "dual.pdf"
+    if pdf.exists() and digest(pdf) != summary["output_sha256"]:
+        raise ValueError(f"PDF digest differs for {pdf}")
+
+
+def rows(paths, verify=False):
     for path in paths:
         if path.is_dir():
             path = path / "results.json"
         data = json.loads(path.read_bytes())
         if not isinstance(data, list):
             raise TypeError(f"Expected the full results.json in {path}")
-        yield from data
+        indices = {"python": 0, "rust": 0}
+        for row in data:
+            if verify:
+                worker = row["worker"]
+                indices[worker] += 1
+                verify_samples(path.parent / f"{indices[worker]}-{worker}", row)
+            yield row
 
 
 def positive(row, key):
@@ -38,9 +89,11 @@ def validate(row):
         row["engine_cache"]
         or row["wine"]
         or row.get("replay_opus")
+        or row.get("page_selection")
+        or row.get("mono_sha256")
         or not row["isolated_adapter"]
     ):
-        raise ValueError("Expected uncached native workers with a fresh adapter")
+        raise ValueError("Expected full dual-only cold runs with a fresh adapter")
     if row["provider"] == "opus":
         positive(row, "inference_calls")
     elif row["provider"] != "fixture":
@@ -271,10 +324,15 @@ if __name__ == "__main__":
     cli.add_argument(
         "--min-saving", type=float, help="Minimum per-document reduction in percent"
     )
+    cli.add_argument(
+        "--verify-samples",
+        action="store_true",
+        help="Recompute all three peaks from the full per-document CSV timelines",
+    )
     args = cli.parse_args()
     if args.desktop_flow and not args.html:
         cli.error("--desktop-flow requires --html")
-    report = compare(rows(args.runs))
+    report = compare(rows(args.runs, args.verify_samples))
     show(report)
     if args.json:
         with args.json.open("x", encoding="utf8") as f:
