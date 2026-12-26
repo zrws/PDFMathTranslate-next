@@ -42,15 +42,31 @@ impl App {
         interactive: bool,
         declined: &mut HashSet<String>,
     ) -> Result<()> {
-        let task = if locations::needs_task(op) {
-            let (endpoint, _) = text(&op["Endpoint"])
-                .rsplit_once('/')
-                .context("待同步操作格式错误。")?;
-            api.get(endpoint).await?
+        let target = if op["Kind"] == "export" && locations::needs_task(op) {
+            // A completed task can be cleared while its save is pending.
+            // Resolve the destination without reimporting the cleared row.
+            let endpoint = format!("{}-target", text(&op["Endpoint"]));
+            let reply = api
+                .send(Method::POST, &endpoint, &op["Payload"], None)
+                .await?;
+            Some(
+                reply["directory"]
+                    .as_str()
+                    .context("保存位置不可用。")?
+                    .to_owned(),
+            )
         } else {
-            Value::Null
+            let task = if locations::needs_task(op) {
+                let (endpoint, _) = text(&op["Endpoint"])
+                    .rsplit_once('/')
+                    .context("待同步操作格式错误。")?;
+                api.get(endpoint).await?
+            } else {
+                Value::Null
+            };
+            locations::pending(op, &task, &self.home, &self.state)?
         };
-        if let Some(path) = locations::pending(op, &task, &self.home, &self.state)? {
+        if let Some(path) = target {
             // A missing task must not prevent other recoverable operations
             // from being confirmed. Ask at most once per path in this batch.
             if let Err(error) =

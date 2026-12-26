@@ -736,6 +736,9 @@ pub fn run() -> Result<()> {
 }
 
 #[cfg(test)]
+mod ui_pipe;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn webview_failures_explain_repair_and_local_browser_startup() {

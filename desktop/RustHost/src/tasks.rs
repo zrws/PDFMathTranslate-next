@@ -156,6 +156,10 @@ impl Tasks {
     }
 
     pub fn merge(&mut self, new: Value) {
+        // A pending export or translation receipt may outlive the row.
+        if new["history_cleared"] == true {
+            return;
+        }
         let id = text(&new["id"]);
         if let Some(row) = self.entries.iter_mut().find(|v| v["id"] == id) {
             if !Self::accepts(row, &new) {
@@ -371,6 +375,15 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn receipt_does_not_reinsert_cleared_jobs() {
+        let mut tasks = Tasks::default();
+        tasks.merge(json!({"id":"old","status":"done","history_cleared":true}));
+        assert!(tasks.entries.is_empty());
+        tasks.merge(json!({"id":"current","status":"running"}));
+        assert_eq!(tasks.entries.len(), 1);
+    }
+
     #[test]
     fn batch_progress_only_rebuilds_changed_displays_even_after_sorting() {
         let mut tasks = Tasks::default();

@@ -1,0 +1,170 @@
+'use strict';
+const http = require('node:http');
+const assert = require('node:assert/strict');
+
+const channel = '本机光谱实验', modelId = 'test-model', key = 'fixture-local';
+const translation = '本研究给出了光谱成像的数值实验。';
+const usage = { prompt_tokens: 12, completion_tokens: 16, total_tokens: 28 };
+
+async function serve() {
+  const calls = { discovery: 0, test: 0, terms: 0, body: 0, hints: 0, errors: 0 };
+  const server = http.createServer(async (req, res) => {
+    const send = (status, data) => {
+      if (status !== 200) calls.errors++;
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.headers.authorization !== 'Bearer ' + key) return send(401, {});
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      calls.discovery++;
+      return send(200, { object: 'list', data: [{ id: modelId, object: 'model' }] });
+    }
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return send(404, {});
+    try {
+      req.setEncoding('utf8');
+      let data = '';
+      for await (const part of req) {
+        data += part;
+        if (data.length > 262144) return send(413, {});
+      }
+      const { model, messages } = JSON.parse(data);
+      if (model !== modelId) return send(400, {});
+      const prompt = messages.at(-1).content;
+      let content;
+      if (prompt === 'Please reply only OK.') {
+        calls.test++;
+        content = 'OK';
+      } else {
+        if (!/numerical\s+experiment/i.test(prompt)) return send(400, {});
+        if (prompt.includes('expert multilingual terminologist')) {
+          calls.terms++;
+          content = JSON.stringify([{ src: 'spectral imaging', tgt: '光谱成像' }]);
+        } else {
+          calls.body++;
+          if (prompt.includes('光谱成像')) calls.hints++;
+          const marker = '## Here is the input:';
+          const translate = text => text.split(/(\{v\d+\}|<\/?(?:style|s\d+)[^>]*>)/)
+            .map((s, i) => i % 2 || !s.trim() ? s : translation).join('');
+          content = prompt.includes(marker)
+            ? JSON.stringify(JSON.parse(prompt.split(marker).at(-1)).map(({id, input}) => ({id, output: translate(input)})))
+            : translation;
+        }
+      }
+      send(200, { id: 'local', object: 'chat.completion', model, usage,
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+    } catch { send(400, {}); }
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
+  return { port: server.address().port, calls, close };
+}
+
+async function exercise(page, model, fixture) {
+  const long = { timeout: 480000 };
+  page.setDefaultTimeout(120000);
+  const main = page.locator('main');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const label = name => page.getByLabel(name, { exact: true });
+  const shot = name => fixture.shot?.(page, name);
+  const go = async name => {
+    if (await button('打开导航').isVisible()) await button('打开导航').click();
+    await page.getByRole('link', { name, exact: true }).click();
+    await page.getByRole('heading', { name, level: 1, exact: true }).waitFor();
+  };
+  const preview = async () => {
+    const img = page.getByRole('img', { name: 'PDF 第 1 页' });
+    await img.waitFor(long);
+    await img.scrollIntoViewIfNeeded();
+    const size = await img.evaluate(async el => {
+      await el.decode();
+      return [el.naturalWidth, el.naturalHeight, el.src.startsWith('data:image/png;base64,') ? el.src.length : 0];
+    });
+    assert(size.every(n => n > 100), 'missing rendered page');
+    return size;
+  };
+  await main.locator('h1').waitFor();
+  await go('模型渠道');
+  await button('新建').click();
+  await main.getByText('新建渠道，保存后可在列表中恢复。').waitFor();
+  await label('渠道名称').fill(channel);
+  await label('API 地址').fill('http://127.0.0.1:' + model.port + '/v1');
+  await label('API 密钥').fill(key);
+  await button('探测模型').click();
+  await main.locator('[data-component="ModelPicker"] button').first().waitFor();
+  assert.equal(await label('手动输入模型 ID').inputValue(), modelId);
+  await button('测试渠道').click();
+  await main.getByText(/渠道与所选模型测试成功/).waitFor();
+  await button('保存渠道').click();
+  await button(channel).waitFor();
+  assert.equal(await label('API 密钥').inputValue(), '');
+  await button('切换到此渠道').click();
+  await button(channel).locator('[aria-label="默认渠道"]').waitFor();
+  await main.getByText('当前使用', {exact: true}).waitFor();
+  await shot('channel');
+
+  await go('翻译工作台');
+  const options = main.locator('#translation-options');
+  await options.getByText(channel, {exact: true}).waitFor();
+  await options.getByText(modelId, {exact: true}).waitFor();
+  await options.getByRole('button', {name: /页码与输出/}).click();
+  const terms = page.getByRole('switch', { name: '提取术语' });
+  await terms.waitFor();
+  if (!(await terms.isChecked())) await terms.click();
+  await options.locator('[aria-label="提取术语"][aria-checked=true]').waitFor();
+  await label('导入 PDF').setInputFiles({ name: fixture.name, mimeType: 'application/pdf', buffer: fixture.data });
+  await button('预览 ' + fixture.name).waitFor(long);
+  const source = await preview();
+  await shot('source');
+  await button('开始翻译').click(long);
+  await button('任务队列').click(long);
+  await main.getByText(fixture.name, {exact: true}).waitFor(long);
+  await button('展开详情').click();
+  const detail = main.locator('[data-task-id]');
+  // The terminal stage and the badge can both show 已保存.
+  const status = detail.getByText(/^(已保存|保存未完成|已取消|失败)$/).first();
+  await status.waitFor(long);
+  assert.equal(await status.innerText(), '已保存');
+  await detail.locator('[role=progressbar][aria-valuenow="100"]').waitFor();
+  const stats = detail.locator('[aria-label="本次翻译用量"]');
+  await stats.locator('[title="正文 28 · 术语 28"]').filter({hasText: '56 Token'}).waitFor();
+  const peakMiB = Number(/峰值 (\d+) MiB/.exec(await stats.innerText())?.[1]) || null;
+  assert.deepEqual(model.calls, { discovery: 1, test: 1, terms: 1, body: 1, hints: 1, errors: 0 });
+  await shot('queue');
+
+  await button('预览文档').click();
+  const translated = page.getByRole('switch', {name: '译文', exact: true});
+  await translated.waitFor();
+  await translated.click();
+  await page.waitForFunction(length => {
+    const img = document.querySelector('img[alt="PDF 第 1 页"]');
+    return img && img.complete && img.naturalWidth && img.src.length !== length;
+  }, source[2], long);
+  const output = await preview();
+  assert(await translated.isChecked());
+  await shot('preview');
+
+  await go('任务队列');
+  await button('展开详情').click();
+  await button('查看调用记录').click();
+  for (const kind of ['术语提取', '文档翻译']) await main.getByText(kind, {exact: true}).waitFor();
+  await main.getByText('成功', {exact: true}).nth(1).waitFor();
+  for (let i = 0; i < 2; i++) await button('展开详情').first().click();
+  await main.getByText(/输入 Token 12\s+输出 Token 16/).nth(1).waitFor();
+  await shot('calls');
+
+  await go('文档输出');
+  const result = main.locator('#selected-result');
+  await result.getByRole('heading', {name: fixture.name, exact: true}).waitFor();
+  await result.getByText('已保存', {exact: true}).waitFor();
+  await result.getByText(channel, {exact: false}).waitFor();
+  const files = result.locator('strong');
+  const pdf = await files.filter({hasText: /^已保存 · .*\.pdf$/i}).count();
+  const csv = await files.filter({hasText: /^已保存 · .*\.csv$/i}).count();
+  assert.deepEqual({pdf, csv}, {pdf: 2, csv: 1});
+  assert.equal(await result.getByText(/未能提取|无法放入原位置/).count(), 0);
+  await shot('output');
+  return { activeChannel: true, source: source.slice(0, 2), output: output.slice(0, 2),
+    pdf, csv, calls: {...model.calls}, mainTokens: 28, termTokens: 28, peakMiB };
+}
+
+module.exports = {serve, exercise};

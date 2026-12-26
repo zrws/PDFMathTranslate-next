@@ -128,7 +128,10 @@
 
         function onKey(event) {
           if (event.key === "Escape") { event.preventDefault(); finish(false); }
-          else if (event.key === "Enter") { event.preventDefault(); finish(true); }
+          else if (event.key === "Enter") {
+            event.preventDefault();
+            finish(!opts.cancelFirst || document.activeElement === confirmBtn);
+          }
         }
 
         overlay.addEventListener("click", function (event) {
@@ -141,7 +144,7 @@
 
         document.addEventListener("keydown", onKey, true);
         document.body.appendChild(overlay);
-        confirmBtn.focus();
+        (opts.cancelFirst && cancelBtn ? cancelBtn : confirmBtn).focus();
       });
     }
 
@@ -162,6 +165,7 @@
           desc: opts.desc,
           confirmText: opts.confirmText || "确定",
           cancelText: opts.cancelText || "取消",
+          cancelFirst: !!opts.cancelFirst,
           destructive: !!opts.destructive,
         });
       },
@@ -190,7 +194,7 @@
   }
   // Keep a one-way fingerprint and a random id in the current tab only. No
   // PDF name, prompt, key, or file path is written to browser storage.
-  async function submissionKey(path, body) {
+  async function submissionKey(path, body, lookupOnly) {
     var bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(path + "\n" + body));
     var fingerprint = "pdf2zh.pending." + Array.from(new Uint8Array(bytes), function (b) {
       return b.toString(16).padStart(2, "0");
@@ -199,19 +203,21 @@
     if (!record) {
       try { record = JSON.parse(sessionStorage.getItem(fingerprint)); } catch (_) {}
     }
-    if (!record || !/^[a-f0-9-]{36}$/i.test(record.key) || !(record.expires > Date.now())) {
+    var fresh = !record || !/^[a-f0-9-]{36}$/i.test(record.key) || !(record.expires > Date.now());
+    if (lookupOnly) return fresh ? null : record;
+    if (fresh) {
       record = { key: crypto.randomUUID(), expires: Date.now() + 24 * 3600000 };
     }
     pendingRequests.set(fingerprint, record);
     try { sessionStorage.setItem(fingerprint, JSON.stringify(record)); } catch (_) {}
-    return { fingerprint: fingerprint, key: record.key };
+    return { fingerprint: fingerprint, key: record.key, fresh: fresh };
   }
   function forgetSubmission(identity) {
     if (!identity) return;
     pendingRequests.delete(identity.fingerprint);
     try { sessionStorage.removeItem(identity.fingerprint); } catch (_) {}
   }
-  async function postJson(path, payload) {
+  async function postJson(path, payload, folderBatch) {
     var headers = { "Content-Type": "application/json" };
     var body = JSON.stringify(payload || {});
     var identity = null;
@@ -223,6 +229,10 @@
     }
     return api(path, { method: "POST", headers: headers, body: body }).then(function (result) {
       forgetSubmission(identity);
+      if (folderBatch && identity && identity.fresh && result && result.id &&
+          (result.status === "queued" || result.status === "running")) {
+        folderBatch(result.id);
+      }
       return result;
     }, function (error) {
       if (error.status && error.status < 500) forgetSubmission(identity);
@@ -606,6 +616,10 @@
     try {
       var file = await api("/api/tasks/" + encodeURIComponent(id) + "/source");
       var index = state.files.findIndex(function (item) { return item.file_id === file.file_id; });
+      // Loading an existing source makes it eligible for a new batch. Keep
+      // its known jobs separately so an active version cannot be overlooked.
+      if (index >= 0) file.relatedJobs = state.files[index].relatedJobs;
+      rememberJob(file, id);
       if (index < 0) state.files.push(file);
       else state.files[index] = file;
       selectFile(file);
@@ -617,6 +631,27 @@
       state.uploading = false;
       updateSubmitButton();
     }
+  }
+
+  function clearManualLink() {
+    $("url-open").onclick = null;
+    show($("url-manual"), false);
+  }
+
+  // Offer the original, validated URL only after direct import fails. It
+  // may contain a signed query. Never send it to our server, toast or log.
+  function offerManualLink(raw, url) {
+    if (!RUST_WEB || SHARED || $("url-pdf").value.trim() !== raw) return;
+    $("url-open").onclick = function (event) {
+      if (!event.isTrusted || state.uploading || state.submitting || $("url-pdf").value.trim() !== raw) return;
+      var link = document.createElement("a");
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.referrerPolicy = "no-referrer";
+      link.href = url.href;
+      link.click();
+    };
+    show($("url-manual"), true);
   }
 
   // Fetch in the browser only. No server-side URL fetch, redirects, cookies
@@ -633,15 +668,16 @@
     var timer = setTimeout(function () { controller.abort(); }, 90000);
     var limit = 100 * 1024 * 1024;
     var size = 0;
+    var tooLarge = new Error("PDF 不能超过 100 MB。");
     try {
       var response = await fetch(url, { mode: "cors", credentials: "omit", referrerPolicy: "no-referrer",
         redirect: "error", signal: controller.signal });
       if (!response.ok || !response.body) throw new Error("网站未能提供文档。");
-      if (Number(response.headers.get("content-length")) > limit) throw new Error("PDF 不能超过 100 MB。");
+      if (Number(response.headers.get("content-length")) > limit) throw tooLarge;
       var bounded = response.body.pipeThrough(new TransformStream({
         transform: function (chunk, sink) {
           size += chunk.byteLength;
-          if (size > limit) throw new Error("PDF 不能超过 100 MB。");
+          if (size > limit) throw tooLarge;
           sink.enqueue(chunk);
         }
       }));
@@ -651,9 +687,11 @@
       if (!/\.pdf$/i.test(name)) name += ".pdf";
       return new File([blob], name, { type: "application/pdf" });
     } catch (error) {
+      if (error === tooLarge || size > limit) throw tooLarge;
+      offerManualLink(raw, url);
       if (error.name === "AbortError") throw new Error("下载超时，请下载到本机后导入。");
       if (error instanceof TypeError) throw new Error("网站拒绝跨站读取或链接发生跳转，请下载到本机后导入。");
-      throw error;
+      throw new Error("网站未能提供文档。");
     } finally {
       clearTimeout(timer);
       controller.abort();
@@ -675,6 +713,7 @@
     });
     if (RUST_WEB && !SHARED) {
       show($("url-options"), true);
+      $("url-pdf").addEventListener("input", clearManualLink);
       $("url-add").addEventListener("click", function () { uploadFiles(null); });
     }
     picker.style.display = "none";
@@ -767,6 +806,7 @@
 
   async function uploadFiles(files) {
     if (state.uploading || state.submitting) return;
+    clearManualLink();
     state.uploading = true;
     updateSubmitButton();
     var pending = ui.loading("正在导入文档", files ? "逐一读取 PDF…" : "正在下载 PDF…");
@@ -827,6 +867,44 @@
     return "";
   }
 
+  // Never infer document identity from a name, page count or size. This
+  // per-tab association follows only accepted jobs and verified source IDs.
+  function rememberJob(file, id) {
+    if (!file || !id) return;
+    if (!file.relatedJobs) file.relatedJobs = new Set();
+    file.relatedJobs.add(id);
+  }
+
+  async function confirmActiveJobs(jobs, path) {
+    if (!RUST_WEB) return true;
+    var known = jobs.filter(function (job) { return job.file.relatedJobs; });
+    if (!known.length) return true;
+    // Read the live queue, not a possibly stale, paged UI snapshot. The
+    // service returns every active job regardless of the history limit.
+    var page = await api("/api/history?limit=1");
+    if (!page || !Array.isArray(page.active)) throw new Error("读取历史失败");
+    var active = new Set();
+    page.active.forEach(function (task) {
+      if (task.status !== "queued" && task.status !== "running") return;
+      active.add(task.id);
+      if (task.parent_task_id) active.add(task.parent_task_id);
+    });
+    var count = 0;
+    for (var job of known) {
+      if (!Array.from(job.file.relatedJobs).some(function (id) { return active.has(id); })) continue;
+      // A replay after losing the response already has a pending key.
+      // Inspect it without reserving a new key before the user agrees.
+      if (!await submissionKey(path, JSON.stringify(job.payload), true)) count++;
+    }
+    if (!count) return true;
+    return ui.confirm({
+      title: "再次提交翻译？",
+      desc: fmt("有 {0} 份原文已在排队或翻译中。继续会创建新任务，可能重复计费。", count),
+      confirmText: "继续提交",
+      cancelFirst: true,
+    });
+  }
+
   async function startTranslate(files) {
     if (state.submitting || state.uploading || !state.assetsReady || !state.settings) return;
     if (!files.length) { ui.alert("还没有选择文件", "请先导入一份 PDF 文档。"); return; }
@@ -855,11 +933,14 @@
     updateSubmitButton();
     var accepted = [];
     var errors = [];
+    var folderBatch = newFolderBatch();
     try {
+      if (!await confirmActiveJobs(jobs, "/api/tasks")) return;
       for (var i = 0; i < jobs.length; i++) {
         var job = jobs[i];
         try {
-          var task = await postJson("/api/tasks", job.payload);
+          var task = await postJson("/api/tasks", job.payload, folderBatch);
+          rememberJob(job.file, task.id);
           job.file.taskId = task.id;
           accepted.push(task);
           var option = $("file-select").options[state.files.indexOf(job.file)];
@@ -876,6 +957,8 @@
         ui.info("任务已加入队列", fmt("已提交 {0} 份文件，可在任务队列查看进度。", accepted.length));
       }
       if (errors.length) ui.error(tr("提交失败") + " · " + errors.length, errors.slice(0, 3).join(" · "));
+    } catch (error) {
+      ui.error("提交失败", error.message);
     } finally {
       state.submitting = false;
       updateSubmitButton();
@@ -886,6 +969,12 @@
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(pollTask, POLL_INTERVAL);
     pollTask();
+  }
+
+  function stopPolling() {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+    if (!state.submitting && pendingFolders) pendingFolders.clear();
   }
 
   function firstActiveTask(tasks, excludeId) {
@@ -936,9 +1025,14 @@
           catch (error) { if (error.status !== 404) throw error; }
         }
         if (!state.task || state.task.id !== taskId) return;
+        if (pendingFolders && pendingFolders.size) {
+          // Include the focused task fetched separately on older history pages.
+          if (task) checkFolder(task);
+          tasks.forEach(checkFolder);
+        }
         if (!task) {
           state.task = firstActiveTask(tasks);
-          if (!state.task) { clearInterval(state.pollTimer); state.pollTimer = null; }
+          if (!state.task) stopPolling();
           return;
         }
         state.task = task;
@@ -975,8 +1069,7 @@
             state.task = nextTask;
             renderProgress(nextTask);
           } else if (state.pollTimer) {
-            clearInterval(state.pollTimer);
-            state.pollTimer = null;
+            stopPolling();
           }
         }
       })
@@ -1044,6 +1137,46 @@
     var path = task.outputs && (task.outputs.dual || task.outputs.mono);
     if (!path) return;
     postJson("/api/reveal", { path: path }).catch(function () { /* 忽略 */ });
+  }
+
+  // This map belongs to one live, opted-in tab only. Never rebuild it from
+  // preferences, history or retries of a request whose response was lost.
+  var pendingFolders = null;
+  function newFolderBatch() {
+    if (!pendingFolders) return null;
+    var owner = pendingFolders;
+    var ids = new Set();
+    function consume() {
+      ids.forEach(function (key) { owner.delete(key); });
+      ids = null;
+    }
+    return function (id) {
+      // Disabling the option also revokes in-flight submissions. A batch
+      // can finish its first document while later documents are queued.
+      if (owner !== pendingFolders || !ids) return;
+      ids.add(id);
+      owner.set(id, consume);
+    };
+  }
+
+  function checkFolder(task) {
+    var consume = pendingFolders.get(task.id);
+    if (!consume || task.status === "queued" || task.status === "running") return;
+    pendingFolders.delete(task.id);
+    if (task.status !== "done" || !task.outputs) return;
+    var kind = PDF_KINDS.find(function (k) { return task.outputs[k]; });
+    if (!kind) return;
+    // Consume before issuing the request, even if its response is lost.
+    consume();
+    locateOutput(task.id, kind);
+  }
+
+  function locateOutput(id, kind) {
+    if (!RUST_WEB || SHARED) return Promise.resolve();
+    return postJson("/api/reveal", { task_id: id, kind: kind })
+      .catch(function (error) {
+        ui.error("无法打开文件位置", tr(error.message) + " · " + tr("可在文档输出中预览和下载已生成的文件"));
+      });
   }
 
   function locateButton(task, kind) {
@@ -1191,7 +1324,8 @@
       var autoUpdate = switchRowInput("启动时自动检查更新");
       if (autoUpdate) autoUpdate.checked = state.prefs.auto_update !== false;
       var openOutput = switchRowInput("翻译完成后打开输出目录");
-      if (openOutput) openOutput.checked = state.prefs.open_output_dir === true;
+      if (openOutput) openOutput.checked = !SHARED && state.prefs.open_output_dir === true;
+      if (RUST_WEB && !SHARED && openOutput && openOutput.checked) pendingFolders = new Map();
       renderDownloadDirectory(state.prefs.download_directory || "");
       if (desktopBridgeAvailable()) {
         window.chrome.webview.postMessage(JSON.stringify({
@@ -1203,7 +1337,9 @@
       if (themeSelect) {
         themeSelect.value = state.prefs.theme === "dark" ? "深色" : (state.prefs.theme === "light" ? "浅色" : "跟随系统");
       }
-    }).catch(function () { applyTheme("system"); });
+    }).catch(function () { applyTheme("system"); }).finally(function () {
+      $("open-output-dir").disabled = SHARED;
+    });
   }
 
   function savePrefs(patch) {
@@ -1397,17 +1533,33 @@
       });
 
       Array.prototype.slice.call(container.querySelectorAll("button[data-retry]")).forEach(function (button) {
-        button.addEventListener("click", function () {
+        button.addEventListener("click", async function () {
+          if (state.uploading || state.submitting) return;
+          var parent = button.dataset.retry;
+          var path = "/api/tasks/" + encodeURIComponent(parent) + "/retry";
+          var file = state.files.find(function (entry) {
+            return entry.relatedJobs && entry.relatedJobs.has(parent);
+          });
+          var source = file || { relatedJobs: new Set([parent]) };
           button.disabled = true;
-          postJson("/api/tasks/" + encodeURIComponent(button.dataset.retry) + "/retry", {})
-            .then(function (task) {
-              ui.info("已重新提交", task.filename);
-              state.task = task;
-              renderProgress(task);
-              startPolling();
-              refreshQueue();
-            })
-            .catch(function (error) { button.disabled = false; ui.error("重试失败", error.message); });
+          state.submitting = true;
+          updateSubmitButton();
+          try {
+            if (!await confirmActiveJobs([{ file: source, payload: {} }], path)) return;
+            var task = await postJson(path, {}, newFolderBatch());
+            rememberJob(file, task.id);
+            ui.info("已重新提交", task.filename);
+            state.task = task;
+            renderProgress(task);
+            startPolling();
+            refreshQueue();
+          } catch (error) {
+            ui.error("重试失败", error.message);
+          } finally {
+            button.disabled = false;
+            state.submitting = false;
+            updateSubmitButton();
+          }
         });
       });
        return tasks;
@@ -1478,8 +1630,7 @@
       container.querySelectorAll("button[data-locate-task]").forEach(function (button) {
         button.addEventListener("click", function () {
           button.disabled = true;
-          postJson("/api/reveal", { task_id: button.dataset.locateTask, kind: button.dataset.locateKind })
-            .catch(function (error) { ui.error("无法打开文件位置", error.message); })
+          locateOutput(button.dataset.locateTask, button.dataset.locateKind)
             .finally(function () { button.disabled = false; });
         });
       });
@@ -1784,7 +1935,7 @@
         show($("reset-settings"), !settings.sensitive_input_disabled && settings.services.includes("SiliconFlowFree"));
         show($("download-directory").closest(".field"), false);
         show(switchRowInput("启动时自动检查更新").closest(".switch-row"), false);
-        show(switchRowInput("翻译完成后打开输出目录").closest(".switch-row"), false);
+        show($("open-output-dir").closest(".switch-row"), !SHARED);
         show($("web-download-note"), true);
         syncService();
       }
@@ -1794,7 +1945,7 @@
       var autoUpdate = switchRowInput("启动时自动检查更新");
       if (autoUpdate) autoUpdate.checked = state.prefs.auto_update !== false;
       var openOutput = switchRowInput("翻译完成后打开输出目录");
-      if (openOutput) openOutput.checked = state.prefs.open_output_dir === true;
+      if (!RUST_WEB && openOutput) openOutput.checked = state.prefs.open_output_dir === true;
 
     }).catch(function (error) {
       ui.error("无法连接后端", error.message);
@@ -2053,6 +2204,24 @@
     if (save) save.addEventListener("click", saveSettings);
     var topbar = $("topbar-save");
     if (topbar) topbar.addEventListener("click", saveSettings);
+    if (RUST_WEB && !SHARED) {
+      var folder = $("open-output-dir");
+      folder.addEventListener("change", async function () {
+        if (folder.disabled) return;
+        folder.disabled = true;
+        pendingFolders = null;
+        try {
+          var saved = await putJson("/api/prefs", { open_output_dir: folder.checked });
+          folder.checked = state.prefs.open_output_dir = saved.open_output_dir === true;
+          if (folder.checked) pendingFolders = new Map();
+        } catch (error) {
+          folder.checked = false;
+          ui.error("保存失败", error.message);
+        } finally {
+          folder.disabled = false;
+        }
+      });
+    }
     var chooseDirectory = $("choose-download-directory");
     if (chooseDirectory) {
       chooseDirectory.addEventListener("click", function () {
