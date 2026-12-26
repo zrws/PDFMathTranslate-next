@@ -104,10 +104,12 @@ async function main() {
         assert.ok(title);
         titles.add(title.trim());
         layoutWarnings.add(await page.textContent("#layout-remote"));
-        for (const width of [390, 768, 1440]) {
+        for (const width of [320, 390, 768, 1440]) {
           await page.setViewportSize({ width, height: 900 });
           const overflows = await page.evaluate(() => {
             const wide = [];
+            const nav = document.querySelector(".sidebar");
+            if (nav.scrollWidth > nav.clientWidth + 2) wide.push("navigation");
             for (const section of ["home", "settings", "queue", "outputs", "glossary"]) {
               document.querySelector('[data-page="' + section + '"]').click();
               const main = document.querySelector(".main");
@@ -129,6 +131,8 @@ async function main() {
       assert.equal(await page.inputValue("#topbar-lang"), "pt");
       assert.equal(await page.inputValue("#apikey"), "");
       await page.waitForSelector("#svc option", { state: "attached" });
+      // The viewport checks end on the glossary. Reload preserves its URL hash.
+      await page.click('[data-page="home"]');
       await page.selectOption("#pagerange", { value: "仅第一页" });
       await page.click('[data-page="settings"]');
       await page.click("#term-options summary");

@@ -257,6 +257,8 @@
     polling: false,
     settings: null,
     submitting: false,
+    savingSettings: false,
+    savedDefaults: null,
     uploading: false,
     assetsReady: !RUST_WEB,
     prefs: {},
@@ -458,7 +460,7 @@
   /* --------------------------------------------------------------- 首页 */
   function updateSubmitButton() {
     var busy = state.uploading || state.submitting;
-    var unavailable = busy || !state.assetsReady || !state.settings;
+    var unavailable = busy || state.savingSettings || !state.assetsReady || !state.settings;
     $("translate-btn").disabled = unavailable;
     var remaining = state.files.filter(function (file) { return !file.taskId; }).length;
     show($("translate-all"), state.files.length > 1 && remaining > 0);
@@ -934,8 +936,9 @@
   }
 
   async function startTranslate(files) {
-    if (state.submitting || state.uploading || !state.assetsReady || !state.settings) return;
+    if (state.submitting || state.uploading || state.savingSettings || !state.assetsReady || !state.settings) return;
     if (!files.length) { ui.alert("还没有选择文件", "请先导入一份 PDF 文档。"); return; }
+    if (reviewDraft()) return;
     if (!inputsValid(false)) return;
     var options = {
       lang_in: $("langfrom").value,
@@ -1884,6 +1887,59 @@
     }).join("");
   }
 
+  function loadTranslationDefaults(settings) {
+    if ($("qps")) $("qps").value = settings.requested_qps || settings.qps;
+    $("rate").value = settings.pool_max_workers == null ? "qps" : "custom";
+    $("qps").dataset.unit = "qps";
+    if ($("workers")) $("workers").value = settings.pool_max_workers == null ? "" : settings.pool_max_workers;
+    syncRate("");
+    fillOptions($("font"), FONT_OPTIONS, settings.primary_font_family || "");
+    if (RUST_WEB) $("resource-tier").value = settings.resource_tier || "balanced";
+  }
+
+  function savedOnlyValues() {
+    // Compare settings used only after saving. Per-job controls (including
+    // terminology limits) travel with the file. Never copy typed credentials.
+    var fields = document.querySelectorAll(
+      "#rate,#qps,#workers,#font,#resource-tier," +
+      "#svc,#baseurl,#model,#apikey,#remove-key,#rpc-doclayout,#prompt," +
+      "#term-svc,#term-baseurl,#term-model,#term-apikey,#remove-term-key,[data-provider-key]"
+    );
+    return Array.from(fields, function (field) {
+      if (field.type === "password") return !!field.value.trim();
+      return field.type === "checkbox" ? field.checked : field.value;
+    });
+  }
+
+  function reviewDraft() {
+    if (!RUST_WEB || SHARED || !state.savedDefaults) return false;
+    var values = savedOnlyValues();
+    if (values.length === state.savedDefaults.length &&
+        values.every(function (value, index) { return value === state.savedDefaults[index]; })) return false;
+    // Never submit or save from this dialog. The next submission requires
+    // a fresh click, even after explicitly discarding the edited fields.
+    ui.confirm({
+      title: "翻译设置尚未保存",
+      desc: "文件未提交。请返回设置，在页面底部保存后重试。放弃更改会还原服务、排版地址、提示词、正文限流、资源占用和字体。",
+      cancelText: "返回设置",
+      confirmText: "放弃更改",
+      cancelFirst: true,
+      destructive: true,
+    }).then(function (discard) {
+      if (!discard) { showPage("settings"); return; }
+      var saved = state.settings;
+      fillSelect($("svc"), saved.services || [], saved.service);
+      $("term-svc").value = saved.term_service || "";
+      $("rpc-doclayout").value = saved.sensitive_input_disabled ? "" : saved.rpc_doclayout || "";
+      $("prompt").value = saved.custom_system_prompt || "";
+      loadTranslationDefaults(saved);
+      syncService();
+      syncTermService();
+      ui.info("已放弃翻译设置更改", "请核对当前设置，再开始翻译。");
+    });
+    return true;
+  }
+
   function loadSettings(saved) {
     // Use the acknowledged version, not a later write between PUT and GET.
     return (saved && saved.settings_etag ? Promise.resolve(saved) : api("/api/settings")).then(function (settings) {
@@ -1897,13 +1953,7 @@
       if ($("baseurl")) $("baseurl").value = settings.base_url || "";
       if ($("model")) $("model").value = settings.model || "";
       if ($("prompt")) $("prompt").value = settings.custom_system_prompt || "";
-      if ($("qps")) $("qps").value = settings.requested_qps || settings.qps;
-      $("rate").value = settings.pool_max_workers == null ? "qps" : "custom";
-      $("qps").dataset.unit = "qps";
-      if ($("workers")) $("workers").value = settings.pool_max_workers == null ? "" : settings.pool_max_workers;
-      syncRate("");
-      fillOptions($("font"), FONT_OPTIONS, settings.primary_font_family || "");
-
+      loadTranslationDefaults(settings);
 
       // Keep the workbench in sync with persisted translation defaults. Without
       // this, submitting from the home page silently overwrites saved settings.
@@ -1966,7 +2016,6 @@
         show($("term-options"), true);
         syncTermService();
         show($("web-policy"), true);
-        $("resource-tier").value = settings.resource_tier || "balanced";
         refreshSettingLabels();
         ["svc", "apikey", "baseurl", "model", "term-svc", "term-apikey",
           "term-baseurl", "term-model", "reset-settings"].forEach(function (name) {
@@ -1979,6 +2028,7 @@
         show($("open-output-dir").closest(".switch-row"), !SHARED);
         show($("web-download-note"), true);
         syncService();
+        if (!SHARED) state.savedDefaults = savedOnlyValues();
       }
       updateSubmitButton();
       var autoTerms = switchRowInput("自动术语提取");
@@ -1993,8 +2043,17 @@
     });
   }
 
+  function writeSettings(payload) {
+    state.savingSettings = true;
+    updateSubmitButton();
+    return putJson("/api/settings", payload).then(loadSettings).finally(function () {
+      state.savingSettings = false;
+      updateSubmitButton();
+    });
+  }
+
   function saveSettings() {
-    if (SHARED || !inputsValid(true)) return;
+    if (SHARED || state.savingSettings || !inputsValid(true)) return;
     if (!state.settings) { ui.error("设置尚未载入", "请刷新页面后重试。"); return; }
     var payload = {
       service: $("svc") ? $("svc").value : null,
@@ -2051,11 +2110,10 @@
     });
 
     var pending = ui.loading("正在保存设置", state.settings.config_auto_save === false ? "更新本次会话…" : "写入本机配置文件…");
-    return putJson("/api/settings", payload)
-      .then(function (saved) {
+    return writeSettings(payload)
+      .then(function () {
         pending.close();
         ui.success("设置已保存", "翻译引擎与限流参数已生效");
-        return loadSettings(saved);
       })
       .catch(function (error) { pending.close(); ui.error("保存失败", error.message); });
   }
@@ -2283,8 +2341,8 @@
           confirmText: "恢复默认",
           destructive: true,
         }).then(function (ok) {
-          if (!ok) return;
-          putJson("/api/settings", {
+          if (!ok || state.savingSettings) return;
+          writeSettings({
             service: "SiliconFlowFree",
             api_key: "",
             base_url: "",
@@ -2292,7 +2350,7 @@
             custom_system_prompt: "",
             qps: 4,
           })
-            .then(function (saved) { ui.success("已恢复默认设置", "SiliconFlow Free"); return loadSettings(saved); })
+            .then(function () { ui.success("已恢复默认设置", "SiliconFlow Free"); })
             .catch(function (error) { ui.error("恢复失败", error.message); });
         });
       });
