@@ -4,7 +4,7 @@ import argparse
 
 from _pdf2zh_native_cli import cli as _cli
 
-__all__ = ["main", "run_server"]
+__all__ = ["app", "main", "run_server"]
 
 
 def _arguments(port: int, host: str) -> list[str]:
@@ -17,6 +17,13 @@ def _arguments(port: int, host: str) -> list[str]:
     if type(port) is not int or not 0 <= port <= 65535:
         raise ValueError("The server port must be an integer between 0 and 65535.")
     return ["--gui", "--share=false", "--server-port", str(port)]
+
+
+async def app(scope, receive, send):
+    """Local ASGI 3 compatibility entry point for Uvicorn with lifespan enabled."""
+    from ._web_asgi import application
+
+    await application(scope, receive, send, _arguments(0, "127.0.0.1"))
 
 
 def run_server(port: int = 7860, host: str = "127.0.0.1") -> None:

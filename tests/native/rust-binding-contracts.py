@@ -274,7 +274,7 @@ class Contracts(unittest.TestCase):
     def test_http_api_launches_only_the_local_rust_server_and_returns(self):
         from pdf2zh_next import http_api
 
-        self.assertFalse(hasattr(http_api, "app"))
+        self.assertTrue(asyncio.iscoroutinefunction(http_api.app))
         with (
             patch("_pdf2zh_native_cli.subprocess.Popen") as start,
             patch("_pdf2zh_native_cli.os.execve") as replace,
@@ -304,6 +304,30 @@ class Contracts(unittest.TestCase):
             for port in (-1, 65536, True, "7860"):
                 with self.assertRaisesRegex(ValueError, "port"):
                     http_api.run_server(port=port)
+            start.assert_not_called()
+
+    def test_asgi_never_starts_a_process_without_optional_dependencies_or_lifespan(self):
+        from pdf2zh_next import http_api
+
+        async def check():
+            sent = []
+
+            async def receive():
+                return {"type": "lifespan.startup"}
+
+            async def send(event):
+                sent.append(event)
+
+            with patch.dict(sys.modules, {"httpcore": None}):
+                await http_api.app({"type": "lifespan", "state": {}}, receive, send)
+            self.assertEqual(sent[0]["type"], "lifespan.startup.failed")
+            self.assertIn("[asgi]", sent[0]["message"])
+            sent.clear()
+            await http_api.app({"type": "http"}, receive, send)
+            self.assertEqual(sent[0]["status"], 503)
+
+        with patch("subprocess.Popen") as start:
+            asyncio.run(check())
             start.assert_not_called()
 
     def test_reader_thread_does_not_keep_an_abandoned_client_alive(self):

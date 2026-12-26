@@ -25,7 +25,16 @@ wheel 提供 `pdf2zh2` 和 `pdf2zh_next` 两个入口，使用标准库将参数
 
 默认端口为 7860。`--port` 和 `--server-port` 等效，传入 0 可自动选择空闲端口。服务不会自动打开浏览器，也接受 `--no-browser`。请使用终端打印的完整地址。服务仅支持 `127.0.0.1`，主机和来源检查都使用这个地址。其他主机会被拒绝。需要远程访问时，请按[共享模式](../../webui/README.md)设置 HTTPS 代理或隧道并显式使用 `pdf2zh --gui --share --auth-file accounts.csv`。
 
-该模块不提供旧 FastAPI 的 `app` 对象。原先用 Uvicorn 加载该对象的脚本可改为直接启动上述本地服务。修改数据的 HTTP 请求须带首页提供的 `X-PDF2ZH-CSRF` 请求头，详见 [HTTP 接口](../../webui/README.md#http-接口)。
+### 继续使用 Uvicorn
+
+旧脚本通过 `pdf2zh_next.http_api:app` 启动时，请选装 `asgi` 依赖。普通客户端、`run_server()` 和原生 Web 服务可跳过此步骤。
+
+    python -m pip install "bindings/python/dist/pdf2zh_next_native-2.11.0-py3-none-any.whl[asgi]"
+    python -m uvicorn pdf2zh_next.http_api:app --host 127.0.0.1 --port 7860 --workers 1 --lifespan on --no-proxy-headers --no-access-log
+
+在本机打开 `http://127.0.0.1:7860/`。入口提供 ASGI 3 调用协议，保留原导入方式。路由和文件处理由 Rust 服务提供，没有 FastAPI 路由注册、依赖注入和 OpenAPI 对象。每个数据目录仅运行一个服务。请使用单进程、根路径和本机直连，并保留 Uvicorn 的 lifespan。反向代理、非回环客户端、跨站来源及转发头都会被拒绝。需要远程访问时请使用上面的原生共享模式。
+
+Uvicorn 启动时在空闲回环端口拉起一个 Rust 子进程，退出时回收。配置 `PDF2ZH_AUTH_FILE` 后仍从该文件验证 Basic 认证。修改数据的 HTTP 请求须带首页提供的 `X-PDF2ZH-CSRF` 请求头，详见 [HTTP 接口](../../webui/README.md#http-接口)。上传和下载逐块转发。连接或读取超时时不会自动重发请求。若提交任务后连接断开，请先检查任务列表，避免重复计费。子进程意外退出时请重启 Uvicorn。
 
 ## 翻译文档
 
