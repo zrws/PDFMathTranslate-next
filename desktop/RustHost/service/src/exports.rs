@@ -76,6 +76,27 @@ fn label(kind: &str) -> Option<&'static str> {
     }
 }
 
+// NTFS accepts longer UTF-8 names than Unix filesystems and many shares.
+// Keep the selected suffix intact, including the lock used during copying.
+fn component_prefix(base: &str, budget: usize) -> &str {
+    base[..base.floor_char_boundary(budget)].trim_end_matches([' ', '.'])
+}
+
+fn export_folder(target: &Path, base: &str, files: &Value) -> PathBuf {
+    let original = target.join(base);
+    // A replay must stay bound to its own original NTFS directory. Do not
+    // accept any other directory from the receipt, including similarly named siblings.
+    if base.len() <= 255
+        || files.as_object().is_some_and(|v| {
+            v.values()
+                .any(|p| Path::new(text(p)).parent() == Some(original.as_path()))
+        })
+    {
+        return original;
+    }
+    target.join(component_prefix(base, 255))
+}
+
 struct Reservation(PathBuf);
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -92,7 +113,9 @@ fn reserve(folder: &Path, base: &str, kind: &str, id: &str) -> Result<(PathBuf, 
         } else {
             format!("_第{index}版")
         };
-        let name = format!("{base}_{label}{version}.{ext}");
+        let suffix = format!("_{label}{version}.{ext}");
+        let prefix = component_prefix(base, 255 - ".reserve".len() - suffix.len());
+        let name = format!("{prefix}{suffix}");
         let path = folder.join(&name);
         let lock = folder.join(format!("{name}.reserve"));
         let mut f = match File::create_new(&lock) {
@@ -289,11 +312,6 @@ impl Exports {
         saveable(&task, automatic)?;
         let source_root = self.state()?.home.join("work/outputs");
         let base = stem(text(&task["filename"]));
-        let folder = if alongside {
-            target.clone()
-        } else {
-            target.join(&base)
-        };
         let options = &task["options"];
         let mut outputs = Map::new();
         for (kind, out) in task["outputs"].as_object().context("输出记录损坏。")? {
@@ -336,6 +354,11 @@ impl Exports {
                 record(&mut store, "exports", export_id, op.clone(), &task)?;
                 op
             }
+        };
+        let folder = if alongside {
+            target
+        } else {
+            export_folder(&target, &base, &operation["files"])
         };
         fs::create_dir_all(&folder)?;
         let outputs = request["outputs"].as_object().unwrap();
@@ -445,6 +468,56 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn long_export_names_preserve_versions_and_legacy_directories() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        // An existing 250-byte source name must export with every localized
+        // label, even when a version and the .reserve extension are appended.
+        let base = "论".repeat(82);
+        fs::write(root.join(format!("{base}.pdf")), b"source")?;
+        let folder = export_folder(root, &base, &json!({}));
+        assert_eq!(folder, root.join(&base));
+        fs::create_dir_all(&folder)?;
+        for (kind, label, ext) in [
+            ("dual_no_watermark", "双语对照_无水印", "pdf"),
+            ("glossary", "术语表", "csv"),
+        ] {
+            for version in ["", "_第2版"] {
+                let (path, lock) = reserve(&folder, &base, kind, "test")?;
+                let suffix = format!("_{label}{version}.{ext}");
+                let keep = (255 - suffix.len() - ".reserve".len()) / "论".len();
+                assert_eq!(path, folder.join(format!("{}{suffix}", "论".repeat(keep))));
+                assert!(lock.0.is_file());
+                fs::write(&path, b"saved")?;
+                let lock_path = lock.0.clone();
+                drop(lock);
+                assert!(!lock_path.exists());
+            }
+        }
+        let long = "🧮".repeat(90);
+        let old = root.join(&long);
+        let new = export_folder(root, &long, &json!({}));
+        assert_eq!(new, root.join("🧮".repeat(63)));
+        fs::create_dir_all(&new)?;
+        let (path, _lock) = reserve(&new, &long, "mono", "test")?;
+        fs::write(&path, b"saved")?;
+        assert_eq!(export_folder(root, &long, &json!({"mono":path})), new);
+        assert_eq!(
+            export_folder(root, &long, &json!({"mono":old.join("old.pdf")})),
+            old
+        );
+        assert_eq!(
+            export_folder(
+                root,
+                &long,
+                &json!({"mono":root.join("other").join("other.pdf")})
+            ),
+            new
+        );
+        Ok(())
+    }
+
     #[test]
     fn reserved_names() {
         assert_eq!(stem("private/CON.pdf"), "_CON");
