@@ -726,7 +726,7 @@ fn utf16_uploads_preserve_quotes_and_check_utf8_limits_before_rebinding() -> Res
             input[..input.len() - 1].to_vec(),
             [input.as_slice(), &bytes(0xd800)].concat(),
             [input.as_slice(), &bytes(0xdc00)].concat(),
-            [input[..2].as_ref(), b"plain,bytes\n"].concat(),
+            [&input[..2], b"plain,bytes\n".as_slice()].concat(),
         ];
         for text in [
             "source,tgt\n",
