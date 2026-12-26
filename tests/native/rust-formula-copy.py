@@ -60,6 +60,37 @@ def copied_math(path, right):
     ]
 
 
+def changed_pixels(a, b):
+    """Quantify all differences, including antialiasing at the clip edges."""
+    import numpy as np
+
+    assert (a.width, a.height, a.n) == (b.width, b.height, b.n)
+    shape = (a.height, a.width, a.n)
+    old = np.frombuffer(a.samples_mv, dtype=np.uint8).reshape(shape)
+    new = np.frombuffer(b.samples_mv, dtype=np.uint8).reshape(shape)
+    count = brighter = darker = peak_delta = 0
+    x0, y0, x1, y1 = a.width, a.height, -1, -1
+    # Don't allocate a signed, full-spread copy just to compare a few points.
+    for y in range(0, a.height, 64):
+        diff = np.subtract(new[y : y + 64], old[y : y + 64], dtype=np.int16)
+        ys, xs = np.nonzero(np.any(diff != 0, axis=2))
+        if not xs.size:
+            continue
+        count += int(xs.size)
+        brighter += int(np.any(diff > 0, axis=2).sum())
+        darker += int(np.any(diff < 0, axis=2).sum())
+        peak_delta = max(peak_delta, int(np.abs(diff).max()))
+        x0, y0 = min(x0, int(xs.min())), min(y0, y + int(ys.min()))
+        x1, y1 = max(x1, int(xs.max())), max(y1, y + int(ys.max()))
+    return {
+        "pixels": count,
+        "brighter": brighter,
+        "darker": darker,
+        "max_channel_delta": peak_delta,
+        "bbox_px": [x0, y0, x1 + 1, y1 + 1],
+    }
+
+
 def compare(source, target, prior, dpi):
     stats = {
         "pages": 0,
@@ -82,6 +113,7 @@ def compare(source, target, prior, dpi):
             previous = stack.enter_context(pymupdf.open(prior))
             assert len(previous) == len(original)
             stats["raster_changed"] = {n: [] for n in dpi}
+            stats["differences"] = {n: {} for n in dpi}
         for index, base in enumerate(original):
             page = dual[index]
             assert base.rect == pymupdf.Rect(0, 0, 612, 792)
@@ -109,6 +141,7 @@ def compare(source, target, prior, dpi):
                     b = page.get_pixmap(dpi=n)
                     if a.samples_mv != b.samples_mv:
                         stats["raster_changed"][n].append(index + 1)
+                        stats["differences"][n][index + 1] = changed_pixels(a, b)
     return stats
 
 
@@ -121,7 +154,7 @@ def main():
     parser.add_argument(
         "--compare",
         type=Path,
-        help="Same deterministic translations with an earlier renderer",
+        help="Same deterministic translations with an earlier renderer (requires NumPy)",
     )
     parser.add_argument("--dpi", type=int, nargs="+", default=[72, 144])
     parser.add_argument("--check", action="store_true")

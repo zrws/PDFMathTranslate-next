@@ -1,0 +1,37 @@
+[
+  {
+    "input": "averaging.pdf",
+    "sha256": "49a960d8009743b9bc6cba9057c342d878b9c15146651d95dfe21be7aeea0009",
+    "pages": 1,
+    "provider": "fixture",
+    "policy": {
+      "tier": "balanced",
+      "document_concurrency": 1,
+      "local_compute_threads": 2,
+      "api_qps_cap": 4,
+      "api_inflight_limit": 8,
+      "preview_concurrency": 1,
+      "gpu": false
+    },
+    "worker_high_water_rss": {
+      "python_bytes": 2327633920,
+      "rust_bytes": 281784320,
+      "saving_percent": 87.89
+    },
+    "worker_peak_rss": {
+      "python_bytes": 4662407168,
+      "rust_bytes": 281489408,
+      "saving_percent": 93.96
+    },
+    "worker_plus_adapter_peak_rss": {
+      "python_bytes": 4715180032,
+      "rust_bytes": 333561856,
+      "saving_percent": 92.93
+    },
+    "output_bytes": {
+      "python_bytes": 346617,
+      "rust_bytes": 207842,
+      "saving_percent": 40.04
+    }
+  }
+]

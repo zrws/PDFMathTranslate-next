@@ -98,6 +98,8 @@ done
 PYTHONPATH="$BPATH" "$PY" tests/native/rust-cli-glossary.py --bin "$BIN" \
   --compare-python --search --stream
 "$PY" tests/native/rust-provider-glossary.py --bin "$BIN"
+"$PY" tests/native/rust-provider-glossary.py --bin "$BIN" --rows 42000 --encoding utf-16-be --no-header
+"$PY" tests/native/rust-web-utf16.py --bin "$BIN" --assets "$H/.cache/babeldoc"
 "$PY" tests/native/rust-documents.py --bin "$BIN" --home "$OCR_HOME" \
   --out "$D/documents" --scripts --pictures
 "$PY" tests/native/rust-render-memory.py --bin "$BIN" >"$D/preview.json"
@@ -123,6 +125,10 @@ PYTHONPATH="$BPATH" "$PY" tests/native/rust-cli-glossary.py --bin "$BIN" \
 pdflatex -halt-on-error -interaction=batchmode -output-directory="$D" tests/native/handout/averaging.tex
 "$PY" tests/native/rust-documents.py --bin "$BIN" --home "$OCR_HOME" \
   --out "$D/handout" --handout "$D/averaging.pdf"
+"$PY" tests/native/rust-service-bench.py --provider fixture --api-timeout 3600 \
+  --home "$H" --out "$D/handout-cold" --python "$PY" --pythonpath "$BPATH" \
+  --rust "$BIN" "$D/averaging.pdf"
+"$PY" tests/native/rust-memory-report.py "$D/handout-cold" --json "$D/handout-memory.json"
 ~~~
 
 进一步检查方法见 [Rust 模块](../../../../desktop/RustHost/README.md)、[旧配置与 CLI](../../../../desktop/RustHost/service/settings.md)、[渠道](../../../../desktop/RustHost/service/providers.md)、[本机 Web 和历史](../../../../desktop/RustHost/service/webui.md)，以及[打包与安装](../../../../build/rust-distribution.md)。

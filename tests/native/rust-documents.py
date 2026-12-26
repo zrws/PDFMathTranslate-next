@@ -603,6 +603,8 @@ class Validate:
         try:
             self.run(
                 "bad-runtime",
+                # The multiplication sign triggers local layout inference.
+                file=self.root / "缓存.pdf",
                 error="Visual C++ x64"
                 if self.prefix or os.name == "nt"
                 else "ONNX Runtime",

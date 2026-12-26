@@ -1,0 +1,76 @@
+{
+  "worker_sha256": "f20c2d79b74a990ceee62bc4fbfc840e4523a2836e9811f958195a31bd7da7f0",
+  "prior_sha256": "62ed133ef34e0a11d8b0da7a9b9089dec15ca4bb940a444c5be24dc97878175e",
+  "tiled": {
+    "input_bytes": 78649254,
+    "peak_bytes": 27869184,
+    "elapsed_seconds": 6.477,
+    "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791",
+    "prior": {
+      "input_bytes": 78649254,
+      "peak_bytes": 130760704,
+      "elapsed_seconds": 26.517,
+      "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791"
+    }
+  },
+  "single": {
+    "input_bytes": 78643870,
+    "peak_bytes": 24760320,
+    "elapsed_seconds": 7.023,
+    "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791",
+    "prior": {
+      "input_bytes": 78643870,
+      "peak_bytes": 278921216,
+      "elapsed_seconds": 7.525,
+      "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791"
+    }
+  },
+  "flate": {
+    "input_bytes": 157945,
+    "peak_bytes": 24363008,
+    "elapsed_seconds": 9.819,
+    "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791",
+    "prior": {
+      "input_bytes": 157945,
+      "peak_bytes": 200339456,
+      "elapsed_seconds": 24.505,
+      "pixels_sha256": "83b2444df98d01d6204f3e5530d66e4634929318d0ecb3e3f0d30035f2359791"
+    }
+  },
+  "jpeg": {
+    "input_bytes": 317398,
+    "peak_bytes": 199159808,
+    "elapsed_seconds": 15.139,
+    "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c",
+    "prior": {
+      "input_bytes": 317398,
+      "peak_bytes": 262983680,
+      "elapsed_seconds": 30.999,
+      "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c"
+    }
+  },
+  "jpeg-sequential": {
+    "input_bytes": 417977,
+    "peak_bytes": 31633408,
+    "elapsed_seconds": 2.019,
+    "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c",
+    "prior": {
+      "input_bytes": 417977,
+      "peak_bytes": 200859648,
+      "elapsed_seconds": 18.766,
+      "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c"
+    }
+  },
+  "jpeg-progressive-420": {
+    "input_bytes": 159342,
+    "peak_bytes": 115888128,
+    "elapsed_seconds": 21.441,
+    "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c",
+    "prior": {
+      "input_bytes": 159342,
+      "peak_bytes": 200826880,
+      "elapsed_seconds": 16.271,
+      "pixels_sha256": "7c2109acd5b904cf0f5146fd018da1e0dc3d6efddd42f26409c7bde38ccf7d9c"
+    }
+  }
+}

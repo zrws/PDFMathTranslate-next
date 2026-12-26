@@ -1,0 +1,47 @@
+{
+  "measurement": "Document worker only, RSS in bytes while awaiting the first translation of one scanned page",
+  "sample_interval_seconds": 0.1,
+  "initial_delay_seconds": 1,
+  "render_dpi": 108,
+  "before": {
+    "binary_sha256": "f20c2d79b74a990ceee62bc4fbfc840e4523a2836e9811f958195a31bd7da7f0",
+    "requests": 1,
+    "median_rss_while_waiting": 214921216,
+    "rss_samples": [
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216,
+      214921216
+    ],
+    "peak_rss_bytes": 328630272,
+    "image_sha256": "1ab3e9aeeede9d3074a56d98a5b0e9c6d8d2e44c5e1612c532deb4b3e7b369ef"
+  },
+  "after": {
+    "binary_sha256": "6321ac1ce6af10cb883f028751ccd1321b1ff965e1dfdfd6e26f9eb70f03f8fa",
+    "requests": 1,
+    "median_rss_while_waiting": 131379200,
+    "rss_samples": [
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200,
+      131379200
+    ],
+    "peak_rss_bytes": 327561216,
+    "image_sha256": "1ab3e9aeeede9d3074a56d98a5b0e9c6d8d2e44c5e1612c532deb4b3e7b369ef"
+  },
+  "waiting_reduction_pct": 38.87
+}
