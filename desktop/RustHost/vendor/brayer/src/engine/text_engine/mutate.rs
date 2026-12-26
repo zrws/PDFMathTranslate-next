@@ -360,7 +360,7 @@ pub(super) fn isolate_page(
         if !allowed.contains(&key) {
             return None;
         }
-        text.ink_map.get(&key).copied().filter(|&r| is_valid_finite_rect(r))
+        text.ink_map.get(&key).copied().filter(|r| r[1] < r[3])
             .or_else(|| text.glyphs.get(&key).map(|g| g.bbox))
     };
     if text.trace.glyphs.len() > compact::MAX_GLYPHS

@@ -331,3 +331,20 @@ fn math_italic_overhang_uses_only_trailing_padding() {
     g.matrix[1] = 0.1;
     assert_eq!(private_clip(&clip, &[(&*g, font_id)], &ink), clip.rect);
 }
+
+#[test]
+fn zero_advance_overlay_keeps_its_diagonal_without_widening_the_clip() {
+    let (doc, page) = sample(b"BT /F 12 Tf 20 90 Td (/) Tj ET");
+    let mut trace = Tracer::for_stamps(&doc).page(page);
+    let g = &mut trace.glyphs[0];
+    g.code = 0x0338;
+    g.advance = 0.;
+    let group = &[(&*g, g.font_id.unwrap())];
+    let clip = region([18., 42., 31., 52.]);
+    let ink = |_| Some([20., 41.4, 20., 52.6]);
+    let bounds = private_clip(&clip, group, &ink);
+    assert!(bounds[1] < 41.4 && bounds[3] > 52.6);
+    assert_eq!((bounds[0], bounds[2]), (18., 31.));
+    let outside = |_| Some([17., 41.4, 17., 52.6]);
+    assert_eq!(private_clip(&clip, group, &outside), clip.rect);
+}

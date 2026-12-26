@@ -119,6 +119,13 @@ fn private_clip(
             // match. Do not open the clip around any such uncertain content.
             return clip;
         };
+        // TeX can draw a zero-advance combining stroke over another
+        // glyph, e.g. U+0338 over '='. Its y extents are real. Use a
+        // narrow interval inside the old clip to test visibility only.
+        let overprint = g.advance == 0.0 && ink[0] == ink[2];
+        if overprint && clip[0] <= ink[0] && ink[0] < clip[2] {
+            ink[2] = (ink[0] + INK_MARGIN).min(clip[2]);
+        }
         let [a, b, c, d, _, _] = g.matrix;
         if b != 0.0 || c != 0.0 || a <= 0.0 || d >= 0.0 || !is_valid_finite_rect(ink) {
             return clip;
@@ -145,7 +152,7 @@ fn private_clip(
         // example CMMI12 P. Scale this allowance with the actual font,
         // bounded by the region's font and a fraction of its old height.
         let overhang = (0.10 * a.min(-d).min(region.size)).min(0.15 * (clip[3] - clip[1]));
-        if cm_math || g.metrics.style.italic {
+        if !overprint && (cm_math || g.metrics.style.italic) {
             ink[2] += overhang;
         }
         let ink = rect_intersect(ink, g.scissor);
@@ -154,7 +161,9 @@ fn private_clip(
         }
         let needed = clip_ink(ink);
         paint[1] = paint[1].min(needed[1].max(clip[1] - 0.6 * em));
-        paint[2] = paint[2].max(needed[2].min(clip[2] + overhang));
+        if !overprint {
+            paint[2] = paint[2].max(needed[2].min(clip[2] + overhang));
+        }
         paint[3] = paint[3].max(needed[3].min(clip[3] + 0.6 * em));
     }
     paint
