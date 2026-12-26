@@ -81,17 +81,27 @@ fn display(task: &Value) -> Value {
             json!({"filename":filename(s),"fullPath":s,"format":format})
         })
         .collect();
-    let staged: Vec<_> = ["dual", "mono", "glossary"]
-        .iter()
-        .filter_map(|kind| {
-            let path = task["outputs"][*kind].as_str()?;
-            Some(json!({"kind":kind,"fullPath":path,"filename":filename(path)}))
-        })
-        .collect();
-    json!({"id":task["id"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
+    let staged: Vec<_> = [
+        "dual",
+        "mono",
+        "dual_no_watermark",
+        "mono_no_watermark",
+        "glossary",
+    ]
+    .iter()
+    .filter_map(|kind| {
+        let path = task["outputs"][*kind].as_str()?;
+        Some(json!({"kind":kind,"fullPath":path,"filename":filename(path)}))
+    })
+    .collect();
+    json!({"id":task["id"],"revision":task["revision"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
         "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
         "requestedDirectory":text(&opts["export_dir"]),
-        "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
+        "peakRssBytes":task["peak_rss_bytes"].as_u64(),"totalSeconds":task["total_seconds"].as_f64(),
+        "layoutCacheHits":task["layout_cache_hits"].as_u64(),"skippedScans":task["skipped_scans"].as_u64(),
+        "mainTokens":task["token_usage"]["main"]["total"].as_u64(),
+        "termTokens":task["token_usage"]["term"]["total"].as_u64(),
+        "unplacedLines":task["unplaced_lines"].as_u64().unwrap_or_default(), "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
         "stage":text(&task["stage"]),"error":text(&task["error"]),"progress":task["progress"],"terminal":terminal(task),
         "articleKey":format!("{}|{name}",text(&opts["source_directory"])),"articleTitle":title,
         "createdLabel":short_date(&task["created_at"]),"channelName":opts["channel_name"].as_str().unwrap_or("历史配置"),
@@ -102,6 +112,8 @@ pub fn export_kinds(state: &Value) -> Vec<&'static str> {
     [
         ("dual", "exportDual", "hasDualOutput"),
         ("mono", "exportMono", "hasMonoOutput"),
+        ("dual_no_watermark", "exportDualClean", "hasDualClean"),
+        ("mono_no_watermark", "exportMonoClean", "hasMonoClean"),
         ("glossary", "exportGlossary", "hasGlossaryOutput"),
     ]
     .into_iter()
@@ -203,6 +215,8 @@ impl Tasks {
         s["hasSourceDirectory"] = json!(!src.is_empty());
         s["hasDualOutput"] = json!(t["outputs"]["dual"].is_string());
         s["hasMonoOutput"] = json!(t["outputs"]["mono"].is_string());
+        s["hasDualClean"] = json!(t["outputs"]["dual_no_watermark"].is_string());
+        s["hasMonoClean"] = json!(t["outputs"]["mono_no_watermark"].is_string());
         s["hasGlossaryOutput"] = json!(t["outputs"]["glossary"].is_string());
         if self.selected_shape != shape {
             self.selected_shape = shape;
@@ -212,6 +226,8 @@ impl Tasks {
             s["exportToSource"] = json!(s["savedToSource"] == true && !src.is_empty());
             s["exportDual"] = s["hasDualOutput"].clone();
             s["exportMono"] = s["hasMonoOutput"].clone();
+            s["exportDualClean"] = s["hasDualClean"].clone();
+            s["exportMonoClean"] = s["hasMonoClean"].clone();
             s["exportGlossary"] = s["hasGlossaryOutput"].clone();
         }
         s["canExport"] = json!(t["status"] == "done" && !export_kinds(s).is_empty());

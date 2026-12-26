@@ -51,12 +51,47 @@ fn version(s: &str) -> Option<[u32; 3]> {
         .try_into()
         .ok()
 }
-pub fn stable(root: &Path) -> Option<String> {
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(root.join("version.json")).ok()?).ok()?;
-    let v = text(&manifest["version"]);
-    (manifest["channel"] == "stable" && version(v).is_some()).then(|| v.to_owned())
+pub enum Release {
+    Preview,
+    Portable(String),
+    Installed(String),
 }
+
+impl Release {
+    pub fn read(root: &Path) -> Self {
+        if root.join("rust-preview.marker").exists() {
+            return Self::Preview;
+        }
+        let Some(manifest) = std::fs::read(root.join("version.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return Self::Preview;
+        };
+        let v = text(&manifest["version"]);
+        if manifest["channel"] != "stable" || manifest["modified"] == true || version(v).is_none() {
+            return Self::Preview;
+        }
+        if root.join("portable.marker").exists() {
+            Self::Portable(v.to_owned())
+        } else {
+            Self::Installed(v.to_owned())
+        }
+    }
+
+    pub fn can_update(&self) -> bool {
+        matches!(self, Self::Installed(_))
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Installed(_) => "尚未检查更新",
+            Self::Portable(_) => "便携版请手动下载新压缩包，退出程序并备份 home 目录后再更换版本。",
+            Self::Preview => "开发预览，正式更新源已停用",
+        }
+    }
+}
+
 async fn manifest(client: &Client, url: &str) -> Result<Value> {
     let url = Url::parse(url)?;
     ensure!(trusted(&url), "更新地址不受信任");
@@ -183,6 +218,24 @@ impl Package {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_stable_installations_request_installer_updates() -> Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        assert!(!Release::read(&dir).can_update());
+        std::fs::write(
+            dir.join("version.json"),
+            r#"{"version":"2.11.0","channel":"stable","modified":false}"#,
+        )?;
+        assert!(Release::read(&dir).can_update());
+        std::fs::write(dir.join("portable.marker"), b"")?;
+        assert!(matches!(Release::read(&dir), Release::Portable(v) if v == "2.11.0"));
+        assert!(!Release::read(&dir).can_update());
+        std::fs::rename(dir.join("portable.marker"), dir.join("rust-preview.marker"))?;
+        assert!(matches!(Release::read(&dir), Release::Preview));
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn checks_host_and_version() {
         assert!(trusted(&Url::parse(FEED).unwrap()));

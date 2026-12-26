@@ -23,6 +23,37 @@ fn ordinary(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// A stale absolute path from a moved profile must not be opened, even if
+// a different PDF now exists at the same location on the previous drive.
+pub fn validate_output(home: &Path, id: &str, kind: &str, path: &Path) -> Result<()> {
+    let ext = if kind == "glossary" { "csv" } else { "pdf" };
+    ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "无效的任务标识。"
+    );
+    let work = home.join("work");
+    let outputs = work.join("outputs");
+    let root = outputs.join(id);
+    ensure!(
+        path.parent() == Some(root.as_path())
+            && path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| !name.contains([':', '\0']))
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case(ext)),
+        "暂存文件已移动，请重新翻译。"
+    );
+    for item in [home, &work, &outputs, &root, path] {
+        ordinary(item)?;
+    }
+    Ok(())
+}
+
 pub fn read(path: &Path, limit: u64) -> Result<Value> {
     ordinary(path.parent().unwrap())?;
     ordinary(path)?;
@@ -145,6 +176,27 @@ fn valid(op: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_drives_and_other_tasks_cannot_supply_staged_files() -> Result<()> {
+        let home = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let staged = home.join("work/outputs/cafe/论文.pdf");
+        validate_output(&home, "cafe", "dual", &staged)?;
+        assert!(validate_output(&home, "feed", "dual", &staged).is_err());
+        assert!(validate_output(&home, "cafe", "glossary", &staged).is_err());
+        assert!(validate_output(&home, "..", "dual", &staged).is_err());
+        assert!(validate_output(&home.join("new"), "cafe", "dual", &staged).is_err());
+        assert!(
+            validate_output(
+                &home,
+                "cafe",
+                "dual",
+                &staged.with_file_name("file:page.pdf")
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn replay_survives_restart() -> Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());

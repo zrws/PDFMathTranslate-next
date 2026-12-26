@@ -1,0 +1,736 @@
+//! Command-line client of the same one-document worker as the desktop app.
+mod options;
+use crate::{assets, control, settings};
+use anyhow::{Context, Result, bail, ensure};
+pub(crate) use options::home;
+use options::{Options, expand};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// The JSON consumer already received each per-document failure. Callers
+/// should only synthesize a terminal error event for other kinds of errors.
+#[derive(Debug)]
+pub struct ReportedError {
+    total: usize,
+    failed: usize,
+}
+impl std::fmt::Display for ReportedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} 个文件中有 {} 个未成功。", self.total, self.failed)
+    }
+}
+impl std::error::Error for ReportedError {}
+
+// Mark only errors writing to our caller's streams. A broken pipe to a
+// worker or provider is a real translation failure and must still be reported.
+#[derive(Debug)]
+struct OutputError(io::Error);
+
+impl std::fmt::Display for OutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for OutputError {}
+
+fn output(line: std::fmt::Arguments<'_>) -> Result<()> {
+    writeln!(io::stdout().lock(), "{line}").map_err(OutputError)?;
+    Ok(())
+}
+
+fn diagnostic(line: std::fmt::Arguments<'_>) -> Result<()> {
+    writeln!(io::stderr().lock(), "{line}").map_err(OutputError)?;
+    Ok(())
+}
+
+pub(crate) fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
+    if let Err(err) = &result
+        && let Some(output) = err.downcast_ref::<OutputError>()
+        && output.0.kind() == io::ErrorKind::BrokenPipe
+    {
+        return Ok(());
+    }
+    result
+}
+
+pub fn run() -> Result<()> {
+    ignore_closed_pipe(run_inner())
+}
+
+fn run_inner() -> Result<()> {
+    let home = home()?;
+    let args = env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| anyhow::anyhow!("请使用 Unicode 路径。"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let vars = env::vars_os()
+        .filter_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            k.to_ascii_uppercase()
+                .replace('-', "_")
+                .starts_with("PDF2ZH_")
+                .then_some((k, v.into_string().ok()?))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let Some(options) = options::parse(&home, args, &vars)? else {
+        return Ok(());
+    };
+    drop(vars);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(dispatch(&home, options))
+}
+
+async fn dispatch(home: &Path, options: Options) -> Result<()> {
+    let raw = &options.config;
+    let basic = &raw["basic"];
+    if basic["version"] == true {
+        output(format_args!(
+            "pdf2zh-next {} (Rust)",
+            env!("CARGO_PKG_VERSION")
+        ))?;
+        return Ok(());
+    }
+    let cancel = CancellationToken::new();
+    let interrupted = cancel.clone();
+    let interrupted_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            interrupted.cancel();
+        }
+    });
+    let package = basic["generate_offline_assets"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| expand(home, s));
+    let restore = basic["restore_offline_assets"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| expand(home, s));
+    if basic["warmup"] == true || package.is_some() || restore.is_some() {
+        let local = home.to_owned();
+        return tokio::task::spawn_blocking(move || {
+            if let Some(path) = restore {
+                assets::restore(&local, &path, &cancel)?;
+                if options.json {
+                    output(format_args!("{}", json!({"type":"finish","restored":path})))?;
+                } else {
+                    output(format_args!("已校验并导入离线资源。"))?;
+                }
+            } else if let Some(path) = package {
+                if options.ocr {
+                    assets::warmup(&local, true, &cancel)?;
+                }
+                let archive = assets::pack(&local, &path, &cancel)?;
+                if options.json {
+                    output(format_args!(
+                        "{}",
+                        json!({"type":"finish","archive":archive})
+                    ))?;
+                } else {
+                    output(format_args!("{}", archive.display()))?;
+                }
+            } else {
+                let status = assets::warmup(&local, options.ocr, &cancel)?;
+                if options.json {
+                    output(format_args!("{status}"))?;
+                } else {
+                    output(format_args!(
+                        "{}",
+                        status["message"].as_str().unwrap_or_default()
+                    ))?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    if basic["gui"] == true {
+        interrupted_task.abort();
+        let root = match options.legacy_root {
+            Some(root) => root,
+            None => env::current_exe()?
+                .parent()
+                .context("找不到程序目录")?
+                .to_owned(),
+        };
+        return control::web(home, &root, raw).await;
+    }
+    let inputs = collect(home, &basic["input_files"])?;
+    let model = settings::model(raw)?;
+    drop(options.config);
+    dispatch_model(
+        home,
+        inputs,
+        model,
+        options.ocr,
+        &options.tier,
+        options.json,
+        cancel,
+    )
+    .await
+}
+
+/// An explicit desktop budget limits both channels. Without one, Python's
+/// body pool defaults to its own QPS. A larger, independent term pool must
+/// not raise the body concurrency just because they share a global cap.
+pub(crate) fn local_policy(model: &mut Value, tier: &str, max_workers: u64) -> Result<Value> {
+    let tr = &mut model["translation"];
+    let qps = tr["qps"].as_u64().unwrap_or(4);
+    let mut policy = control::policy(if tier.is_empty() { "balanced" } else { tier }, qps)?;
+    if tier.is_empty() {
+        let ceiling = max_workers.clamp(1, 128);
+        let cap = qps.max(tr["term_qps"].as_u64().unwrap_or(0)).clamp(1, 128);
+        let body = tr["pool_max_workers"]
+            .as_u64()
+            .unwrap_or(qps)
+            .clamp(1, ceiling);
+        let terms = tr["term_pool_max_workers"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(ceiling);
+        tr["pool_max_workers"] = json!(body);
+        policy["api_qps_cap"] = json!(cap);
+        policy["api_inflight_limit"] = json!(body.max(terms));
+    }
+    Ok(policy)
+}
+
+/// Dispatch an already validated SettingsModel through the regular worker.
+pub(crate) async fn dispatch_model(
+    home: &Path,
+    inputs: Vec<PathBuf>,
+    mut model: Value,
+    ocr: bool,
+    tier: &str,
+    as_json: bool,
+    cancel: CancellationToken,
+) -> Result<()> {
+    ensure!(
+        !inputs.is_empty(),
+        "请指定至少一个 PDF 文件。可用 --gui 启动本地界面，或用 --help 查看参数。"
+    );
+    if let Some(pages) = model["pdf"]["pages"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        // Reject syntax errors before downloading assets or creating output
+        // directories. The worker will check the actual per-document bounds.
+        crate::pages::select(pages, 10_000)?;
+    }
+    settings::strip_launch_paths(&mut model);
+    let tr = &model["translation"];
+    let dest = tr["output"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| expand(home, s))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let dest = std::path::absolute(&dest)?;
+    if let Some(list) = tr["glossaries"].as_str().filter(|s| !s.is_empty()) {
+        let mut normalized = Vec::new();
+        for s in list
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let path = std::path::absolute(expand(home, s))?;
+            ensure!(path.is_file(), "找不到指定的术语表。");
+            let path = path.to_str().context("术语表路径编码无效")?;
+            ensure!(!path.contains([',', ';']), "术语表路径不能包含逗号或分号。");
+            normalized.push(path.to_owned());
+        }
+        model["translation"]["glossaries"] = json!(normalized.join(","));
+    }
+    let qps = model["translation"]["qps"].as_u64().unwrap_or(4);
+    let policy = local_policy(&mut model, tier, 128)?;
+    let local = home.to_owned();
+    let signal = cancel.clone();
+    if ocr && model["pdf"]["ocr_workaround"] != true {
+        model["pdf"]["auto_enable_ocr_workaround"] = json!(true);
+        model["pdf"]["skip_scanned_detection"] = json!(false);
+    }
+    let ocr = model["pdf"]["auto_enable_ocr_workaround"] == true
+        || model["pdf"]["ocr_workaround"] == true;
+    if model["basic"]["debug"] == true {
+        // Never dump settings, provider command lines, URLs, or keys.
+        diagnostic(format_args!(
+            "pdf2zh: files={}, engine={}, qps={}, max_inflight={}, ocr={ocr}",
+            inputs.len(),
+            model["translate_engine_settings"]["translate_engine_type"],
+            qps,
+            policy["api_inflight_limit"]
+        ))?;
+    }
+    fs::create_dir_all(&dest)?;
+    tokio::task::spawn_blocking(move || assets::warmup(&local, ocr, &signal)).await??;
+    let mut errors = 0;
+    for input in &inputs {
+        if cancel.is_cancelled() {
+            bail!("任务已取消。");
+        }
+        let result = execute(home, input, &dest, &model, &policy, as_json, &cancel).await;
+        if let Err(e) = result {
+            if e.is::<OutputError>() {
+                return Err(e);
+            }
+            if cancel.is_cancelled() {
+                bail!("任务已取消。");
+            }
+            errors += 1;
+            if as_json {
+                output(format_args!(
+                    "{}",
+                    json!({"type":"error","file":input,"error":e.to_string()})
+                ))?;
+            } else {
+                diagnostic(format_args!("{}  {e}", input.display()))?;
+            }
+        }
+    }
+    if as_json && errors > 0 {
+        return Err(ReportedError {
+            total: inputs.len(),
+            failed: errors,
+        }
+        .into());
+    }
+    ensure!(
+        errors == 0,
+        "{} 个文件中有 {errors} 个未成功。",
+        inputs.len()
+    );
+    Ok(())
+}
+
+fn collect(home: &Path, inputs: &Value) -> Result<Vec<PathBuf>> {
+    let mut result = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = Vec::new();
+    for item in inputs.as_array().context("请输入 PDF 路径列表。")? {
+        let path = item.as_str().context("PDF 路径必须为文本。")?;
+        let stripped = path.trim_matches(['\'', '"']);
+        ensure!(!stripped.trim().is_empty(), "PDF 路径不能为空。");
+        let original = expand(home, path);
+        stack.push(if path != stripped && !original.try_exists()? {
+            expand(home, stripped)
+        } else {
+            original
+        });
+    }
+    stack.reverse();
+    while let Some(path) = stack.pop() {
+        let path = std::path::absolute(path)?;
+        let key = path
+            .canonicalize()
+            .with_context(|| format!("找不到输入文件 {}", path.display()))?;
+        if !visited.insert(key) {
+            continue;
+        }
+        if path.is_dir() {
+            let mut children = Vec::new();
+            for entry in fs::read_dir(&path)? {
+                let entry = entry?;
+                let ty = entry.file_type()?;
+                if ty.is_dir() || ty.is_file() && is_pdf(&entry.path()) {
+                    children.push(entry.path());
+                }
+            }
+            children.sort_unstable();
+            stack.extend(children.into_iter().rev());
+        } else {
+            ensure!(path.is_file() && is_pdf(&path), "请选择 PDF 文件。");
+            result.push(path);
+        }
+    }
+    Ok(result)
+}
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// The interval only applies to repeated updates within the same part and
+/// stage. Never drop a stage boundary, warning, provider event, or result.
+#[derive(Default)]
+pub(crate) struct Progress {
+    last: Option<Instant>,
+    part: u64,
+    stage: String,
+}
+impl Progress {
+    pub(crate) fn visible(&mut self, event: &Value, now: Instant, interval: f64) -> bool {
+        if event["type"] != "progress_update" {
+            return true;
+        }
+        let stage = event["stage"].as_str().unwrap_or_default();
+        let part = event["part_index"].as_u64().unwrap_or_default();
+        if self.part == part
+            && self.stage == stage
+            && self
+                .last
+                .is_some_and(|t| now.duration_since(t).as_secs_f64() < interval)
+            && event["stage_progress"].as_f64().is_none_or(|v| v < 100.)
+        {
+            return false;
+        }
+        self.part = part;
+        stage.clone_into(&mut self.stage);
+        self.last = Some(now);
+        true
+    }
+}
+
+async fn stop_worker(input: &mut tokio::process::ChildStdin, child: &mut tokio::process::Child) {
+    let _ = input.write_all(b"cancel\n").await;
+    if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+}
+
+async fn execute(
+    home: &Path,
+    src: &Path,
+    dest: &Path,
+    settings: &Value,
+    policy: &Value,
+    as_json: bool,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    if !as_json {
+        diagnostic(format_args!("{}", src.display()))?;
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".pdf2zh-")
+        .tempdir_in(dest)?;
+    let nonce = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        &Uuid::new_v4().simple().to_string()[..16]
+    );
+    let prefix = format!("PDF2ZH_EVENT {nonce} ");
+    let mut boot = json!({"settings":settings,"file":src,"policy":policy,"event_nonce":nonce});
+    boot["settings"]["translation"]["output"] = json!(staging.path());
+    boot["count_source_text"] = json!(as_json);
+    let mut cmd = Command::new(env::current_exe()?);
+    cmd.arg("worker")
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (k, _) in env::vars_os() {
+        let key = k.to_string_lossy().to_ascii_uppercase().replace('-', "_");
+        if key.starts_with("PDF2ZH_")
+            && !matches!(
+                key.as_str(),
+                "PDF2ZH_ORT_DYLIB"
+                    | "PDF2ZH_OCR_CLS"
+                    | "PDF2ZH_NO_IMAGE_OCR"
+                    | "PDF2ZH_NO_BATCH"
+                    | "PDF2ZH_NO_BRIEF"
+                    | "PDF2ZH_TERMS"
+                    | "PDF2ZH_NO_GPU"
+            )
+        {
+            cmd.env_remove(k);
+        }
+    }
+    cmd.env("PDF2ZH_HOME", home);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let (mut child, _tree) = control::ProcessTree::spawn(&mut cmd)?;
+    let mut input = child.stdin.take().context("无法连接工作进程")?;
+    let mut events = BufReader::new(child.stdout.take().context("无法连接工作进程")?).lines();
+    let mut bytes = serde_json::to_vec(&boot)?;
+    drop(boot);
+    bytes.push(b'\n');
+    input.write_all(&bytes).await?;
+    input.flush().await?;
+    drop(bytes);
+    let mut done = None;
+    let mut error = None;
+    let mut progress = 0;
+    let mut stage = String::new();
+    loop {
+        let line = tokio::select! {
+            _=cancel.cancelled()=>{
+                stop_worker(&mut input, &mut child).await;
+                bail!("任务已取消。")
+            },
+            line=events.next_line()=>line?
+        };
+        let Some(line) = line else { break };
+        let Some(payload) = line.strip_prefix(&prefix) else {
+            continue;
+        };
+        let event: Value = serde_json::from_str(payload)?;
+        if event.is_null() {
+            break;
+        }
+        let sent = match event["type"].as_str().unwrap_or("") {
+            // Liveness frames are private to the worker supervision protocol.
+            "heartbeat" => continue,
+            "error" => {
+                error = Some(event["error"].as_str().unwrap_or("翻译失败。").to_owned());
+                continue;
+            }
+            "finish" => {
+                done = Some(event);
+                continue;
+            }
+            _ if as_json => output(format_args!("{event}")),
+            _ if event["overall_progress"].is_number() => {
+                let pct = event["overall_progress"].as_f64().unwrap_or(0.).round() as u64;
+                let label = event["stage"].as_str().unwrap_or("");
+                if pct == progress && stage == label {
+                    continue;
+                }
+                progress = pct;
+                stage = label.to_owned();
+                let mut stream = io::stderr().lock();
+                write!(stream, "\r{pct:3}%  {label:<24}")
+                    .and_then(|()| stream.flush())
+                    .map_err(|e| OutputError(e).into())
+            }
+            _ => continue,
+        };
+        if let Err(e) = sent {
+            // Honor the same cancellation protocol as Ctrl+C. Always reap
+            // the worker before dropping its output staging directory.
+            stop_worker(&mut input, &mut child).await;
+            return Err(e);
+        }
+    }
+    drop(input);
+    let exit = timeout(Duration::from_secs(30), child.wait()).await??;
+    if !as_json {
+        diagnostic(format_args!(""))?;
+    }
+    if let Some(reason) = error {
+        bail!(reason);
+    }
+    ensure!(exit.success(), "翻译工作进程异常退出。");
+    let mut done = done.context("翻译工作进程没有返回结果。")?;
+    ensure!(!cancel.is_cancelled(), "任务已取消。");
+    let published = publish(src, dest, staging.path(), &done["outputs"], settings)?;
+    if settings["basic"]["debug"] == true
+        && let Some(path) = done["debug_dir"].as_str()
+    {
+        diagnostic(format_args!(
+            "调试目录含文档副本，请妥善保管。位置为 {path}"
+        ))?;
+    }
+    if as_json {
+        done["file"] = json!(src);
+        done["outputs"] = published;
+        output(format_args!("{done}"))?;
+    } else {
+        if let Some(seconds) = done["total_seconds"].as_f64() {
+            diagnostic(format_args!("翻译用时 {seconds:.2} 秒。"))?;
+        }
+        if let Some(bytes) = done["peak_rss_bytes"].as_u64() {
+            diagnostic(format_args!(
+                "工作进程峰值内存 {:.1} MiB。",
+                bytes as f64 / 1_048_576.
+            ))?;
+        }
+        for (name, label) in [("main", "正文"), ("term", "术语")] {
+            let usage = &done["token_usage"][name];
+            if usage.is_object() {
+                let count = |key: &str| usage[key].as_u64().unwrap_or_default();
+                diagnostic(format_args!(
+                    "{label} Token 用量 {}，输入 {}，缓存命中 {}，输出 {}。",
+                    count("total"),
+                    count("prompt"),
+                    count("cache_hit_prompt"),
+                    count("completion")
+                ))?;
+            }
+        }
+        if let Some(n) = done["skipped_scans"].as_u64().filter(|&v| v != 0) {
+            diagnostic(format_args!("已跳过 {n} 页扫描图像。"))?;
+        }
+        if done["extraction_complete"] == false {
+            diagnostic(format_args!("部分术语提取未完成。"))?;
+        }
+        if let Some(n) = done["unplaced_lines"].as_u64().filter(|&v| v != 0) {
+            diagnostic(format_args!("{n} 行无法放入原位置，已保留原文。"))?;
+        }
+        for value in published.as_object().unwrap().values() {
+            output(format_args!("{}", value.as_str().unwrap()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Native workers stage on the same volume. Publish with no-clobber hard
+/// links so two concurrent invocations cannot replace one another's results.
+fn publish(
+    src: &Path,
+    dest: &Path,
+    staging: &Path,
+    outputs: &Value,
+    settings: &Value,
+) -> Result<Value> {
+    let stem = src.file_stem().context("缺少文件名")?.to_string_lossy();
+    let lang = settings["translation"]["lang_out"]
+        .as_str()
+        .context("缺少目标语言")?;
+    let mode = &settings["pdf"]["watermark_output_mode"];
+    let mut result = json!({});
+    for (kind, path) in outputs.as_object().context("工作进程输出无效")? {
+        let source = Path::new(path.as_str().context("输出路径无效")?);
+        ensure!(
+            source.parent() == Some(staging) && source.is_file() && !source.is_symlink(),
+            "工作进程输出无效"
+        );
+        let name = kind.trim_end_matches("_no_watermark");
+        let suffix = match name {
+            "glossary" => format!(".{lang}.glossary.csv"),
+            "mono" | "dual" => {
+                let variant = if mode == "no_watermark" || kind.ends_with("_no_watermark") {
+                    ".no_watermark"
+                } else {
+                    ""
+                };
+                format!("{variant}.{lang}.{name}.pdf")
+            }
+            _ => bail!("不支持的输出文件类型。"),
+        };
+        let mut copy = None;
+        for n in 1..=10000 {
+            let target = dest.join(if n == 1 {
+                format!("{stem}{suffix}")
+            } else {
+                format!("{stem} ({n}){suffix}")
+            });
+            let attempt = fs::hard_link(source, &target);
+            match attempt {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => {
+                    // FAT, some network shares and sandboxed Windows folders.
+                    if copy.is_none() {
+                        let mut tmp = tempfile::NamedTempFile::new_in(dest)?;
+                        std::io::copy(&mut fs::File::open(source)?, &mut tmp)?;
+                        tmp.as_file().sync_all()?;
+                        copy = Some(tmp);
+                    }
+                    if let Err(e) = copy.take().unwrap().persist_noclobber(&target) {
+                        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                            copy = Some(e.file);
+                            continue;
+                        }
+                        return Err(e.error.into());
+                    }
+                }
+            }
+            result[kind] = json!(target);
+            break;
+        }
+        ensure!(result.get(kind).is_some(), "已有同名版本过多。");
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn larger_term_budgets_do_not_raise_body_parallelism() -> Result<()> {
+        let model = json!({"translation":{"qps":3,"term_qps":12,"term_pool_max_workers":24}});
+        let mut cli = model.clone();
+        let policy = local_policy(&mut cli, "", 128)?;
+        assert_eq!(policy["api_qps_cap"], 12);
+        assert_eq!(policy["api_inflight_limit"], 24);
+        assert_eq!(cli["translation"]["pool_max_workers"], 3);
+        let mut pipe = model.clone();
+        pipe["translation"]["pool_max_workers"] = json!(5);
+        assert_eq!(local_policy(&mut pipe, "", 16)?["api_inflight_limit"], 16);
+        assert_eq!(pipe["translation"]["pool_max_workers"], 5);
+        let mut gui = model.clone();
+        assert_eq!(local_policy(&mut gui, "eco", 128)?["api_inflight_limit"], 4);
+        assert_eq!(gui, model);
+        Ok(())
+    }
+
+    #[test]
+    fn only_disconnected_output_consumers_are_quiet() {
+        let broken = io::ErrorKind::BrokenPipe;
+        assert!(ignore_closed_pipe(Err(OutputError(broken.into()).into())).is_ok());
+        assert!(ignore_closed_pipe(Err(io::Error::from(broken).into())).is_err());
+        let denied = io::ErrorKind::PermissionDenied;
+        assert!(ignore_closed_pipe(Err(OutputError(denied.into()).into())).is_err());
+    }
+
+    #[test]
+    fn recursive_input_and_versioned_output() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let child = root.join("nested");
+        fs::create_dir(&child)?;
+        let pdf = child.join("测试.PDF");
+        fs::write(&pdf, "source")?;
+        fs::write(root.join("ignore.md"), "hello")?;
+        assert_eq!(collect(root, &json!([root, pdf]))?, vec![pdf.clone()]);
+        let tmp = tempfile::tempdir_in(root)?;
+        let path = tmp.path().join("dual.pdf");
+        fs::write(&path, "new")?;
+        let outputs = json!({"dual":path});
+        let settings = json!({"translation":{"lang_out":"zh-CN"},"pdf":{"watermark_output_mode":"no_watermark"}});
+        let target = root.join("测试.no_watermark.zh-CN.dual.pdf");
+        fs::write(&target, "existing")?;
+        let new = publish(&pdf, root, tmp.path(), &outputs, &settings)?;
+        assert_eq!(fs::read(&target)?, b"existing");
+        assert_eq!(fs::read(new["dual"].as_str().unwrap())?, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn quoted_paths_and_empty_args_do_not_scan_the_current_directory() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("one.pdf");
+        fs::write(&file, "test")?;
+        assert_eq!(
+            collect(tmp.path(), &json!(["'~/one.pdf'", file]))?,
+            vec![file]
+        );
+        assert!(collect(tmp.path(), &json!([""])).is_err());
+        assert!(collect(tmp.path(), &json!([false])).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn progress_throttling_preserves_stage_part_and_terminal_events() {
+        let mut clock = Progress::default();
+        let now = Instant::now();
+        let mut event = json!({"type":"progress_update","stage":"Parse","part_index":1});
+        assert!(clock.visible(&event, now, 0.2));
+        assert!(!clock.visible(&event, now + Duration::from_millis(10), 0.2));
+        assert!(clock.visible(&event, now + Duration::from_millis(205), 0.2));
+        event["stage"] = json!("Translate");
+        let next = now + Duration::from_millis(210);
+        assert!(clock.visible(&event, next, 0.2));
+        event["part_index"] = json!(2);
+        assert!(clock.visible(&event, next, 0.2));
+        for kind in ["progress_end", "finish", "error", "call"] {
+            assert!(clock.visible(&json!({"type":kind}), next, 0.2));
+        }
+    }
+}

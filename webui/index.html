@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDFMathTranslate · 界面原型</title>
+<title>PDFMathTranslate Next</title>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="ui.css">
 </head>
@@ -45,9 +45,9 @@
       <div class="brand-name">PDFMathTranslate Next</div>
     </div>
     <div class="topbar-actions">
-      <button class="btn sm btn-outline" id="topbar-lang" disabled title="界面文案本地化尚未启用">
-        <svg class="icon"><use href="#i-globe"/></svg><span id="topbar-lang-text">简体中文</span><svg class="icon"><use href="#i-chevron-down"/></svg>
-      </button>
+      <select class="select" id="topbar-lang" aria-label="界面语言" disabled>
+        <option value="zh">简体中文</option>
+      </select>
       <button class="btn sm btn-secondary" id="topbar-save">保存设置</button>
       <button class="icon-btn" id="topbar-github" title="打开项目主页"><svg class="icon"><use href="#i-github"/></svg></button>
       <button class="icon-btn" id="topbar-theme" title="切换主题"><svg class="icon"><use href="#i-sun"/></svg></button>
@@ -86,6 +86,14 @@
           <button class="btn sm btn-outline" id="home-history-btn"><svg class="icon"><use href="#i-history"/></svg>翻译历史</button>
         </div>
 
+        <!-- web-welcome -->
+        <p class="assets-panel" id="shared-notice" style="display:none" role="status">临时共享工作区 · 所有登录用户都能查看文档、下载译文和管理任务。请勿上传私密文件，请在本次共享结束前保存译文。</p>
+        <section id="assets-panel" class="assets-panel" style="display:none" aria-label="排版资源">
+          <span id="assets-status" role="status">正在检查排版资源…</span>
+          <button class="btn sm btn-secondary" id="assets-prepare" style="display:none">准备 / 重试资源</button>
+          <button class="btn sm btn-outline" id="assets-ocr" style="display:none" title="扫描件需要额外的文字识别模型">准备扫描件 OCR</button>
+          <button class="btn sm btn-outline" id="assets-cancel" style="display:none">取消准备</button>
+        </section>
         <div class="columns">
           <!-- 左列：任务设置 -->
           <div class="col-main">
@@ -93,21 +101,34 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">文件</h2>
-                  <p class="card-desc">拖入 PDF 文档，公式与排版将完整保留</p>
+                  <p class="card-desc">拖入 PDF 文档，保留原文公式和版式</p>
                 </div>
               </div>
               <div class="card-content">
-                <div class="dropzone" id="dropzone">
+                <div class="dropzone" id="dropzone" tabindex="0" role="button">
                   <svg class="icon-lg"><use href="#i-cloud-upload"/></svg>
                   <div class="dropzone-text">拖拽 PDF 到此处，或点击选择文件</div>
                   <div class="hint">支持 .pdf · 单文件最大 100 MB</div>
                 </div>
 
+                <details class="extra-options" id="url-options" style="display:none">
+                  <summary>从 HTTPS 链接导入</summary>
+                  <div class="row center">
+                    <input class="input grow" type="url" id="url-pdf" placeholder="https://…" aria-label="公开 PDF 地址" autocomplete="off">
+                    <button type="button" class="btn sm btn-outline" id="url-add">导入</button>
+                  </div>
+                  <p class="hint">浏览器只读取允许跨站访问的公开 PDF。若网站拒绝访问，请先下载文件再拖入。</p>
+                </details>
+                <div class="field" id="batch-files" style="display:none">
+                  <label class="label" for="file-select">当前文件</label>
+                  <select class="select" id="file-select"></select>
+                </div>
+
                 <div class="file-row" id="file-row" style="display:none">
                   <span class="file-badge">PDF</span>
                   <span class="file-meta">
-                    <span class="file-name">Attention Is All You Need.pdf</span>
-                    <span class="file-info">24 页 · 2.4 MB · 公式 128 个</span>
+                    <span class="file-name"></span>
+                    <span class="file-info"></span>
                   </span>
                   <span class="chip chip-solid">已解析</span>
                   <button class="icon-btn" id="file-remove" title="移除文件"><svg class="icon"><use href="#i-x"/></svg></button>
@@ -117,14 +138,15 @@
                   <div class="field">
                     <label class="label" for="pagerange">页面范围</label>
                     <select class="select" id="pagerange">
+                      <option>仅第一页</option>
                       <option>前 5 页（快速试译）</option>
-                      <option>全部页面</option>
+                      <option selected>全部页面</option>
                       <option>自定义页码</option>
                     </select>
                   </div>
                   <div class="field">
                     <label class="label" for="customrange">自定义页码</label>
-                    <input class="input" id="customrange" value="1,3,5-10,-5">
+                    <input class="input" id="customrange" placeholder="如 1,3,5-10">
                   </div>
                 </div>
               </div>
@@ -134,7 +156,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">翻译选项</h2>
-                  <p class="card-desc">选择源语言与目标语言，公式与排版将完整保留</p>
+                  <p class="card-desc">选择源语言与目标语言，保留原文公式和版式</p>
                 </div>
               </div>
               <div class="card-content">
@@ -152,6 +174,7 @@
                       <option value="es">Español</option>
                     </select>
                   </div>
+                  <button id="swap-languages" class="btn sm btn-outline swap" title="交换语言" aria-label="交换语言">⇄</button>
                   <div class="field">
                     <label class="label" for="langto">目标语言</label>
                     <select class="select" id="langto">
@@ -180,7 +203,7 @@
                 <label class="switch-row">
                   <span class="switch-text">
                     <span class="switch-label">双语对照输出</span>
-                    <span class="switch-desc">原文与译文逐页交替排版</span>
+                    <span class="switch-desc">原文与译文对照阅读</span>
                   </span>
                   <span class="switch"><input type="checkbox" checked><span class="track"></span></span>
                 </label>
@@ -193,21 +216,51 @@
                   <span class="switch"><input type="checkbox" checked><span class="track"></span></span>
                 </label>
 
-                <label class="switch-row">
-                  <span class="switch-text">
-                    <span class="switch-label">输出无水印</span>
-                    <span class="switch-desc">移除 BabelDOC 评估水印</span>
-                  </span>
-                  <span class="switch"><input type="checkbox"><span class="track"></span></span>
-                </label>
+                <div class="field">
+                  <label class="label" for="watermark-mode">水印模式</label>
+                  <select id="watermark-mode" class="select">
+                    <option value="watermarked">含水印</option>
+                    <option value="no_watermark">无水印</option>
+                    <option value="both">同时生成两种版本</option>
+                  </select>
+                </div>
 
                 <label class="switch-row">
                   <span class="switch-text">
                     <span class="switch-label">自动术语提取</span>
-                    <span class="switch-desc">翻译前自动生成术语表（实验性）</span>
+                    <span class="switch-desc">提取本文术语，同一论文可复用已校验的词表</span>
                   </span>
                   <span class="switch"><input type="checkbox"><span class="track"></span></span>
                 </label>
+
+                <details class="layout-options extra-options" id="layout-options" style="display:none">
+                  <summary>排版与缓存选项</summary>
+                  <label><input type="checkbox" data-pdf-option="use_alternating_pages_dual">双语版按页交替排列</label>
+                  <label><input type="checkbox" data-pdf-option="dual_translate_first">双语版先显示译文</label>
+                  <label><input type="checkbox" data-pdf-option="only_include_translated_page">只输出选定的页面</label>
+                  <label><input type="checkbox" data-pdf-option="translate_table_text">翻译表格中的文字</label>
+                  <label><input type="checkbox" data-pdf-option="auto_enable_ocr_workaround">自动识别扫描页（需要 OCR 资源）</label>
+                  <label><input type="checkbox" data-pdf-option="disable_rich_text_translate">简化富文本样式</label>
+                  <label><input type="checkbox" data-pdf-option="split_short_lines">按短行拆分段落</label>
+                  <label><input type="checkbox" data-pdf-option="ignore_cache">跳过翻译缓存</label>
+                  <label><input type="checkbox" data-pdf-option="save_auto_extracted_glossary">提供自动提取词表下载</label>
+                  <label><input type="checkbox" data-pdf-option="enhance_compatibility">增强 PDF 阅读器兼容性</label>
+                  <label><input type="checkbox" data-pdf-option="skip_clean">跳过输出文件清理</label>
+                  <label><input type="checkbox" data-pdf-option="skip_scanned_detection">跳过扫描页检测</label>
+                  <label><input type="checkbox" data-pdf-option="ocr_workaround">强制启用扫描件 OCR</label>
+                  <label><input type="checkbox" data-pdf-option="no_merge_alternating_line_numbers">保留交替行号</label>
+                  <label><input type="checkbox" data-pdf-option="no_remove_non_formula_lines">保留公式以外的线条</label>
+                  <label><input type="checkbox" data-pdf-option="skip_formula_offset_calculation">跳过公式偏移计算</label>
+                  <div class="advanced-grid">
+                    <label>最少翻译字符数<input class="input" type="number" min="0" step="1" data-pdf-value="min_text_length"></label>
+                    <label>每批处理页数<input class="input" type="number" min="1" step="1" placeholder="自动" data-pdf-value="max_pages_per_part"></label>
+                    <label>短行拆分比例<input class="input" type="number" min="0" step="any" data-pdf-value="short_line_split_factor"></label>
+                    <label>非公式线条重叠阈值<input class="input" type="number" min="0" max="1" step="any" data-pdf-value="non_formula_line_iou_threshold"></label>
+                    <label>图表保护阈值<input class="input" type="number" min="0" max="1" step="any" data-pdf-value="figure_table_protection_threshold"></label>
+                    <label>公式字体正则表达式<input class="input" data-pdf-value="formular_font_pattern" placeholder="使用默认规则"></label>
+                    <label>公式字符正则表达式<input class="input" data-pdf-value="formular_char_pattern" placeholder="使用默认规则"></label>
+                  </div>
+                </details>
 
                 <div class="divider"></div>
 
@@ -215,6 +268,7 @@
                   <button class="btn btn-primary grow" id="translate-btn"><svg class="icon"><use href="#i-languages"/></svg>开始翻译</button>
                   <button class="btn btn-outline" id="cancel-btn">取消</button>
                 </div>
+                <button class="btn btn-secondary block" id="translate-all" style="display:none"></button>
               </div>
             </div>
           </div>
@@ -227,6 +281,7 @@
                 <span class="chip chip-solid" id="preview-badge">未选择文件</span>
               </div>
               <div class="card-content">
+                <select class="select" id="preview-kind" aria-label="选择预览版本" style="display:none"></select>
                 <div class="preview-area" id="preview-area">PDF 预览</div>
                 <div class="preview-nav">
                   <button class="icon-btn outline" id="preview-prev" title="上一页"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
@@ -249,6 +304,8 @@
                   <span class="status-strong" id="progress-percent">0%</span>
                 </div>
                 <div class="progress"><div class="progress-fill" id="progress-fill" style="width:0%"></div></div>
+                <p class="hint task-metrics" id="progress-metrics"></p>
+                <p class="task-warning" id="progress-warning" role="status"></p>
                 <button class="btn btn-secondary block" id="dl-dual"><svg class="icon"><use href="#i-download"/></svg>下载双语版 PDF</button>
                 <button class="btn btn-outline block" id="dl-mono"><svg class="icon"><use href="#i-download"/></svg>下载单语版 PDF</button>
               </div>
@@ -261,29 +318,7 @@
                   <p class="card-desc" id="history-desc">最近完成</p>
                 </div>
               </div>
-              <div class="card-content" id="history-list">
-                <div class="history-row">
-                  <span class="task-text">
-                    <span class="task-name">视觉 Transformer 综述.pdf</span>
-                    <span class="task-status">12 页 · 昨天 14:32 完成</span>
-                  </span>
-                  <span class="chip chip-solid">已完成</span>
-                </div>
-                <div class="history-row">
-                  <span class="task-text">
-                    <span class="task-name">Prompt 工程指南（第 2 版）.pdf</span>
-                    <span class="task-status">8 页 · 昨天 09:15 完成</span>
-                  </span>
-                  <span class="chip chip-solid">已完成</span>
-                </div>
-                <div class="history-row">
-                  <span class="task-text">
-                    <span class="task-name">多模态大模型评测报告.pdf</span>
-                    <span class="task-status">16 页 · 3 天前完成</span>
-                  </span>
-                  <span class="chip chip-solid">已完成</span>
-                </div>
-              </div>
+              <div class="card-content" id="history-list"><p class="hint">正在读取翻译历史…</p></div>
             </div>
 
             <div class="card">
@@ -321,53 +356,76 @@
             <div class="row">
               <div class="field">
                 <label class="label" for="svc">翻译服务</label>
-                <select class="select" id="svc">
-                  <option>OpenAI · gpt-4o-mini</option>
-                  <option>SiliconFlow（免费）</option>
-                  <option>DeepL</option>
-                  <option>Google 翻译</option>
-                </select>
+                <select class="select" id="svc"></select>
               </div>
               <div class="field fixed-md">
                 <label class="label" for="apikey">API Key</label>
-                <input class="input" id="apikey" type="password" value="sk-1234567890abcdef4F2A" placeholder="sk-...">
+                <input class="input" id="apikey" type="password" autocomplete="off" placeholder="sk-...">
+                <label class="clear-key" style="display:none"><input type="checkbox" id="remove-key">清除已保存密钥</label>
               </div>
             </div>
 
             <div class="row">
               <div class="field">
                 <label class="label" for="baseurl">API Base URL</label>
-                <input class="input" id="baseurl" value="https://api.openai.com/v1">
+                <input class="input" id="baseurl" placeholder="服务默认地址">
               </div>
               <div class="field">
                 <label class="label" for="model">模型</label>
-                <input class="input" id="model" value="gpt-4o-mini">
+                <input class="input" id="model" placeholder="模型名称">
               </div>
             </div>
 
+            <details id="provider-extra" class="extra-options" style="display:none">
+              <summary>服务高级参数</summary>
+              <div class="advanced-grid" id="provider-options"></div>
+            </details>
+
             <div class="field">
               <label class="label" for="prompt">自定义系统提示词（可选）</label>
-              <textarea class="textarea" id="prompt">/no_think 你是一名专业的中文学术译者，请将文本流畅、准确地译为简体中文。</textarea>
+              <textarea class="textarea" id="prompt"></textarea>
             </div>
 
             <div class="row">
               <div class="field">
                 <label class="label" for="rate">限流模式</label>
                 <select class="select" id="rate">
-                  <option>QPS（每秒请求数）</option>
-                  <option>RPM（每分钟请求数）</option>
-                  <option>并发请求数</option>
+                  <option value="qps">QPS（每秒请求数）</option>
+                  <option value="rpm">RPM（每分钟请求数）</option>
+                  <option value="threads">并发请求数</option>
+                  <option value="custom">自定义限流</option>
                 </select>
               </div>
               <div class="field fixed-sm">
                 <label class="label" for="qps">QPS</label>
-                <input class="input" id="qps" value="4">
+                <input class="input" id="qps" type="number" min="1" step="1" value="4">
               </div>
               <div class="field fixed-sm">
                 <label class="label" for="workers">并发线程</label>
-                <input class="input" id="workers" value="8">
+                <input class="input" id="workers" type="number" min="1" max="1024" step="1" placeholder="自动">
               </div>
             </div>
+
+            <details class="extra-options" id="term-options" style="display:none">
+              <summary>独立术语提取服务</summary>
+              <p class="hint">选择“跟随正文翻译”可共用正文渠道。术语提取与正文翻译共享资源上限。</p>
+              <div class="advanced-grid">
+                <label>提词服务<select class="select" id="term-svc"></select></label>
+                <label>API Key<input class="input" type="password" id="term-apikey" autocomplete="off"></label>
+                <label>API Base URL<input class="input" id="term-baseurl"></label>
+                <label>模型<input class="input" id="term-model"></label>
+                <label>限流模式<select class="select" id="term-rate">
+                  <option value="qps">QPS（每秒请求数）</option>
+                  <option value="rpm">RPM（每分钟请求数）</option>
+                  <option value="threads">并发请求数</option>
+                  <option value="custom" selected>自定义限流</option>
+                </select></label>
+                <label><span id="term-unit">QPS</span><input class="input" id="term-qps" type="number" min="1" step="1" placeholder="跟随正文" data-pdf-value="term_qps"></label>
+                <label>并发线程<input class="input" id="term-workers" type="number" min="0" step="1" placeholder="跟随正文" data-pdf-value="term_pool_max_workers"></label>
+              </div>
+              <label class="clear-key" style="display:none"><input type="checkbox" id="remove-term-key">清除已保存密钥</label>
+              <div class="advanced-grid" id="term-provider-options"></div>
+            </details>
 
             <div class="field">
               <label class="label" for="font">译文主字体</label>
@@ -378,7 +436,16 @@
               </select>
             </div>
 
-            <p class="hint">使用 SiliconFlow 免费引擎无需 API Key，切换服务后点击「保存设置」即可生效。界面文案目前仅提供简体中文。</p>
+            <div id="web-policy" class="field" style="display:none">
+              <label class="label" for="resource-tier">资源占用</label>
+              <select id="resource-tier" class="select">
+                <option value="eco">节能 · 较低内存占用</option>
+                <option value="balanced">均衡</option>
+                <option value="performance">性能优先</option>
+              </select>
+              <p class="hint" id="policy-summary"></p>
+              <p class="hint" id="session-notice"></p>
+            </div>
           </div>
         </div>
 
@@ -413,9 +480,10 @@
                 <input class="input" id="download-directory" readonly placeholder="首次下载前请选择保存目录">
                 <button class="btn btn-outline" id="choose-download-directory" type="button"><svg class="icon"><use href="#i-folder-open"/></svg>选择目录</button>
               </div>
-              <p class="hint">文件会保存到“PDF名_日期”文件夹；同名结果会自动保留为不同版本。</p>
+              <p class="hint">文件会保存到“PDF名_日期”文件夹，同名结果自动保留不同版本。</p>
             </div>
 
+            <p class="hint" id="web-download-note" style="display:none">网页下载使用浏览器的保存位置。下载完成后，可在浏览器的下载列表中打开文件。</p>
             <label class="switch-row">
               <span class="switch-text">
                 <span class="switch-label">启动时自动检查更新</span>
@@ -455,62 +523,11 @@
             <h2 class="card-title">全部任务</h2>
             <span class="card-meta" id="queue-meta">暂无任务</span>
           </div>
-          <div class="card-content tight" id="task-list">
-            <div class="task-row">
-              <div class="task-info">
-                <span class="dot running"></span>
-                <span class="task-text">
-                  <span class="task-name">attention-is-all-you-need.pdf</span>
-                  <span class="task-status">翻译中 · 60% · 预计剩余约 2 分钟</span>
-                </span>
-              </div>
-              <div class="task-actions">
-                <button class="icon-btn" title="下载"><svg class="icon"><use href="#i-download"/></svg></button>
-                <button class="icon-btn" title="查看详情"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
-              </div>
-            </div>
-
-            <div class="task-row">
-              <div class="task-info">
-                <span class="dot done"></span>
-                <span class="task-text">
-                  <span class="task-name">deep-learning-for-nlp.pdf</span>
-                  <span class="task-status">已完成 · 24 页 · 用时 3 分 12 秒</span>
-                </span>
-              </div>
-              <div class="task-actions">
-                <button class="icon-btn" title="下载"><svg class="icon"><use href="#i-download"/></svg></button>
-                <button class="icon-btn" title="查看详情"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
-              </div>
-            </div>
-
-            <div class="task-row">
-              <div class="task-info">
-                <span class="dot failed"></span>
-                <span class="task-text">
-                  <span class="task-name">survey-of-transformer-models.pdf</span>
-                  <span class="task-status">失败 · 引擎连接超时，已自动重试 2 次</span>
-                </span>
-              </div>
-              <div class="task-actions">
-                <button class="icon-btn" title="重试"><svg class="icon"><use href="#i-download"/></svg></button>
-                <button class="icon-btn" title="查看详情"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
-              </div>
-            </div>
-
-            <div class="task-row">
-              <div class="task-info">
-                <span class="dot queued"></span>
-                <span class="task-text">
-                  <span class="task-name">bert-fine-tuning-guide.pdf</span>
-                  <span class="task-status">排队中 · 等待前一个任务完成</span>
-                </span>
-              </div>
-              <div class="task-actions">
-                <button class="icon-btn" title="下载"><svg class="icon"><use href="#i-download"/></svg></button>
-                <button class="icon-btn" title="查看详情"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
-              </div>
-            </div>
+          <div class="card-content tight" id="task-list"><p class="hint">正在读取任务队列…</p></div>
+          <div class="row history-pager" id="queue-pager" style="display:none">
+            <button class="btn sm btn-outline" id="queue-prev">上一页</button>
+            <span class="hint" id="queue-count" aria-live="polite"></span>
+            <button class="btn sm btn-outline" id="queue-next">下一页</button>
           </div>
         </div>
       </section>
@@ -525,79 +542,12 @@
           <button class="btn sm btn-outline" id="download-all"><svg class="icon"><use href="#i-download"/></svg>全部下载</button>
         </div>
 
-        <div class="grid" id="outputs-grid">
-          <article class="file-card">
-            <div class="file-top">
-              <span class="file-badge">PDF</span>
-              <span class="file-meta">
-                <span class="file-name">attention-is-all-you-need.dual.pdf</span>
-                <span class="file-info">24 页 · 4.8 MB · 今天 15:42</span>
-              </span>
-            </div>
-            <div class="chips">
-              <span class="chip chip-solid">双语对照</span>
-              <span class="chip chip-outline">公式保留</span>
-            </div>
-            <div class="file-actions">
-              <button class="btn sm btn-secondary"><svg class="icon"><use href="#i-download"/></svg>下载</button>
-              <button class="icon-btn outline" title="打开所在目录"><svg class="icon"><use href="#i-folder-open"/></svg></button>
-            </div>
-          </article>
-
-          <article class="file-card">
-            <div class="file-top">
-              <span class="file-badge">PDF</span>
-              <span class="file-meta">
-                <span class="file-name">attention-is-all-you-need.mono.pdf</span>
-                <span class="file-info">24 页 · 3.1 MB · 今天 15:42</span>
-              </span>
-            </div>
-            <div class="chips">
-              <span class="chip chip-solid">单语纯净</span>
-              <span class="chip chip-outline">无水印</span>
-            </div>
-            <div class="file-actions">
-              <button class="btn sm btn-secondary"><svg class="icon"><use href="#i-download"/></svg>下载</button>
-              <button class="icon-btn outline" title="打开所在目录"><svg class="icon"><use href="#i-folder-open"/></svg></button>
-            </div>
-          </article>
-
-          <article class="file-card">
-            <div class="file-top">
-              <span class="file-badge">PDF</span>
-              <span class="file-meta">
-                <span class="file-name">survey-of-transformer-models.dual.pdf</span>
-                <span class="file-info">32 页 · 6.2 MB · 今天 14:08</span>
-              </span>
-            </div>
-            <div class="chips">
-              <span class="chip chip-solid">双语对照</span>
-              <span class="chip chip-outline">公式保留</span>
-            </div>
-            <div class="file-actions">
-              <button class="btn sm btn-secondary"><svg class="icon"><use href="#i-download"/></svg>下载</button>
-              <button class="icon-btn outline" title="打开所在目录"><svg class="icon"><use href="#i-folder-open"/></svg></button>
-            </div>
-          </article>
-
-          <article class="file-card">
-            <div class="file-top">
-              <span class="file-badge">PDF</span>
-              <span class="file-meta">
-                <span class="file-name">survey-of-transformer-models.mono.pdf</span>
-                <span class="file-info">32 页 · 4.4 MB · 今天 14:08</span>
-              </span>
-            </div>
-            <div class="chips">
-              <span class="chip chip-solid">单语纯净</span>
-              <span class="chip chip-outline">无水印</span>
-            </div>
-            <div class="file-actions">
-              <button class="btn sm btn-secondary"><svg class="icon"><use href="#i-download"/></svg>下载</button>
-              <button class="icon-btn outline" title="打开所在目录"><svg class="icon"><use href="#i-folder-open"/></svg></button>
-            </div>
-          </article>
-        </div>
+        <div class="grid" id="outputs-grid"><p class="hint">正在读取输出文件…</p></div>
+          <div class="row history-pager" id="outputs-pager" style="display:none">
+            <button class="btn sm btn-outline" id="outputs-prev">上一页</button>
+            <span class="hint" id="outputs-count" aria-live="polite"></span>
+            <button class="btn sm btn-outline" id="outputs-next">下一页</button>
+          </div>
       </section>
 
       <!-- ---------------------------------------------------------- 术语表 -->
@@ -613,51 +563,16 @@
         <div class="row center">
           <button class="btn sm btn-primary" id="glossary-upload-btn"><svg class="icon"><use href="#i-upload"/></svg>上传术语表</button>
           <button class="btn sm btn-outline" id="glossary-download-btn"><svg class="icon"><use href="#i-download"/></svg>下载自动提取术语表</button>
-          <span class="hint grow" id="glossary-hint">支持 CSV，每行「原文,译文」</span>
+          <span class="hint grow" id="glossary-hint">CSV 每行「原文,译文」，每项最多 8192 个 UTF-8 字节</span>
         </div>
 
+        <input type="search" class="input" id="glossary-search" maxlength="256" placeholder="搜索原文、译文或文件名" aria-label="搜索原文、译文或文件名" autocomplete="off" style="display:none">
         <div class="card">
-          <div class="table" id="glossary-body">
-            <div class="table-row table-head">
-              <span class="table-cell">原文（English）</span>
-              <span class="table-cell">译文（简体中文）</span>
-              <span class="table-cell action">操作</span>
-            </div>
-            <div class="table-row">
-              <span class="table-cell">Transformer</span>
-              <span class="table-cell">变换器</span>
-              <span class="table-cell action">
-                <button class="icon-btn" title="删除"><svg class="icon"><use href="#i-trash"/></svg></button>
-              </span>
-            </div>
-            <div class="table-row">
-              <span class="table-cell">Attention</span>
-              <span class="table-cell">注意力机制</span>
-              <span class="table-cell action">
-                <button class="icon-btn" title="删除"><svg class="icon"><use href="#i-trash"/></svg></button>
-              </span>
-            </div>
-            <div class="table-row">
-              <span class="table-cell">Embedding</span>
-              <span class="table-cell">词嵌入</span>
-              <span class="table-cell action">
-                <button class="icon-btn" title="删除"><svg class="icon"><use href="#i-trash"/></svg></button>
-              </span>
-            </div>
-            <div class="table-row">
-              <span class="table-cell">Fine-tuning</span>
-              <span class="table-cell">微调</span>
-              <span class="table-cell action">
-                <button class="icon-btn" title="删除"><svg class="icon"><use href="#i-trash"/></svg></button>
-              </span>
-            </div>
-            <div class="table-row">
-              <span class="table-cell">Hallucination</span>
-              <span class="table-cell">幻觉（模型编造内容）</span>
-              <span class="table-cell action">
-                <button class="icon-btn" title="删除"><svg class="icon"><use href="#i-trash"/></svg></button>
-              </span>
-            </div>
+          <div class="table" id="glossary-body"><p class="hint">正在读取术语表…</p></div>
+          <div class="row" id="glossary-pager" style="display:none">
+            <button class="btn sm btn-outline" id="glossary-prev">上一页</button>
+            <span class="hint" id="glossary-count" aria-live="polite"></span>
+            <button class="btn sm btn-outline" id="glossary-next">下一页</button>
           </div>
         </div>
       </section>
@@ -666,6 +581,7 @@
   </div>
 </div>
 
+<!-- web-language -->
 <script src="app.js"></script>
 </body>
 </html>

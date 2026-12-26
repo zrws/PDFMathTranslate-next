@@ -13,6 +13,19 @@ const LIMIT: usize = 64 + MAX_ROWS * 24;
 const VERSION:&[u8]=b"doclayout-v2/BabelDOC-0.6.2/cpu/1024/stride32/0.25/fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// Native inference uses a square 1024px letterbox and stores detections
+/// after undoing the padding. It must never consume the legacy v2 boxes.
+pub fn native_fingerprint(w: u32, h: u32, classes: u32, rgb: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"pdf2zh-layout/v3/native-cpu/1024x1024/0.25/fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21")
+        .chain_update(w.to_le_bytes())
+        .chain_update(h.to_le_bytes())
+        .chain_update(classes.to_le_bytes())
+        .chain_update(rgb)
+        .finalize()
+        .into()
+}
+
 pub fn fingerprint(w: u32, h: u32, classes: u32, rgb: &[u8]) -> [u8; 32] {
     Sha256::new()
         .chain_update(VERSION)
@@ -97,6 +110,7 @@ mod tests {
     #[test]
     fn identity_includes_pixels_shape_and_classes() {
         let key = fingerprint(2, 1, 2, b"abcdef");
+        assert_ne!(key, native_fingerprint(2, 1, 2, b"abcdef"));
         assert_ne!(key, fingerprint(1, 2, 2, b"abcdef"));
         assert_ne!(key, fingerprint(2, 1, 1, b"abcdef"));
         assert_ne!(key, fingerprint(2, 1, 2, b"abcdeg"));

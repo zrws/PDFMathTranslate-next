@@ -3,9 +3,10 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     os::windows::io::{FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
 };
 use tokio::sync::mpsc::Sender;
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
@@ -25,7 +26,17 @@ const WAKE: u32 = WM_APP + 1;
 thread_local! {
     static CONTROLLER:RefCell<Option<ICoreWebView2Controller>>=const{RefCell::new(None)};
     static BUSY:Cell<bool>=const{Cell::new(false)};
+    static MINIMIZED:Cell<bool>=const{Cell::new(false)};
+    static FRAMES: RefCell<crate::frames::Frames> = RefCell::default();
+    static LAST_STATE:RefCell<Option<Value>>=const{RefCell::new(None)};
 }
+unsafe fn send_message(view: &ICoreWebView2, message: Value) {
+    let json = FRAMES.with_borrow_mut(|frames| frames.next(message));
+    if unsafe { view.PostWebMessageAsJson(&HSTRING::from(json.to_string())) }.is_err() {
+        FRAMES.with_borrow_mut(crate::frames::Frames::reset);
+    }
+}
+
 pub fn downloads() -> Result<PathBuf> {
     unsafe {
         Ok(CoTaskMemPWSTR::from(SHGetKnownFolderPath(
@@ -296,7 +307,7 @@ fn configure(
             let Ok(mut msg)=serde_json::from_str::<Value>(&raw) else{return Ok(())};
             let action=text(&msg["action"]).to_string();
             let id=msg["id"].as_u64().unwrap_or_default();
-            if action=="ready"{connected.set(true);}
+            if action=="ready"{FRAMES.with_borrow_mut(crate::frames::Frames::reset);connected.set(true);}
             else if !connected.get()||id==0||id>i32::MAX as u64{return Ok(());}
             if action=="window" {
                 let w=hwnd(host_id);
@@ -416,6 +427,23 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 if let Some(c) = CONTROLLER.with_borrow(Clone::clone)
                     && let Ok(view) = c.CoreWebView2()
                 {
+                    let minimized = wp.0 == SIZE_MINIMIZED as usize;
+                    if MINIMIZED.replace(minimized) != minimized {
+                        // WebView2 can evict renderer caches while the independent
+                        // native worker continues to run, cancel and export.
+                        let _ = c.SetIsVisible(!minimized);
+                        if let Ok(v) = view.cast::<ICoreWebView2_19>() {
+                            let level = if minimized {
+                                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                            } else {
+                                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                            };
+                            let _ = v.SetMemoryUsageTargetLevel(level);
+                        }
+                        if !minimized && let Some(last) = LAST_STATE.take() {
+                            send_message(&view, last);
+                        }
+                    }
                     let _ = view.PostWebMessageAsJson(&HSTRING::from(
                         json!({"type":"windowState","maximized":IsZoomed(w).as_bool()}).to_string(),
                     ));
@@ -464,17 +492,37 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     }
 }
 
+/// State messages are complete snapshots. The dispatcher may run much faster
+/// than WebView2 during a burst of task events or while native dialogs are
+/// open. Replace only adjacent snapshots; never skip or reorder a reply.
+#[derive(Clone)]
 pub struct Output {
     pub id: usize,
-    pub tx: mpsc::Sender<Value>,
+    pending: Arc<Mutex<VecDeque<Value>>>,
 }
 impl Output {
+    pub fn new(id: usize) -> Self {
+        Self {
+            id,
+            pending: Default::default(),
+        }
+    }
     pub fn emit(&self, data: Value) {
-        if self.tx.send(data).is_ok() && self.id != 0 {
+        let mut pending = self.pending.lock().unwrap();
+        let notify = pending.is_empty();
+        if data["type"] == "state" && pending.back().is_some_and(|v| v["type"] == "state") {
+            pending.pop_back();
+        }
+        pending.push_back(data);
+        drop(pending);
+        if notify && self.id != 0 {
             unsafe {
                 let _ = PostMessageW(Some(hwnd(self.id)), WAKE, WPARAM(0), LPARAM(0));
             }
         }
+    }
+    pub fn take(&self) -> VecDeque<Value> {
+        std::mem::take(&mut *self.pending.lock().unwrap())
     }
 }
 
@@ -531,11 +579,8 @@ pub fn run() -> Result<()> {
         controller.SetIsVisible(true)?;
         let view = controller.CoreWebView2()?;
         let (tx, rx) = tokio::sync::mpsc::channel(512);
-        let (out, updates) = mpsc::channel();
-        let output = Output {
-            id: window.0 as usize,
-            tx: out,
-        };
+        let updates = Output::new(window.0 as usize);
+        let output = updates.clone();
         configure(window, &view, env, tx.clone())?;
         let (shutdown, stop) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
@@ -555,7 +600,7 @@ pub fn run() -> Result<()> {
         let mut dark = false;
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WAKE {
-                for data in updates.try_iter() {
+                for data in updates.take() {
                     if data["type"] == "quit" {
                         BUSY.set(false);
                         let _ = DestroyWindow(window);
@@ -579,8 +624,14 @@ pub fn run() -> Result<()> {
                                 4,
                             );
                         }
+                        // Progress events are snapshots. Keep just the latest
+                        // until restore. Replies always complete their request.
+                        if MINIMIZED.get() {
+                            LAST_STATE.set(Some(data));
+                            continue;
+                        }
                     }
-                    let _ = view.PostWebMessageAsJson(&HSTRING::from(data.to_string()));
+                    send_message(&view, data);
                 }
             } else {
                 let _ = TranslateMessage(&msg);
@@ -599,6 +650,24 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn state_queue_is_bounded_by_outstanding_replies() {
+        let sender = super::Output::new(0);
+        let receiver = sender.clone();
+        for index in 0..1000 {
+            sender.emit(serde_json::json!({"type":"state","index":index}));
+            if index == 700 {
+                sender.emit(serde_json::json!({"type":"reply","id":17}));
+            }
+        }
+        let items = receiver.take();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["index"], 700);
+        assert_eq!(items[1]["id"], 17);
+        assert_eq!(items[2]["index"], 999);
+        assert!(receiver.take().is_empty());
+    }
+
     #[test]
     fn resources_are_local_only() {
         assert!(super::local_resource(super::ENTRY));

@@ -1,0 +1,112 @@
+{
+  "settings_snapshot": {
+    "config_file": null,
+    "report_interval": 0.1,
+    "basic": {
+      "input_files": [],
+      "debug": false,
+      "gui": false,
+      "warmup": false,
+      "generate_offline_assets": null,
+      "restore_offline_assets": null,
+      "version": false
+    },
+    "translation": {
+      "min_text_length": 5,
+      "rpc_doclayout": null,
+      "lang_in": "en",
+      "lang_out": "zh-CN",
+      "output": null,
+      "qps": 4,
+      "ignore_cache": false,
+      "custom_system_prompt": "旧版提示“只翻译句子”。",
+      "glossaries": null,
+      "save_auto_extracted_glossary": false,
+      "pool_max_workers": null,
+      "term_qps": null,
+      "term_pool_max_workers": null,
+      "no_auto_extract_glossary": false,
+      "primary_font_family": null
+    },
+    "pdf": {
+      "pages": "1-5",
+      "no_dual": false,
+      "no_mono": true,
+      "formular_font_pattern": null,
+      "formular_char_pattern": null,
+      "split_short_lines": false,
+      "short_line_split_factor": 0.8,
+      "skip_clean": false,
+      "dual_translate_first": false,
+      "disable_rich_text_translate": false,
+      "enhance_compatibility": false,
+      "use_alternating_pages_dual": false,
+      "watermark_output_mode": "watermarked",
+      "max_pages_per_part": null,
+      "translate_table_text": true,
+      "skip_scanned_detection": false,
+      "ocr_workaround": false,
+      "auto_enable_ocr_workaround": false,
+      "only_include_translated_page": false,
+      "no_merge_alternating_line_numbers": false,
+      "no_remove_non_formula_lines": false,
+      "non_formula_line_iou_threshold": 0.9,
+      "figure_table_protection_threshold": 0.9,
+      "skip_formula_offset_calculation": false
+    },
+    "gui_settings": {
+      "share": false,
+      "auth_file": null,
+      "welcome_page": null,
+      "enabled_services": null,
+      "disable_gui_sensitive_input": false,
+      "disable_config_auto_save": false,
+      "server_port": 7860,
+      "ui_lang": "en"
+    },
+    "translate_engine_settings": {
+      "translate_engine_type": "OpenAI",
+      "support_llm": "yes",
+      "openai_model": "旧模型",
+      "openai_base_url": "https://test.invalid/v1",
+      "openai_api_key": null,
+      "openai_timeout": null,
+      "openai_temperature": null,
+      "openai_reasoning_effort": null,
+      "openai_enable_json_mode": null,
+      "openai_send_temprature": null,
+      "openai_send_reasoning_effort": null
+    },
+    "term_extraction_engine_settings": {
+      "translate_engine_type": "OpenAICompatible",
+      "support_llm": "yes",
+      "openai_compatible_model": "term-2024",
+      "openai_compatible_base_url": "https://term.invalid/v1",
+      "openai_compatible_api_key": null,
+      "openai_compatible_timeout": null,
+      "openai_compatible_temperature": null,
+      "openai_compatible_reasoning_effort": null,
+      "openai_compatible_send_temperature": null,
+      "openai_compatible_send_reasoning_effort": null,
+      "openai_compatible_enable_json_mode": null
+    }
+  },
+  "credential_fields": [
+    [
+      "translate_engine_settings",
+      "openai_api_key"
+    ],
+    [
+      "term_extraction_engine_settings",
+      "openai_compatible_api_key"
+    ]
+  ],
+  "glossary_fingerprints": [],
+  "settings_fingerprint": "13d01c46d05a9135662a1fb1701547333112b7303d2bfe5481cdd8e5cf39c78b",
+  "engine": {
+    "service": "OpenAI",
+    "base_url": "https://test.invalid/v1",
+    "model": "旧模型"
+  },
+  "term_credential_provider": "OpenAICompatible"
+}

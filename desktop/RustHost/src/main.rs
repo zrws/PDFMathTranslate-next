@@ -1,7 +1,8 @@
-#![cfg_attr(not(test), windows_subsystem = "windows")]
-#![recursion_limit = "512"]
 mod actions;
+mod advanced;
 mod backend;
+mod data_dir;
+mod frames;
 mod state;
 mod storage;
 mod tasks;
@@ -24,8 +25,10 @@ use tokio::{
     task::JoinHandle,
     time::{sleep, timeout},
 };
-use update::Package;
+use update::{Package, Release};
 use window::Output;
+
+const GLOSSARY_PAGE_SIZE: u64 = 25;
 
 fn main() {
     if let Err(e) = window::run() {
@@ -68,7 +71,7 @@ struct Pending {
 struct App {
     root: PathBuf,
     home: PathBuf,
-    stable: Option<String>,
+    release: Release,
     state: Value,
     key: String,
     revision: u64,
@@ -90,16 +93,12 @@ struct App {
 
 impl App {
     fn new(root: PathBuf, home: PathBuf, tx: Sender<Message>, output: Output) -> Self {
-        let stable = update::stable(&root);
-        let mut state = state::initial(&home, stable.as_deref());
-        state["hasRustLayout"] = json!(stable.is_none() && root.join(
-            "uv-tools/pdf2zh-next/Lib/site-packages/pdf2zh_next/desktop/rust-preview/enabled"
-        ).is_file());
-        state["rustLayout"] = json!(false);
+        let release = Release::read(&root);
+        let state = state::initial(&home, &release);
         Self {
             root,
             home,
-            stable,
+            release,
             state,
             key: String::new(),
             revision: 0,
@@ -208,10 +207,11 @@ impl App {
     }
     fn check(&mut self, id: u64) -> Result<()> {
         ensure!(!self.updating, "更新操作进行中");
-        let Some(version) = self.stable.clone() else {
-            self.state["notice"] = json!("当前为 Rust 开发预览，正式更新检查已停用。");
+        let Release::Installed(version) = &self.release else {
+            self.state["notice"] = json!(self.release.status());
             return Ok(());
         };
+        let version = version.clone();
         self.updating = true;
         self.package = None;
         self.download = None;
@@ -241,7 +241,7 @@ impl App {
                     }
                     self.state["submitting"] = json!(false);
                 }
-                if action != "preview" && action != "modelCalls" {
+                if !matches!(action.as_str(), "preview" | "modelCalls" | "readAdvanced") {
                     self.publish();
                 }
                 match result {
@@ -322,7 +322,7 @@ impl App {
                 return;
             }
             Message::AutoCheck
-                if self.stable.is_some()
+                if self.release.can_update()
                     && self.state["ready"] == true
                     && self.state["autoCheckUpdates"] == true
                     && !self.updating

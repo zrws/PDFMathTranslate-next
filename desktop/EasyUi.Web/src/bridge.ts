@@ -1,24 +1,36 @@
 export type Choice = {code: string; label: string};
 export type SavedFile = {filename: string; fullPath: string; format: string};
-export type Task = {id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; glossaryReused?:boolean; glossaryScope?:string};
+export type Task = {
+  peakRssBytes?:number|null; totalSeconds?:number|null; layoutCacheHits?:number|null;
+  skippedScans?:number|null; mainTokens?:number|null; termTokens?:number|null;
+  id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; unplacedLines?:number; glossaryReused?:boolean; glossaryScope?:string};
 export type Channel = {id:string; name:string; summary:string; service:string; model:string; apiKeySet:boolean};
+export type ProviderValue = string | number | boolean | null;
+export type ChannelGuide = {
+  endpoint:boolean; key:boolean; model:boolean; probe:boolean; defaultUrl:string; defaultModel?:string;
+  defaults?:Record<string,ProviderValue>; types?:Record<string,'int'|'str'|'bool'>;
+};
 export type State = {
   host?:'rust'; channelDirty?:boolean;
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
-  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; hasRustLayout?:boolean; rustLayout?:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
+  pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; watermarkMode?:string; translationFirst?:boolean; alternatePages?:boolean; selectedPagesOnly?:boolean;
+  ignoreCache?:boolean; ocrReady?:boolean; imageOcr?:boolean; plainText?:boolean; splitShortLines?:boolean; translateTables?:boolean;
+  primaryFont?:string; customPrompt?:string; poolSize?:string;
+  hasDualClean?:boolean; exportDualClean?:boolean; hasMonoClean?:boolean; exportMonoClean?:boolean; saveDirectory:string; taskDirectory:string; defaultDirectory?:string; defaultToSource?:boolean; savedToSource?:boolean; useSourceDirectory:boolean;
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
-  activeChannelId:string; channelGuides:Record<string,{endpoint:boolean;key:boolean;model:boolean;probe:boolean;defaultUrl:string}>;
+  activeChannelId:string; channelGuides:Record<string,ChannelGuide>;
   channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
-  qps:string; tiers:Choice[]; tier:string; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
+  qps:string; tiers:Choice[]; tier:string; supportsUpdates?:boolean; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
   dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number}[];
   tasks:Task[]; selectedTask:string|null; summary:string; moreHistory:boolean; exportDirectory:string; exportDestination:string; exportToSource:boolean;
   exportDual:boolean; exportMono:boolean; exportGlossary:boolean; hasSourceDirectory:boolean; hasDualOutput:boolean; hasMonoOutput:boolean; hasGlossaryOutput:boolean;
-  canExport:boolean; canCancel:boolean; canRetry:boolean; dataDirectory:string; glossaryRows:{source:string; target:string; file:string}[];
+  canExport:boolean; canCancel:boolean; canRetry:boolean; dataDirectory:string; glossaryRows:{source:string; target:string; file:string; rowKey?:string}[];
+  glossaryOffset?:number; glossaryTotal?:number; glossaryPageSize?:number; glossaryQuery?:string;
 };
 
 type Request = {id:number; action:string; data?:object};
-type Message = {type:'state';data:State}|{type:'reply';id:number;ok:boolean;data:unknown}|{type:'windowState';maximized:boolean};
+type Message = {type:'state';data:State}|{type:'patch';data:Partial<State>;changedTasks?:[number,Task][]}|{type:'reply';id:number;ok:boolean;data:unknown}|{type:'windowState';maximized:boolean};
 type Host = {
   postMessage(message:Request|{action:'ready'}):void;
   postMessageWithAdditionalObjects(message:Request,objects:File[]):void;
@@ -29,8 +41,24 @@ const pending = new Map<number, {resolve:(value:unknown)=>void;reject:(error:Err
 let sequence = 0;
 
 export function connect(onState:(state:State)=>void) {
+  let current:State|undefined;
   host?.addEventListener('message', ({data}) => {
-    if(data.type === 'state') {onState(data.data);return;}
+    if(data.type === 'state') {current=data.data;onState(current);return;}
+    if(data.type === 'patch') {
+      // WebView2 delivers messages in order. Reconnect if a renderer reload
+      // lost the initial snapshot or a task no longer matches its index.
+      if(!current||data.changedTasks?.some(([i,t])=>current?.tasks[i]?.id!==t.id)){
+        host?.postMessage({action:'ready'});
+        return;
+      }
+      current={...current,...data.data};
+      if(data.changedTasks?.length){
+        current.tasks=current.tasks.slice();
+        for(const [index,task] of data.changedTasks)current.tasks[index]=task;
+      }
+      onState(current);
+      return;
+    }
     if(data.type === 'windowState') {window.dispatchEvent(new CustomEvent('host-maximized',{detail:data.maximized}));return;}
     const request = pending.get(data.id);
     if(!request) return;
@@ -50,6 +78,7 @@ export function call<T=unknown>(action:string,data?:object,file?:File): Promise<
     pending.set(id,{resolve:value=>resolve(value as T),reject,timer});
     try {
       const request={id,action,data};
+      if(JSON.stringify(request).length>50000)throw new Error('桌面请求过长，请缩短输入内容后重试。');
       if(file) host.postMessageWithAdditionalObjects(request,[file]);
       else host.postMessage(request);
     } catch(error) {

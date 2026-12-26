@@ -95,8 +95,36 @@ pub extern "C" fn job_transition_v1(action: u32, state: u32, flags: u32) -> u32 
     }
 }
 
-fn valid(data: &[u8], language: &str) -> bool {
-    if data.is_empty() || data.len() > 8 * 1024 * 1024 || data.contains(&0) {
+// The csv reader accepts unterminated quoted fields and text after a closing
+// quote. Match csv.DictReader(strict=True) before accepting automatic terms.
+fn complete_fields(data: &[u8]) -> bool {
+    enum State {
+        Start,
+        Plain,
+        Quoted,
+        Closed,
+    }
+    use State::*;
+    let mut state = Start;
+    for &b in data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data) {
+        state = match (state, b) {
+            (Quoted, b'"') => Closed,
+            (Quoted, _) => Quoted,
+            (Closed | Start, b'"') => Quoted,
+            (_, b',' | b'\n' | b'\r') => Start,
+            (Closed, _) => return false,
+            _ => Plain,
+        };
+    }
+    !matches!(state, Quoted)
+}
+
+pub fn valid(data: &[u8], language: &str) -> bool {
+    if data.is_empty()
+        || data.len() > 8 * 1024 * 1024
+        || data.contains(&0)
+        || !complete_fields(data)
+    {
         return false;
     }
     let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(data);
@@ -130,7 +158,7 @@ fn valid(data: &[u8], language: &str) -> bool {
     }
     found
 }
-fn restore(record: &[u8], key: &str, language: &str) -> Option<String> {
+pub fn restore(record: &[u8], key: &str, language: &str) -> Option<String> {
     let mut entry: Value = serde_json::from_slice(record).ok()?;
     if entry.get("key")?.as_str()? != key {
         return None;
@@ -214,6 +242,14 @@ mod tests {
         assert_eq!(job_transition_v1(3, 2, 12), 6);
         assert_eq!(job_transition_v1(3, 2, 4), 7);
         assert_eq!(job_transition_v1(3, 3, 4), 0);
+    }
+    #[test]
+    fn quoted_terms_match_strict_reader() {
+        assert!(valid(b"source,target\nx,\"one\n\"\"two\"\"\"\n", "en"));
+        assert!(!valid(b"source,target\nx,\"truncated", "en"));
+        assert!(!valid(b"source,target\nx,\"right\"junk", "en"));
+        assert!(!valid(b"source,target\nx,\"right\" ", "en"));
+        assert!(valid(b"source,target\nx,1\" diameter", "en"));
     }
     #[test]
     fn paper_scope_and_integrity() {

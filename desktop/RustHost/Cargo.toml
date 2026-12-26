@@ -1,19 +1,21 @@
 [workspace]
-members = ["engine"]
-default-members = [".", "engine"]
+members = ["engine", "service"]
+exclude = ["vendor/brayer"]
+default-members = [".", "engine", "service"]
 resolver = "3"
 
 [package]
+autobins = false
 name = "pdfmathtranslate-host"
-version = "2.10.1"
+version = "2.11.0"
 edition = "2024"
 publish = false
 
 [[bin]]
 name = "PDFMathTranslate"
-path = "src/main.rs"
+path = "src/entry.rs"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 anyhow = "1"
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt","process","io-util","macros","time","sync","fs"] }
@@ -32,6 +34,13 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Registry","Win32_System_Time",
 ] }
+
+# Full resource verification reads hundreds of MiB on first start, also in dev.
+[profile.dev.package."keccak@0.1.6"]
+opt-level = 3
+
+[profile.dev.package."sha3@0.10.9"]
+opt-level = 3
 
 [profile.release]
 strip = true

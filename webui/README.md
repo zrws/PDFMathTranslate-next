@@ -1,86 +1,104 @@
-# webui —— PDFMathTranslate-next Web 界面
+# PDFMathTranslate-next 本地 Web 界面
 
-桌面版界面源码 + 与后端 REST API 的接线，来自 ardot 设计稿（页面「PDF 翻译工作台 PDFMathTranslate」与「弹窗与提示 Dialogs」）。
+运行 `pdf2zh --gui` 或 `pdf2zh --webui`，在浏览器中打开终端打印的本机地址。默认端口为 7860。指定 `--server-port 0` 可让系统分配空闲端口。按 Ctrl+C 退出并回收正在运行的翻译进程。
 
-## 目录内容
-
-| 路径 | 说明 |
-|---|---|
-| `index.html` · `styles.css` · `ui.css` · `app.js` | **前端实现**：语义化 HTML + Flexbox/Grid + 设计令牌；`ui.css` 为弹窗/提示与桌面观感样式；`app.js` 含 `ui` 组件层与 API 接线 |
-| `design-export/` | ardot 原始导出（5 个页面，绝对定位），仅作像素级视觉参照，勿直接修改；弹窗组件见 ardot 页面「弹窗与提示 Dialogs」 |
-
-## 页面
-
-- **翻译工作台**（`#home`，默认）：拖拽/点击上传 PDF → 页面范围 → 开始翻译（双语/单语/水印/术语提取开关）；右栏为预览、进度（实时轮询）、翻译历史、常用术语
-- **设置**（`#settings`）：翻译服务、API Key、API Base URL、模型、自定义提示词、限流模式/QPS/并发线程、译文主字体、界面语言/主题、保存设置
-- **任务队列**（`#queue`）：全部任务（状态圆点、进度、下载、打开输出目录）+ 清空记录
-- **文档输出**（`#outputs`）：输出文件卡片（双语/单语）+ 全部下载
-- **术语表**（`#glossary`）：术语对照表，上传 CSV、删除条目、下载自动提取的术语表
-
-## ui 组件层（`app.js` 内 `ui`）
-
-| 方法 | 用途 |
-|---|---|
-| `ui.success/error/info(title, desc)` | 右下角 Toast 提示（3.2s / 失败 5.2s 自动消失，可手动关闭） |
-| `ui.loading(title, desc)` | 带进度条的常驻 Toast，返回 `{close, update}` |
-| `ui.confirm({title, desc, confirmText, cancelText, destructive})` | 遮罩 + 对话框，返回 `Promise<boolean>`；Esc 取消、Enter 确认 |
-| `ui.alert(title, desc)` | 单按钮信息对话框 |
-
-已完全替代浏览器原生 `alert` / `confirm`（原生弹窗会暴露"网页"身份）。
-
-## 桌面观感（不让使用者看出是网页）
-
-- 前端：禁止选中界面文字（输入框除外）、禁用图片拖拽、自定义细窄滚动条、去掉点击高亮与焦点虚线、禁用 overscroll 橡皮筋
-- 桌面壳（`launcher/MainForm.cs`）：关闭 WebView2 默认右键菜单、开发者工具、状态栏、缩放控制、浏览器快捷键（F5/Ctrl+P 等）、自动填充；首次下载前选择并保存默认目录，结果按 `PDF名_yyyy-MM-dd` 文件夹归档，同名文件自动保留为不同版本
-
-## 后端 API（`pdf2zh_next/http_api.py`，FastAPI）
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/version` | 版本号 |
-| GET / PUT | `/api/settings` | 读取 / 保存设置 |
-| POST | `/api/files` | 上传 PDF（返回 `file_id` / `size` / `pages`） |
-| POST | `/api/tasks` | 提交翻译任务（后台线程执行） |
-| GET | `/api/tasks` | 任务列表（含进度、`page_count`、输出路径） |
-| GET | `/api/tasks/{id}` | 单个任务状态 |
-| POST | `/api/tasks/{id}/cancel` | 取消任务 |
-| DELETE | `/api/tasks` | 清空任务记录（不删除输出文件） |
-| GET | `/api/tasks/{id}/download?kind=dual\|mono\|glossary` | 下载输出文件（术语表为 `text/csv`） |
-| GET / POST | `/api/glossary` | 读取 / 上传术语表（CSV） |
-| DELETE | `/api/glossary/{source}?file=xxx.csv` | 删除某条术语 |
-| POST | `/api/reveal` | 在系统资源管理器中定位输出文件（限工作目录内） |
-| GET | `/api/files/{id}/preview?page=N` | 上传 PDF 的指定页预览（PNG，含 `X-Page-Count` 头） |
-| GET | `/api/tasks/{id}/preview?kind=dual\|mono&page=N` | 译文指定页预览（PNG） |
-| POST | `/api/tasks/{id}/retry` | 用原文件重新提交翻译 |
-| GET / PUT | `/api/prefs` | 界面偏好（`theme` / `auto_update` / `open_output_dir` / `download_directory`） |
-| GET | `/` | 静态托管本目录 |
-
-任务记录保存在 `pdf2zh_files/tasks.json`（最近 50 条）。
-
-## 启动方式
-
-```powershell
-.\PDFMathTranslate.exe                  # 新界面（桌面壳默认）
-.\PDFMathTranslate.exe --legacy-gui     # 仅 -IncludeLegacyGui 构建支持；精简安装包回退到新界面
-python start-webui.py --server-port 7860  # 直接跑后端（开发用）
+```sh
+pdf2zh --webui --server-port 0
+pdf2zh --webui --ui-lang zh-TW
+pdf2zh --gui --auth-file accounts.csv --enabled-services OpenAICompatible,DeepL
+pdf2zh --gui --disable-gui-sensitive-input --disable-config-auto-save
 ```
 
-环境变量：`PDF2ZH_WEBUI_DIR`（覆盖静态目录）、`PDF2ZH_HOME`（覆盖便携数据目录，便于测试）。
+Rust 可执行文件内嵌 `index.html`、`app.js`、`i18n.js`、`styles.css` 和 `ui.css`。修改这些文件后需要重新构建。服务端位于 [desktop/RustHost/service/src/control](../desktop/RustHost/service/src/control/)。它与桌面端共用配置、上传目录、历史记录、任务队列和工作进程。每个数据目录同时只允许一个写入进程。可用 `PDF2ZH_HOME` 指定独立的绝对路径。
 
-## 已接入
+如需保留旧 Web 历史，首次运行前将 `PDF2ZH_LEGACY_ROOT` 指向可信的旧启动目录，即含 `pdf2zh_files/tasks.json` 的目录。请使用绝对路径。默认从可执行文件所在目录查找。已有历史不会被覆盖。
 
-- **PDF 预览**：PyMuPDF 渲染当前页（PNG），支持上/下翻页与页码；翻译完成后自动切到译文预览
-- **深色主题**：跟随系统 / 浅色 / 深色，顶栏按钮与「设置 → 主题」联动，偏好持久化
-- **偏好持久化**：`ui-prefs.json`（theme / auto_update / open_output_dir），桌面壳启动时读取 `auto_update` 决定是否自动检查更新
-- **顶栏**：GitHub 外链（走系统浏览器）、界面语言切换（持久化到设置）
-- **限流模式联动**：QPS / RPM / 并发请求数 切换时显示对应输入框，保存时自动换算（RPM ÷ 60 → QPS）
-- **其它**：移除已选文件、失败任务一键重试（`/api/tasks/{id}/retry`）
+移动便携目录或更换盘符时，请先退出程序并复制完整数据目录。程序会核对新目录中文件和历史记录的摘要，自动恢复符合条件的原文、输出和术语快照。外部目录仍需自行核对，详见[迁移说明](../desktop/RustHost/service/webui.md#迁移已有数据)。
 
-## 仍未接入
+## 使用
 
-- **界面文案多语言本地化**：切换语言只保存偏好，界面文案仍为中文
-- **输出目录自定义**、**一次选择多份文件**
+1. 第一次运行时等待排版资源校验。如果缺少文件，在首页点击“准备 / 重试资源”。翻译扫描页还需要 OCR 模型，可以单独准备。
+2. 在“设置”中选择服务、模型和凭据。按需展开“服务高级参数”，调整超时、温度和推理选项等。术语提取可使用独立的大模型、密钥和限流参数。正文、提词均支持每秒请求数、每分钟请求数、并发或自定义限流。界面按原版 Gradio 规则换算为每秒请求数与线程池大小，资源档位同时限制二者。每次只处理一份文档。
+3. 选择或拖入一份或多份 PDF。每份最大 100 MiB，最多 10,000 页。浏览器依次上传，点击“批量翻译”会提交尚未译过的文件。“从 HTTPS 链接导入”由浏览器直接获取公开文档。来源站需允许跨站读取（CORS），链接不得跳转。若站点要求登录，请先自行下载。
+4. 在工作台选择页码与翻译方向，调整单双语、水印、页序、图表、公式、OCR、分批处理等选项。译文生成后可在预览区切换原文和任一输出版本。
+5. 在“任务队列”中查看进度、取消任务或重试失败和取消的任务。重试沿用原任务的设置快照。更新密钥后仍会核对服务地址。翻译完成后会显示引擎耗时、翻译进程的峰值内存、可用的词元用量等。若有跳过的扫描页或未能排入原版面的译文，请核对提示。内存统计只包含单个翻译工作进程，不含浏览器或服务主进程。
+6. 在“文档输出”预览或下载已生成的版本。浏览器决定下载位置。本机模式下，点击预览按钮旁的“打开文件位置”可找到应用保留的原始输出。Windows 会在资源管理器中选中文件，Linux 和 macOS 会打开所在文件夹。清空历史记录前先下载要保留的文件。清空仅移除已结束的任务，暂存文件不会被删除。
+7. “术语表”支持导入 CSV、按原文、译文或文件名搜索、分页浏览、删除指定术语和下载自动提取的词表。每个 CSV 最大 20 MiB，使用 UTF-8 编码。新上传的原文和译文各限 8192 个 UTF-8 字节，附加列与旧文件保留原行为。要下载自动词表，请同时开启“自动术语提取”和“提供自动提取词表下载”。也可点击任务队列中相应条目旁的 CSV 按钮，下载指定论文的词表。同一论文在配置相符时可以复用已校验的自动词表。
 
-## 配置安全（重要）
+刷新页面会重新读取现有任务。服务重启后，中断的任务需要手动重试。要改用当前服务、修改页码或重新选择输出版本，在“任务队列”点击“按当前设置载入原文”，确认设置后手动翻译。源文件缺失或被修改时请重新导入。更详细的恢复说明见 [Rust 服务文档](../desktop/RustHost/service/webui.md)。
 
-`PUT /api/settings` 会先在设置副本上修改、通过 `validate_settings()` 后才写入 `config.v3.toml`；字体族与语言先归一化（界面显示名 → 合法值，如「思源黑体 Source Han Sans」→ `sans-serif`、`English` → `en`），非法值返回 **400 且不落盘**——避免写坏配置导致应用无法启动（此坑已踩过）。
+首次打开时，界面会按浏览器的首选语言显示，可在顶栏或“设置”里切换简体中文、繁体中文、英语、日语、韩语、法语、德语、西班牙语、俄语、意大利语和葡萄牙语。支持跟随系统、浅色和深色主题。界面语言与翻译语言分别设置。
+
+启动时显式指定的界面语言优先于网页保存的偏好。例如 `--ui-lang en` 会让新打开的页面使用英语。各语言代码依次为 `zh`、`zh-TW`、`en`、`ja`、`ko`、`fr`、`de`、`es`、`ru`、`it`、`pt`。部分后端诊断信息会使用原始语言。
+
+## 本机访问与配置
+
+- 服务仅绑定 `127.0.0.1`。同一计算机上的其他本地进程也能访问此地址。多人共用设备时，建议传入 `--auth-file`。文件使用 UTF-8 编码，每行一个 `用户名,密码`，请限制文件访问权限。文件缺失、为空或格式错误时服务会停止启动。
+- `--disable-gui-sensitive-input` 锁定网页上的服务、地址、模型和密钥。通过 `--enabled-services` 可以进一步限定允许使用的引擎。依赖外部程序的服务需要先在本机启动配置中选定。
+- `--disable-config-auto-save` 使设置更改仅在当前进程中生效。任务历史、上传的文档和生成的文件仍保存在数据目录中。包含凭据的设置不会进入任务快照。
+- 服务端拒绝客户端指定的源文件路径、自动导出目录及可执行程序。“打开文件位置”仅允许本机页面定位已完成任务的输出，需核对文件位置、大小及 SHA-256 摘要。共享模式下没有此按钮和接口。
+
+## 可选的临时 HTTPS 共享
+
+普通本机使用无需配置以下选项。共享会让其他用户通过 HTTPS 使用本机的翻译服务、占用计算资源并产生翻译费用。**所有登录用户都能互相查看和下载本次会话的文件、取消任务、清空记录**。仅向可信人员提供访问权限，并遵守文档、翻译服务与隧道服务的使用条款。
+
+1. 在本机配置好翻译服务，准备并校验所需资源，退出本机 Web 界面。创建 UTF-8 编码的 `accounts.csv`，每行一个 `用户名,密码`，共享模式要求每个密码至少 12 个字符，建议使用随机生成的独立密码。限制账户文件的读取权限。
+2. 以下方式选择一种。必须显式传入 `--share` 以及认证文件。保持代理或隧道的访问控制与日志脱敏，不要记录 Authorization 头。
+
+**自有 HTTPS 反向代理**。将自有域名的 HTTPS 根路径反向代理到同一台机器的 `http://127.0.0.1:7860`，保留完整的 Host 和 Origin，并由代理覆盖写入单一的 `X-Forwarded-Proto: https`。只允许 HTTPS 访问。将下方占位域名替换为实际域名，域名可带非默认端口。
+
+```sh
+PDF2ZH_SHARE_ORIGIN=https://translate.example.org pdf2zh --gui --share --auth-file accounts.csv --server-port 7860
+```
+
+**已安装的 cloudflared**。指定可信程序的绝对路径，由程序创建临时 HTTPS 隧道。共享域名由第三方提供，流量和认证请求通过该服务。此方式依赖可访问的 Cloudflare Quick Tunnels，服务提供方可能限制文件大小、并发或可用时长。程序不会下载安装 cloudflared。
+
+```sh
+PDF2ZH_CLOUDFLARED=/usr/local/bin/cloudflared pdf2zh --webui --share --auth-file accounts.csv --server-port 0
+```
+
+在 Windows PowerShell 中，可先运行 `$env:PDF2ZH_SHARE_ORIGIN = "https://translate.example.org"` 或 `$env:PDF2ZH_CLOUDFLARED = "C:\Tools\cloudflared.exe"`，再单独运行相应的 `pdf2zh` 命令。两项环境变量不能同时设置。
+
+共享进程仍只监听本机。浏览器使用终端打印的 HTTPS 地址。共享时使用独立的临时工作区，只复用清单列出的静态字体和模型，启动时照常校验。不会导入旧文档、历史记录、手工词表、自定义提示词、欢迎页或旧任务缓存。翻译使用启动时选定的渠道，禁用外部命令翻译、网页修改配置、资源管理和手动术语表写入。共享期间请及时下载需要保留的文件。按 Ctrl+C 正常退出会停止隧道并清理临时工作区，强行结束进程或断电可能留下数据目录下的 `tmp/web-share-*` 文件夹。
+
+## HTTP 接口
+
+浏览器和程序化客户端均需使用启动时打印的主机及端口。如果设置了登录文件，所有请求都需要 HTTP Basic 凭据。请求来源必须与当前地址一致。所有修改操作还要把首页 `<meta name="pdf2zh-csrf">` 的 `content` 值放入请求头 `X-PDF2ZH-CSRF`。重启服务后重新获取。
+
+| 方法 | 路径 | 功能 |
+|---|---|---|
+| GET | `/api/version` | 检查版本 |
+| GET / PUT | `/api/settings` | 查询和修改翻译设置 |
+| GET / PUT | `/api/prefs` | 查询和修改页面偏好 |
+| GET | `/api/assets/status` | 查询资源校验或下载进度 |
+| POST | `/api/assets/prepare`、`/api/assets/prepare-ocr`、`/api/assets/cancel` | 准备资源或停止准备 |
+| POST | `/api/files` | 通过 multipart 字段 `file` 上传 PDF，返回 `file_id`、`filename`、`pages`、`size` |
+| GET | `/api/files/{id}/preview` | 按 `page` 和 `width` 预览上传的 PDF |
+| POST / GET / DELETE | `/api/tasks` | 新建任务、读取队列与近期历史、清空已结束的任务 |
+| GET | `/api/history?limit=50` | 按游标读取进行中和历史任务，通过 `next_cursor` 请求下一页 |
+| GET | `/api/tasks/{id}` | 读取单个任务 |
+| GET | `/api/tasks/{id}/source` | 校验已上传的 PDF，返回上传标识、文件名、大小和页数 |
+| POST | `/api/tasks/{id}/cancel`、`/api/tasks/{id}/retry` | 取消或重试 |
+| GET | `/api/tasks/{id}/preview`、`/api/tasks/{id}/source-preview` | 预览译文或原文 |
+| GET | `/api/tasks/{id}/download?kind=dual` | 下载指定版本 |
+| POST | `/api/reveal` | 本机直接访问时，以 `{"task_id":"…","kind":"dual"}` 定位对应输出文件，需要同源 `Origin` 和 CSRF 请求头。旧的 `{"path":"…"}` 仅按字符串与已登记的输出路径匹配。响应中的 `revealed` 仅含下载文件名 |
+| GET / POST | `/api/glossary` | 读取条目或通过 multipart 字段 `file` 导入 CSV |
+| DELETE | `/api/glossary` | 以 `application/json` 发送 `{"source":"...","file":"terms.csv"}`，支持长术语及句点、斜杠等特殊字符。也兼容查询参数 `?source=...&file=terms.csv` 和旧路径 `/api/glossary/{source}` |
+
+术语表接口支持可选的 `offset` 和 `limit` 查询参数，每页 1 至 200 条。使用 `GET /api/glossary?offset=0&limit=100&q=cell` 搜索原文、译文和文件名，按字面匹配并忽略大小写，最多输入 256 个字符，返回含 `rows` 和 `total` 的对象。仅传 `q` 时默认每页 100 条。不带搜索和分页参数时仍返回完整数组。大数组使用临时存储分块返回，最多同时传输两个大数组。客户端仍需读取全部条目，建议日常使用分页。共享模式下所有修改请求还必须携带与外部 HTTPS 地址完全相同的 `Origin`，并通过反向代理转发。
+
+创建和重试请求支持 `Idempotency-Key`。相同的请求标识和参数在 24 小时内可重放，参数冲突会返回 HTTP 409。预览响应使用 PNG，并通过 `X-Page-Count` 和 `X-Page-Index` 提供页数和当前页。PDF 版本包括 `dual`、`mono`、`dual_no_watermark` 和 `mono_no_watermark`，词表下载使用 `glossary`。
+
+## 自动验收
+
+在仓库根目录运行下方命令。测试使用本地 OpenAI 兼容模拟服务和临时数据目录，通过真实 Chromium 浏览器验证上传、预览、翻译、取消和下载。需要 Node.js 20 以上、Playwright、Chromium、已完成资源准备的数据目录，以及可以加载的本机 ONNX Runtime。
+
+```sh
+node tests/native/rust-web.cjs /path/to/pdf2zh /path/to/prepared-home /path/to/sample.pdf
+node tests/native/rust-web-share.cjs /path/to/pdf2zh
+node tests/native/rust-web-i18n.cjs /path/to/pdf2zh
+node tests/native/rust-web-resume.cjs
+node tests/native/rust-web-glossary.cjs /path/to/pdf2zh
+```
+
+使用系统 Chromium 时可指定 `CHROMIUM_PATH`。第一项测试还会中断临时 Web 服务，移动数据目录，再启动桌面控制服务，检查任务和词表快照恢复、模型连接释放、幂等提交、历史记录、SSE、调用日志与导出。第二项测试只需要 Node.js 和 Rust 可执行文件，使用本机请求模拟 HTTPS 反向代理。第三项测试在 Chromium 中切换 11 种界面语言，检查不同窗口尺寸、未保存的输入和启动参数优先级。第四项使用本地页面和模拟响应，验证刷新、网络中断、确认取消时队列切换、文件定位及共享模式限制。第五项模拟两条慢速的大词表下载，在客户端中断后验证服务释放资源。测试都不会公开站点或向外部翻译服务发送样本。

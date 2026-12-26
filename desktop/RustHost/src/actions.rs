@@ -58,16 +58,11 @@ impl App {
         let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
             "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
             "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
-        if s["hasRustLayout"] == true
-            && s["rustLayout"] == true
-            && s["dual"] == true
-            && s["mono"] == false
-            && s["allPages"] == true
-            && s["source"] == "en"
-            && s["target"] == "zh-CN"
-        {
-            payload["watermark_output_mode"] = json!("no_watermark");
-        }
+        state::layout(s, &mut payload);
+        ensure!(
+            s["imageOcr"] != true || s["ocrReady"] == true,
+            "请先在设置中准备 OCR 资源。"
+        );
         let batch = rows(&s["files"]).to_owned();
         self.tasks.batch.clear();
         self.state["submitting"] = json!(true);
@@ -140,8 +135,20 @@ impl App {
             .ok()
             .filter(|n| (1..=1000).contains(n))
             .context("QPS 需为 1–1000 的整数。")?;
-        let body = json!({"qps":qps,"resource_tier":s["tier"],"lang_in":s["source"],"lang_out":s["target"],
+        let pool = match text(&s["poolSize"]).trim() {
+            "" => Value::Null,
+            n => json!(
+                n.parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=1024).contains(n))
+                    .context("并发数应为 1–1024 的整数，留空使用默认值。")?
+            ),
+        };
+        let mut body = json!({"qps":qps,"pool_max_workers":pool,
+            "primary_font_family":if s["primaryFont"]=="auto"{""}else{text(&s["primaryFont"])},
+            "custom_system_prompt":s["customPrompt"],"resource_tier":s["tier"],"lang_in":s["source"],"lang_out":s["target"],
             "download_dir":s["saveDirectory"],"save_mode":mode(&s["defaultToSource"]),"auto_update":s["autoCheckUpdates"]});
+        state::layout(s, &mut body);
         state::settings(
             &mut self.state,
             &api.send(Method::PUT, "api/settings", &body, None).await?,
@@ -191,19 +198,59 @@ impl App {
         self.state["notice"] = self.state["channelState"].clone();
         Ok(())
     }
-    fn glossary(&mut self, rows_data: &Value) {
-        self.state["glossaryRows"] = Value::Array(
-            rows(rows_data)
-                .iter()
-                .map(|v| {
-                    let name = std::path::Path::new(text(&v["file"]))
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    json!({"source":v["source"],"target":v["target"],"file":name})
-                })
-                .collect(),
+    fn set_glossary(&mut self, mut page: Value, offset: u64, query: &str) -> Result<()> {
+        let count = page["rows"].as_array().context("无法读取术语表。")?.len();
+        let total = page["total"].as_u64().context("无法读取术语数量。")?;
+        ensure!(
+            count as u64 <= GLOSSARY_PAGE_SIZE,
+            "返回的术语数量超过每页上限。"
         );
+        let revision = self.state["glossaryRevision"]
+            .as_u64()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        for (i, item) in page["rows"].as_array_mut().unwrap().iter_mut().enumerate() {
+            item["rowKey"] = json!(format!("{revision}-{i}"));
+        }
+        self.state["glossaryRevision"] = json!(revision);
+        self.state["glossaryRows"] = page["rows"].take();
+        self.state["glossaryOffset"] = json!(offset);
+        self.state["glossaryTotal"] = json!(total);
+        self.state["glossaryQuery"] = json!(query);
+        Ok(())
+    }
+    async fn load_glossary(&mut self, data: &Value) -> Result<()> {
+        let api = self.api()?;
+        let q = data["q"]
+            .as_str()
+            .unwrap_or(text(&self.state["glossaryQuery"]))
+            .trim()
+            .to_owned();
+        ensure!(
+            q.chars().count() <= 256,
+            "术语搜索内容不能超过 256 个字符。"
+        );
+        let offset = data["offset"]
+            .as_u64()
+            .or_else(|| self.state["glossaryOffset"].as_u64())
+            .unwrap_or(0);
+        let mut offset = offset - offset % GLOSSARY_PAGE_SIZE;
+        let url = |i| {
+            format!(
+                "api/glossary?offset={i}&limit={GLOSSARY_PAGE_SIZE}&q={}",
+                escape(&q)
+            )
+        };
+        let mut page = api.get(&url(offset)).await?;
+        let total = page["total"].as_u64().unwrap_or(0);
+        // Reopen the last available page after the last row of a page was deleted.
+        if offset > 0 && offset >= total {
+            offset = total.saturating_sub(1) / GLOSSARY_PAGE_SIZE * GLOSSARY_PAGE_SIZE;
+            if total != 0 {
+                page = api.get(&url(offset)).await?;
+            }
+        }
+        self.set_glossary(page, offset, &q)
     }
     async fn command(&mut self, id: u64, name: &str) -> Result<Option<Value>> {
         match name {
@@ -308,11 +355,11 @@ impl App {
                         self.state["exportToSource"] = json!(false);
                         self.state["exportDirectory"] = self.state["defaultDirectory"].clone();
                     }
-                    "prepareAssets" | "cancelAssets" => {
-                        let path = if name == "prepareAssets" {
-                            "api/assets/prepare"
-                        } else {
-                            "api/assets/cancel"
+                    "prepareAssets" | "prepareOcr" | "cancelAssets" => {
+                        let path = match name {
+                            "prepareAssets" => "api/assets/prepare",
+                            "prepareOcr" => "api/assets/prepare-ocr",
+                            _ => "api/assets/cancel",
                         };
                         state::assets(
                             &mut self.state,
@@ -461,6 +508,8 @@ impl App {
                 self.preview = Some(Pending { id, handle });
                 return Ok(None);
             }
+            "readAdvanced" => return Ok(Some(self.advanced_settings().await?)),
+            "saveAdvanced" => self.save_advanced(data).await?,
             "modelCalls" => {
                 let task = text(&data["taskId"]);
                 ensure!(task.len() <= 80, "任务标识过长");
@@ -480,10 +529,25 @@ impl App {
                 let task = by_id(&self.tasks.entries, &data["task"]).context("找不到任务。")?;
                 let path = if let Some(kind) = data["staged"].as_str() {
                     ensure!(
-                        task["status"] == "done" && matches!(kind, "dual" | "mono" | "glossary"),
+                        task["status"] == "done"
+                            && matches!(
+                                kind,
+                                "dual"
+                                    | "mono"
+                                    | "dual_no_watermark"
+                                    | "mono_no_watermark"
+                                    | "glossary"
+                            ),
                         "无法打开该版本。"
                     );
-                    task["outputs"][kind].as_str().context("暂存文件不可用。")?
+                    let path = task["outputs"][kind].as_str().context("暂存文件不可用。")?;
+                    storage::validate_output(
+                        &self.home,
+                        text(&task["id"]),
+                        kind,
+                        std::path::Path::new(path),
+                    )?;
+                    path
                 } else {
                     let i = data["index"].as_u64().context("未选择结果文件。")? as usize;
                     task["saved_paths"][i].as_str().context("文件已移动。")?
@@ -516,15 +580,34 @@ impl App {
                     }
                 }
             }
+            "deleteGlossary" => {
+                let entry = rows(&self.state["glossaryRows"])
+                    .iter()
+                    .find(|r| data["rowKey"].is_string() && r["rowKey"] == data["rowKey"])
+                    .context("术语页已更新，请重新选择。")?;
+                let source = text(&entry["source"]);
+                let file = text(&entry["file"]);
+                let offset = self.state["glossaryOffset"].as_u64().unwrap_or(0);
+                let url = format!("api/glossary?offset={offset}&limit={GLOSSARY_PAGE_SIZE}");
+                let body = json!({"source":source,"file":file});
+                let updated = self.api()?.send(Method::DELETE, &url, &body, None).await?;
+                if text(&self.state["glossaryQuery"]).is_empty()
+                    && (offset == 0 || offset < updated["total"].as_u64().unwrap_or(0))
+                {
+                    self.set_glossary(updated, offset, "")?;
+                } else {
+                    self.load_glossary(&Value::Null).await?;
+                }
+                self.state["notice"] = json!("已移除所选术语。已经提交的任务仍使用当时的术语表。");
+            }
             "loadGlossary" => {
-                let rows = self.api()?.get("api/glossary").await?;
-                self.glossary(&rows);
+                self.load_glossary(&data).await?;
             }
             "browseGlossary" => {
                 let api = self.api()?;
                 if let Some(path) = window::pick(self.output.id, action).await?.first() {
                     let rows = api.upload(path, true).await?;
-                    self.glossary(&rows);
+                    self.set_glossary(rows, 0, "")?;
                     self.state["notice"] = json!("术语表已导入，后续任务生效。");
                 }
             }

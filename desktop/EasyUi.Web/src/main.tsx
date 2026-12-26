@@ -9,7 +9,7 @@ import appMark from './assets/app-mark.png';
 import { SpotlightCard } from './components/ui/SpotlightCard';
 import { motionTransitions } from './lib/motion-tokens';
 import { AnimatedFileUpload } from './components/ui/AnimatedFileUpload';
-import { AdvancedDataTable, type ColumnDef } from './components/ui/AdvancedDataTable';
+import type { ColumnDef } from './components/ui/AdvancedDataTable';
 import { ExpandableDataRow, type DataRowItem } from './components/ui/ExpandableDataRow';
 
 import { MorphingButton } from './components/ui/MorphingButton';
@@ -21,7 +21,6 @@ import { Alert } from './components/ui/alert';
 import { Input, Select } from './components/ui/Form';
 import { StretchSwitch } from './components/ui/StretchSwitch';
 import { call, connect, upload, type State, type Task, type Choice } from './bridge';
-import {CallHistory} from './CallHistory';
 import './styles/entry.css';
 
 const edges={
@@ -74,11 +73,19 @@ function Action({name,children,disabled,variant='secondary'}:{name:string;childr
   return <Button type="button" variant={variant} disabled={disabled} onClick={()=>void command(name).catch(report)}>{children}</Button>;
 }
 
+// Tables and history are only needed after leaving the initial workbench.
+const table=()=>import('./components/ui/AdvancedDataTable');
+type Tables=Awaited<ReturnType<typeof table>>;
+const AdvancedDataTable=lazy(()=>table().then(m=>({default:m.AdvancedDataTable}))) as Tables['AdvancedDataTable'];
+const DataTable=lazy(()=>table().then(m=>({default:m.DataTable}))) as Tables['DataTable'];
+const DataTableContent=lazy(()=>table().then(m=>({default:m.DataTableContent})));
+const CallHistory=lazy(()=>import('./CallHistory').then(m=>({default:m.CallHistory})));
+const AdvancedSettings=lazy(()=>import('./AdvancedSettings'));
 const ModelPicker=lazy(()=>import('./components/ui/ModelPicker').then(m=>({default:m.ModelPicker})));
 const SettleModal=lazy(()=>import('./components/ui/SettleModal').then(m=>({default:m.SettleModal})));
 
-function ConfirmAction({name,label,description,disabled,title}:{
-  name:'clearHistory'|'deleteChannel';label:string;description:string;disabled?:boolean;title?:string;
+function ConfirmAction({name,label,description,disabled,title,entry}:{
+  name:'clearHistory'|'deleteChannel'|'deleteGlossary';entry?:GlossaryRow;label:string;description:string;disabled?:boolean;title?:string;
 }) {
   const [open,setOpen]=useState(false);
   const [pending,setPending]=useState(false);
@@ -86,7 +93,7 @@ function ConfirmAction({name,label,description,disabled,title}:{
   const confirm=async()=>{
     if(pending||disabled)return;
     setPending(true);
-    try{await command(name);}
+    try{if(name==='deleteGlossary')await call(name,{rowKey:entry?.rowKey});else await command(name);}
     catch(error){report(error);}
     finally{setPending(false);setOpen(false);}
   };
@@ -94,7 +101,7 @@ function ConfirmAction({name,label,description,disabled,title}:{
     <Button variant="ghost" disabled={disabled} title={title} onClick={()=>setOpen(true)}>{label}</Button>
     {open&&!disabled&&<Suspense fallback={null}>
     <SettleModal open onClose={close} title={label} size="sm" hideCloseButton
-      description={<span className="wrap-anywhere">{description}</span>}
+      description={<span className="block max-h-[40vh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">{description}</span>}
       footer={<>
         <Button variant="secondary" disabled={pending} onClick={close}>取消</Button>
         <Button variant="destructive" isLoading={pending} disabled={pending} onClick={confirm}>
@@ -147,6 +154,25 @@ function Status({task}:{task:Task}) {
   return <Badge tone={task.status==='done'?(task.saveError||!task.savedFiles.length?'warning':'success'):task.status==='failed'?'danger':task.status==='cancelled'?'warning':'neutral'}>{task.statusLabel}</Badge>;
 }
 
+function WorkerStats({task}:{task:Task}) {
+  const {totalSeconds, peakRssBytes, layoutCacheHits, mainTokens, termTokens}=task;
+  if(!totalSeconds && !peakRssBytes) return null;
+  const duration=totalSeconds && totalSeconds>=60
+    ? Math.floor(totalSeconds/60)+' 分 '+Math.floor(totalSeconds%60)+' 秒'
+    : (totalSeconds??0).toFixed(1)+' 秒';
+  const tokens=(mainTokens??0)+(termTokens??0);
+  return <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-text-secondary" aria-label="本次翻译用量">
+    {!!totalSeconds&&<span>用时 {duration}</span>}
+    {!!peakRssBytes&&<span title="仅统计本次翻译工作进程，不含界面和外部模型。">工作进程峰值 {Math.ceil(peakRssBytes/1048576)} MiB</span>}
+    {!!layoutCacheHits&&<span>复用 {layoutCacheHits} 页版面</span>}
+    {!!tokens&&<span title={'正文 '+(mainTokens??0)+' · 术语 '+(termTokens??0)}>{tokens.toLocaleString('zh-CN')} Token</span>}
+  </div>;
+}
+
+function ScanWarning({task}:{task:Task}) {
+  return task.skippedScans?<Alert tone="warning">有 {task.skippedScans} 页未识别扫描图像。需要翻译这些内容时，请启用 OCR 并重试。</Alert>:null;
+}
+
 function TaskProgress({task}:{task:Task}) {
   const active=task.status==='done'?4:task.status==='queued'?-1:task.phase==='finalizing'?2:task.phase==='running'?1:0;
   return <div className="grid min-w-0 grid-cols-1 gap-3">
@@ -154,6 +180,8 @@ function TaskProgress({task}:{task:Task}) {
     <Stepper current={active} steps={[{title:'准备'},{title:'翻译'},{title:'整理'},{title:'完成'}]}/>
     <div className="flex justify-between gap-3 text-xs text-text-secondary"><span>{task.error||task.stage}</span><span>{Math.round(task.progress)}%</span></div>
     <ProgressBar value={task.progress} label="翻译进度"/>
+    <WorkerStats task={task}/>
+    <ScanWarning task={task}/>
     {task.glossaryReused&&<p className={quiet}>已复用{task.glossaryScope==='document'?'全文':'所选页'}术语表，跳过本次提取</p>}
   </div>;
 }
@@ -163,6 +191,12 @@ function Preview({state,task}:{state:State;task?:Task}) {
   const [output,setOutput]=useState(false);
   const [fitWidth,setFitWidth]=useState(false);
   const [frame,setFrame]=useState<{image:string;page:number;pages:number}|null>(null);
+  const [visible,setVisible]=useState(!document.hidden);
+  useEffect(()=>{
+    const visibility=()=>setVisible(!document.hidden);
+    document.addEventListener('visibilitychange',visibility);
+    return ()=>document.removeEventListener('visibilitychange',visibility);
+  },[]);
   const [failed,setFailed]=useState(false);
   const [retry,setRetry]=useState(0);
   const [pageInput,setPageInput]=useState('1');
@@ -175,7 +209,8 @@ function Preview({state,task}:{state:State;task?:Task}) {
   useEffect(()=>{
     setFrame(null);
     setFailed(false);
-    if(!valid)return;
+    // Release the decoded bitmap and base64 payload while minimized.
+    if(!valid || !visible)return;
     let cancelled=false;
     void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity}).then(value=>{
       if(cancelled)return;
@@ -183,7 +218,7 @@ function Preview({state,task}:{state:State;task?:Task}) {
       else setFailed(true);
     }).catch(()=>{if(!cancelled)setFailed(true);});
     return()=>{cancelled=true;};
-  },[valid,identity,page,translated,retry]);
+  },[valid,visible,identity,page,translated,retry]);
   const title=file?.filename || task?.filename || '文档预览';
   return <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" aria-label="文档预览">
     <div className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
@@ -226,11 +261,17 @@ function Workbench({state,task,go}:{state:State;task?:Task;go:(page:string)=>voi
        <Toggle name="dual" label="双语对照" value={state.dual}/>
        <Toggle name="mono" label="仅译文" value={state.mono}/>
        <Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/>
-       {state.hasRustLayout&&state.allPages&&state.dual&&!state.mono&&state.source==='en'&&state.target==='zh-CN'&&<>
-         <Toggle name="rustLayout" label="优先试用 Rust 排版" value={!!state.rustLayout}/>
-         {state.rustLayout&&<p className={quiet}>生成无水印双语版。暂支持 OpenAI 兼容渠道，其他配置沿用兼容排版。请核对公式。</p>}
+       {state.host==='rust'&&<>
+         {!state.allPages&&<Toggle name="selectedPagesOnly" label="只输出所选页面" value={!!state.selectedPagesOnly}/>}
+         {state.dual&&<>
+           <Toggle name="alternatePages" label="原文与译文交替分页" value={!!state.alternatePages}/>
+           <Toggle name="translationFirst" label="译文在前" value={!!state.translationFirst}/>
+         </>}
+         <Pick name="watermarkMode" label="水印" value={state.watermarkMode??'watermarked'} options={[
+           {code:'watermarked',label:'添加水印'},{code:'no_watermark',label:'不加水印'},{code:'both',label:'同时生成两种版本'}
+         ]}/>
        </>}
-       {state.autoTerms&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
+       {state.autoTerms&&!state.ignoreCache&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
      </div>},
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
      content:<div className="grid min-w-0 grid-cols-1 gap-3">
@@ -317,7 +358,7 @@ function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCall
   </div>;
 }
 
-const kindLabel:Record<string,string>={dual:'双语对照',mono:'仅译文',glossary:'术语表'};
+const kindLabel:Record<string,string>={dual:'双语对照',mono:'仅译文',dual_no_watermark:'双语对照（无水印）',mono_no_watermark:'仅译文（无水印）',glossary:'术语表'};
 function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
   const [problem,setProblem]=useState('');
   const saved=task.savedFiles.map((file,index)=>({...file,index,staged:undefined as string|undefined})).reverse()
@@ -332,6 +373,8 @@ function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
     catch(e){setProblem(e instanceof Error?e.message:'打开失败，请另存一份。');}
   }
   return <div className="grid min-w-0 grid-cols-1 gap-2">
+    {!compact&&<><WorkerStats task={task}/><ScanWarning task={task}/></>}
+    {!!task.unplacedLines&&<Alert tone="warning">有 {task.unplacedLines} 行无法放入原位置，已保留原文。请核对译文。</Alert>}
     {task.saveError&&<Alert tone="warning">{task.saveError}</Alert>}
     {!saved.length&&<Alert tone="warning">{staged.length?'译文仍在应用暂存目录，请保存到自己的文件夹。':'此版本没有保存记录，请检查可用的输出。'}</Alert>}
     {problem&&<Alert tone="danger">{problem}</Alert>}
@@ -386,6 +429,8 @@ function Results({state,task}:{state:State;task?:Task}) {
         <div className="flex flex-wrap gap-4">
           <Toggle name="exportDual" label="双语对照" value={state.exportDual} disabled={!state.hasDualOutput}/>
           <Toggle name="exportMono" label="仅译文" value={state.exportMono} disabled={!state.hasMonoOutput}/>
+          {state.hasDualClean&&<Toggle name="exportDualClean" label="双语对照（无水印）" value={!!state.exportDualClean}/>}
+          {state.hasMonoClean&&<Toggle name="exportMonoClean" label="仅译文（无水印）" value={!!state.exportMonoClean}/>}
           {state.hasGlossaryOutput&&<Toggle name="exportGlossary" label="术语表" value={state.exportGlossary}/>}
         </div>
         <Toggle name="exportToSource" label="直接保存到源 PDF 旁边" value={state.exportToSource} disabled={!state.hasSourceDirectory}/>
@@ -473,12 +518,49 @@ function SaveOptions({saved,children}:{saved:boolean;children:ReactNode}) {
   return <SmoothAccordion items={[{id:'save',title:'另存一份',content:<div className="grid min-w-0 grid-cols-1 gap-4">{children}</div>}]}/>;
 }
 
+function TranslationOptions({state}:{state:State}) {
+  const [advanced,setAdvanced]=useState(false);
+  const [prompt,setPrompt]=useState(state.customPrompt??'');
+  const [editing,setEditing]=useState(false);
+  useEffect(()=>{if(!editing)setPrompt(state.customPrompt??'');},[editing,state.customPrompt]);
+  return <section className={sectionClass+' grid min-w-0 gap-4'}>
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="font-semibold">翻译与排版</h2>
+      <Button variant="secondary" disabled={!state.ready} onClick={()=>setAdvanced(true)}>高级翻译设置</Button>
+    </div>
+    {advanced&&<Suspense fallback={null}><AdvancedSettings guides={state.channelGuides} onClose={()=>setAdvanced(false)}/></Suspense>}
+    <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-4 min-[740px]:grid-cols-2">
+      <div className="grid min-w-0 content-start gap-3">
+        <Pick name="primaryFont" label="译文主字体" value={state.primaryFont??'auto'} options={[
+          {code:'auto',label:'跟随原文'},{code:'sans-serif',label:'无衬线体'},{code:'serif',label:'衬线体'},{code:'script',label:'手写体或斜体'}
+        ]}/>
+        <Toggle name="translateTables" label="翻译表格文字" value={state.translateTables!==false}/>
+        <Toggle name="plainText" label="关闭富文本样式" value={!!state.plainText}/>
+        <Toggle name="splitShortLines" label="将短行拆为独立段落" value={!!state.splitShortLines}/>
+        <Toggle name="ignoreCache" label="跳过翻译和术语缓存" value={!!state.ignoreCache}/>
+      </div>
+      <div className="grid min-w-0 content-start gap-3">
+        <label className="grid gap-1.5 text-sm font-medium">自定义系统提示词
+          <textarea value={prompt} maxLength={16384} rows={4} placeholder="留空使用默认提示词" className="min-h-24 resize-y rounded-xl border border-border bg-surface-raised px-3 py-2 text-sm font-normal text-text-primary"
+            onFocus={()=>setEditing(true)} onBlur={()=>setEditing(false)} onChange={event=>{
+              setPrompt(event.target.value);invoke('field',{field:'customPrompt',value:event.target.value});
+            }}/>
+        </label>
+        <Toggle name="imageOcr" label="识别 PDF 中的图片文字" value={!!state.imageOcr} disabled={!state.ocrReady&&!state.imageOcr}/>
+        {state.ocrReady?<p className={quiet}>扫描页会自动识别。开启后还会尝试翻译普通页面上的图片文字。</p>:
+          <div className="flex flex-wrap items-center gap-2"><Action name="prepareOcr" disabled={!state.ready}>准备 OCR 模型</Action><span className={quiet}>扫描件需要约 31 MB 额外资源</span></div>}
+      </div>
+    </div>
+  </section>;
+}
+
 function Settings({state}:{state:State}) {
   const [details,setDetails]=useState(false);
   const resources=<><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></>;
   return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Button variant="ghost" onClick={()=>setDetails(true)}>数据与维护</Button></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}</section>
-  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求上限" value={state.qps}/></div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
-  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/><Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/><p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2"><Action name="checkUpdate">检查更新</Action>{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate">安装更新</Action>}</div></section></div>
+  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求上限" value={state.qps}/>{state.host==='rust'&&<TextField name="poolSize" label="翻译并发上限" value={state.poolSize??''} placeholder="由运行档位决定"/>}</div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
+  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/>{state.supportsUpdates!==false&&<Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/>}<p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2">{state.supportsUpdates!==false&&<Action name="checkUpdate">检查更新</Action>}{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate">安装更新</Action>}</div></section></div>
+  {state.host==='rust'&&<TranslationOptions state={state}/>}
   <div className="flex flex-wrap items-center justify-between gap-3">
     <AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
     {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
@@ -502,8 +584,56 @@ function glossaryColumn(id:keyof GlossaryRow,header:string):ColumnDef<GlossaryRo
     <span title={row[id]} className="block max-w-56 whitespace-normal wrap-anywhere">{row[id]}</span>};
 }
 const glossaryColumns=[glossaryColumn('source','原文术语'),glossaryColumn('target','译文术语'),glossaryColumn('file','来源文件')];
+const editableGlossaryColumns:ColumnDef<GlossaryRow>[]=[...glossaryColumns.map(col=>({...col, sortable:false})),{
+  id:'remove',header:'操作',cell:({row})=>
+    <ConfirmAction name="deleteGlossary" label="删除" entry={row} description={`从 ${row.file} 移除原文为「${row.source}」的术语。已提交的任务不受影响。`}/>
+}];
 function Glossary({state}:{state:State}) {
-  return <div className="grid min-w-0 grid-cols-1 gap-4"><div className="flex gap-2"><Button variant="primary" onClick={()=>invoke('browseGlossary')}>导入术语表</Button><Button variant="secondary" onClick={()=>invoke('loadGlossary')}>刷新</Button></div><AdvancedDataTable title="术语表" searchPlaceholder="搜索术语" data={state.glossaryRows} columns={glossaryColumns}/></div>;
+  const [pending,setPending]=useState(false);
+  const query=state.glossaryQuery??'';
+  const [draft,setDraft]=useState(query);
+  const size=state.glossaryPageSize??25;
+  const total=state.glossaryTotal??state.glossaryRows.length;
+  const page=Math.floor((state.glossaryOffset??0)/size)+1;
+  const pages=Math.max(1,Math.ceil(total/size));
+  useEffect(()=>setDraft(query),[query]);
+  async function load(next:number,q=query) {
+    if(pending)return;
+    setPending(true);
+    try {await call('loadGlossary',{q:q.trim(),offset:(next-1)*size});}
+    catch(e){report(e);}
+    finally {setPending(false);}
+  }
+  return <div className="grid min-w-0 grid-cols-1 gap-4">
+    <div className="flex flex-wrap gap-2">
+      <Button variant="primary" disabled={pending} onClick={()=>invoke('browseGlossary')}>导入术语表</Button>
+      <Button variant="secondary" disabled={pending} onClick={()=>invoke('loadGlossary')}>刷新</Button>
+    </div>
+    {state.host==='rust'?<>
+      <form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void load(1,draft);}}>
+        <div className="min-w-44 grow"><Input type="search" maxLength={256} value={draft} aria-label="搜索术语" placeholder="搜索原文、译文或文件名" onChange={e=>setDraft(e.target.value)}/></div>
+        <Button variant="secondary" type="submit" disabled={pending}>搜索</Button>
+        {(query||draft)&&<Button variant="ghost" type="button" disabled={pending} onClick={()=>{setDraft('');void load(1,'');}}>清除搜索</Button>}
+      </form>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm" role="status">{pending?'正在检索…':(query?'匹配 ':'共 ')+total+' 条术语'}</span>
+        <form className="flex items-center gap-2 text-sm" aria-label="术语分页" onSubmit={e=>{
+          e.preventDefault();
+          const next=Number(new FormData(e.currentTarget).get('page'));
+          if(Number.isInteger(next)&&next>=1&&next<=pages)void load(next);
+        }}>
+          <Button type="button" size="icon" variant="secondary" disabled={pending||page<=1} aria-label="上一页" onClick={()=>void load(page-1)}><ChevronLeft size={16}/></Button>
+          <input key={page} name="page" aria-label="跳至术语页" className="w-20 rounded-lg border border-border bg-surface py-1.5 pl-2 text-center" type="number" required min={1} max={pages} defaultValue={page} onBlur={e=>{if(!e.target.valueAsNumber)e.target.value=String(page);}}/>
+          <span>/ {pages} 页</span>
+          <Button type="submit" variant="secondary" disabled={pending}>跳转</Button>
+          <Button type="button" size="icon" variant="secondary" disabled={pending||page>=pages} aria-label="下一页" onClick={()=>void load(page+1)}><ChevronRight size={16}/></Button>
+        </form>
+      </div>
+      <DataTable key={JSON.stringify([page,query])} data={state.glossaryRows} columns={editableGlossaryColumns} defaultPageSize={size}>
+        <DataTableContent selectable={false}/>
+      </DataTable>
+    </>:<AdvancedDataTable title="术语表" searchPlaceholder="搜索术语" data={state.glossaryRows} columns={glossaryColumns}/>}
+  </div>;
 }
 
 function App() {
@@ -564,7 +694,15 @@ function App() {
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.syncState}</Alert>}
         {showNotice&&<Alert key={state.notice} className="wrap-anywhere" dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
-        {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}{page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}{page==='results'&&<Results state={state} task={task}/>}{page==='channels'&&<Channels state={state} go={go}/>} {page==='calls'&&<CallHistory key={callTask?.id??'all'} taskId={callTask?.id??''} filename={callTask?.filename??''} running={state.tasks.some(t=>t.status==='running'&&(!callTask||t.id===callTask.id))} onClear={()=>setCallTask(undefined)}/>} {page==='settings'&&<Settings state={state}/>}{page==='glossary'&&<Glossary state={state}/>}
+        <Suspense fallback={<p role="status" className={quiet}>正在加载…</p>}>
+          {page==='workbench'&&<Workbench state={state} task={task} go={go}/>}
+          {page==='tasks'&&<Tasks state={state} go={go} showCalls={task=>{go('calls');setCallTask(task);}}/>}
+          {page==='results'&&<Results state={state} task={task}/>}
+          {page==='channels'&&<Channels state={state} go={go}/>}
+          {page==='calls'&&<CallHistory key={callTask?.id??'all'} taskId={callTask?.id??''} filename={callTask?.filename??''} running={state.tasks.some(t=>t.status==='running'&&(!callTask||t.id===callTask.id))} onClear={()=>setCallTask(undefined)}/>}
+          {page==='settings'&&<Settings state={state}/>}
+          {page==='glossary'&&<Glossary state={state}/>}
+        </Suspense>
       </motion.div>
     </main>
   </div></MotionConfig>;

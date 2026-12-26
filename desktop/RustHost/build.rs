@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     println!("cargo:rerun-if-changed=../../launcher/Assets/app.ico");
     println!("cargo:rerun-if-changed=app.rc");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -56,7 +59,13 @@ fn embed(out: &std::path::Path) {
                 .to_str()
                 .unwrap()
                 .replace('\\', "/");
-            table.push_str(&format!("\"https://pdfmathtranslate.local/{path}\" => Some(({mime:?}, include_bytes!({:?}))),\n",file.canonicalize().unwrap()));
+            // Vite may replace hashed assets during a parallel test build.
+            // Compile the snapshot selected by this build script, not a mutable dist path.
+            let embedded = out.join(file.file_name().unwrap());
+            std::fs::copy(&file, &embedded).expect("Failed to snapshot EasyUI asset");
+            table.push_str(&format!(
+                "\"https://pdfmathtranslate.local/{path}\" => Some(({mime:?}, include_bytes!({embedded:?}))),\n"
+            ));
         }
     } else if env::var("PROFILE").unwrap() == "release" {
         panic!("Build desktop/EasyUi.Web before the release host");

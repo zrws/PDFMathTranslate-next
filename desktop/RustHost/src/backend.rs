@@ -36,15 +36,7 @@ pub struct Api {
 }
 
 pub fn home(root: &Path) -> Result<PathBuf> {
-    let path = if let Some(override_path) = env::var_os("PDF2ZH_HOME").filter(|s| !s.is_empty()) {
-        PathBuf::from(override_path)
-    } else if root.join("portable.marker").is_file() {
-        root.join("home")
-    } else {
-        PathBuf::from(env::var_os("LOCALAPPDATA").context("本机应用目录不可用")?)
-            .join("PDFMathTranslate")
-    };
-    ensure!(path.is_absolute(), "请使用绝对路径作为数据目录");
+    let path = crate::data_dir::resolve(root)?;
     fs::create_dir_all(&path)?;
     Ok(path)
 }
@@ -69,14 +61,10 @@ fn own_tree(child: &Child) -> Result<OwnedHandle> {
 
 impl Server {
     pub async fn start(root: &Path, home: &Path) -> Result<Self> {
-        let packages = root.join("uv-tools/pdf2zh-next/Lib/site-packages");
-        let python = root.join("uv-python/cpython-3.12.13-windows-x86_64-none/python.exe");
-        ensure!(
-            python.is_file() && packages.join("pdf2zh_next/desktop/server.py").is_file(),
-            "缺少锁定的翻译运行环境，请检查安装目录。"
-        );
-        let mut cmd = Command::new(python);
-        cmd.args(["-u", "-P", "-m", "pdf2zh_next.desktop.server"])
+        let service = root.join("pdf2zh.exe");
+        ensure!(service.is_file(), "找不到 pdf2zh.exe，请检查安装目录。");
+        let mut cmd = Command::new(service);
+        cmd.arg("serve")
             .kill_on_drop(true)
             .current_dir(home.join("work"))
             .creation_flags(CREATE_NO_WINDOW.0)
@@ -113,15 +101,6 @@ impl Server {
         fs::create_dir_all(home.join("work"))?;
         cmd.env("PDF2ZH_HOME", home)
             .env("PDF2ZH_LEGACY_ROOT", root)
-            .env(
-                "PDF2ZH_CONFIG_FILE",
-                home.join(".config/pdf2zh/config.v3.toml"),
-            )
-            .env("PYTHONPATH", packages)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("PYTHONNOUSERSITE", "1")
-            .env("PYTHONUTF8", "1")
-            .env("BABELDOC_ASSETS_UPSTREAM", "modelscope")
             .env("NO_PROXY", "127.0.0.1,localhost,::1");
         let mut child = cmd.spawn()?;
         let job = own_tree(&child)?;
@@ -316,18 +295,13 @@ impl Api {
         if !glossary {
             form = form.text("source_path", path.to_string_lossy().into_owned());
         }
-        self.read(
-            self.request(
-                Method::POST,
-                if glossary {
-                    "api/glossary"
-                } else {
-                    "api/files"
-                },
-            )
-            .multipart(form),
-        )
-        .await
+        let path = if glossary {
+            format!("api/glossary?offset=0&limit={}", crate::GLOSSARY_PAGE_SIZE)
+        } else {
+            "api/files".to_owned()
+        };
+        self.read(self.request(Method::POST, &path).multipart(form))
+            .await
     }
     pub async fn preview(&self, path: &str) -> Result<Value> {
         let mut res = self

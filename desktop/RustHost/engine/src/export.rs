@@ -2,7 +2,10 @@
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 
-fn transfer(mut src: impl Read, mut dest: Option<&mut dyn Write>) -> io::Result<(u64, [u8; 32])> {
+pub fn transfer(
+    mut src: impl Read,
+    mut dest: Option<&mut dyn Write>,
+) -> io::Result<(u64, [u8; 32])> {
     let mut digest = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     let mut size = 0;

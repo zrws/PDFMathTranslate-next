@@ -51,8 +51,8 @@ async fn batch() -> Result<()> {
     ensure!(!home.join("config").exists(), "test must use fresh data");
     let port: u16 = env::var("RUST_TEST_PORT")?.parse()?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-    let (out, replies) = std::sync::mpsc::channel();
-    let mut app = App::new(root, home.clone(), tx, Output { id: 0, tx: out });
+    let replies = Output::new(0);
+    let mut app = App::new(root, home.clone(), tx, replies.clone());
     app.start().await?;
     app.wait_for(&mut rx, |a| {
         a.state["assetsReady"] == true && a.state["syncState"] == "进度实时同步"
@@ -107,6 +107,44 @@ async fn batch() -> Result<()> {
     );
     assert_eq!(app.state["taskDirectory"], "");
     app.test_command("saveSettings").await?;
+    let info = app
+        .dispatch(req("readAdvanced", Value::Null))
+        .await?
+        .unwrap();
+    let options = |values: Value| {
+        req(
+            "saveAdvanced",
+            json!({
+                "channel":info["active_channel_id"],"revision":info["active_channel_revision"],"settings":values
+            }),
+        )
+    };
+    assert!(
+        app.dispatch(options(json!({"api_key":"unrelated"})))
+            .await
+            .is_err()
+    );
+    let mut stale = options(json!({"skip_clean":true}));
+    stale.data["revision"] = json!(0);
+    assert!(app.dispatch(stale).await.is_err());
+    app.dispatch(options(json!({
+        "min_text_length":11, "term_service":info["service"], "term_model":"test-a",
+        "term_base_url":format!("http://127.0.0.1:{port}/a/v1"), "term_api_key":"fixture-term",
+        "max_pages_per_part":33
+    })))
+    .await?;
+    let updated = app.advanced_settings().await?;
+    assert_eq!(updated["min_text_length"], 11);
+    assert_eq!(updated["max_pages_per_part"], 33);
+    assert_eq!(updated["term_api_key_set"], true);
+    assert!(!updated.to_string().contains("fixture-"));
+    assert!(!app.state.to_string().contains("fixture-"));
+    app.dispatch(options(json!({
+        "min_text_length":info["min_text_length"],"max_pages_per_part":info["max_pages_per_part"],
+        "term_service":"", "term_api_key":""
+    })))
+    .await?;
+    assert_eq!(app.advanced_settings().await?, info);
     app.set("useSourceDirectory", json!(true)).await?;
     app.set("mono", json!(false)).await?;
     let inputs: Vec<PathBuf> = serde_json::from_slice(&fs::read(sandbox.join("inputs.json"))?)?;
@@ -125,7 +163,7 @@ async fn batch() -> Result<()> {
         ))
         .await?;
         app.wait_for(&mut rx, |a| a.preview.is_none()).await?;
-        let r = replies.try_iter().last().unwrap();
+        let r = replies.take().pop_back().unwrap();
         assert_eq!(r["ok"], true, "{}", r["data"]);
         assert!(text(&r["data"]["image"]).starts_with("data:image/png;base64,"));
         assert_eq!(
@@ -218,9 +256,6 @@ async fn batch() -> Result<()> {
             .await?;
         }
         fs::write(sandbox.join("round.txt"), round.to_string())?;
-        if app.state["hasRustLayout"] == true {
-            app.set("rustLayout", json!(true)).await?;
-        }
         app.set("autoTerms", json!(true)).await?;
         app.set("useSourceDirectory", json!(false)).await?;
         let mut request = req("import", Value::Null);
@@ -301,9 +336,8 @@ async fn batch() -> Result<()> {
             assert!(path.is_file() && path.starts_with(sandbox.join("自定义译文")));
         }
     }
-    let preview = app.state["hasRustLayout"] == true;
-    if preview {
-        app.set("rustLayout", json!(true)).await?;
+    {
+        app.set("watermarkMode", json!("both")).await?;
         app.set("mono", json!(false)).await?;
         let mut request = req("import", Value::Null);
         request.file = Some(inputs[1].clone());
@@ -313,19 +347,50 @@ async fn batch() -> Result<()> {
         app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
         let task = &app.tasks.entries[0];
         assert_eq!(task["status"], "done", "{}", task["error"]);
-        assert_eq!(rows(&task["saved_paths"]).len(), 1);
+        assert_eq!(rows(&task["saved_paths"]).len(), 2);
         assert!(task["outputs"]["mono"].is_null());
-        assert!(text(&task["outputs"]["dual"]).contains(".no_watermark."));
+        assert!(task["outputs"]["dual"].is_string());
+        assert!(task["outputs"]["dual_no_watermark"].is_string());
+    }
+    {
+        let table = sandbox.join("查询测试.csv");
+        let mut contents = String::from("source,target\n");
+        for idx in 0..(2 * GLOSSARY_PAGE_SIZE) {
+            contents.push_str(&format!("source-{idx},目标{idx}\n"));
+        }
+        contents.push_str("../a#b?&%+,目标尾行\n");
+        fs::write(&table, contents)?;
+        let page = app.api()?.upload(&table, true).await?;
+        assert_eq!(rows(&page["rows"]).len(), GLOSSARY_PAGE_SIZE as usize);
+        app.dispatch(req(
+            "loadGlossary",
+            json!({"offset":2*GLOSSARY_PAGE_SIZE, "q":"目标"}),
+        ))
+        .await?;
+        assert_eq!(app.state["glossaryTotal"], 2 * GLOSSARY_PAGE_SIZE + 1);
+        let last = app.state["glossaryRows"][0].clone();
+        assert_eq!(last["source"], "../a#b?&%+");
+        let deletion = json!({"rowKey":last["rowKey"]});
+        app.dispatch(req("deleteGlossary", deletion.clone()))
+            .await?;
+        assert!(app.dispatch(req("deleteGlossary", deletion)).await.is_err());
+        assert_eq!(app.state["glossaryOffset"], GLOSSARY_PAGE_SIZE);
+        assert_eq!(app.state["glossaryTotal"], 2 * GLOSSARY_PAGE_SIZE);
+        assert_eq!(app.state["glossaryQuery"], "目标");
+        app.dispatch(req("loadGlossary", json!({"offset":0,"q":"目标尾行"})))
+            .await?;
+        assert_eq!(app.state["glossaryTotal"], 0);
+        assert!(rows(&app.state["glossaryRows"]).is_empty());
     }
     app.events.take().unwrap().abort();
     app.server.take().unwrap().stop().await;
     fs::write(
         sandbox.join("result.json"),
         serde_json::to_vec_pretty(&json!({
-            "rust_preview":preview,"tasks":6 + usize::from(preview),"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
-            "glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
+            "rust_native":true,"tasks":7,"intermediate_progress":progress,"initial_call_rows":count,"previews":2,
+            "glossary_search_and_delete":true,"glossary_reused_after_restart":true,"paper_elapsed_ms":elapsed,
             "channels_tested":2,"channel_reactivated":true,"settings_survived_restart":true,
-            "auto_saved_files":9 + usize::from(preview),"manual_exports":4,"document_groups":3,"source_and_custom_exports":13 + usize::from(preview)
+            "auto_saved_files":11,"manual_exports":4,"document_groups":3,"source_and_custom_exports":15
         }))?,
     )?;
     Ok(())

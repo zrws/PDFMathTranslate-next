@@ -1,4 +1,4 @@
-use crate::{rows, storage, tasks::by_id, text, window};
+use crate::{rows, storage, tasks::by_id, text, update::Release, window};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -11,7 +11,7 @@ fn choices(list: &[(&str, &str)]) -> Value {
     )
 }
 
-pub fn initial(home: &Path, stable: Option<&str>) -> Value {
+pub fn initial(home: &Path, release: &Release) -> Value {
     let languages = choices(&[
         ("auto", "自动检测"),
         ("en", "英语"),
@@ -36,25 +36,32 @@ pub fn initial(home: &Path, stable: Option<&str>) -> Value {
         "system" => "system",
         _ => "light",
     };
-    let version = stable
-        .map(|v| format!("版本 {v}"))
-        .unwrap_or_else(|| "Rust 开发预览 · 正式更新源已停用".to_string());
+    let version = match release {
+        Release::Preview => "Rust 开发预览 · 正式更新源已停用".to_owned(),
+        Release::Portable(v) => format!("便携版 {v}"),
+        Release::Installed(v) => format!("版本 {v}"),
+    };
     let mut s = json!({
         "host":"rust","ready":false,"assetsReady":false,"assetsState":"资源尚未检查","assetsProgress":0,
         "serviceState":"正在启动本机翻译服务…","syncState":"等待服务","notice":"导入 PDF，确认语言和保存目录后开始翻译。",
         "effectivePolicy":"生效值将在服务就绪后显示","versionDescription":version,"canSubmit":false,
         "importBusy":false,"submitLabel":"开始翻译","batchSummary":"","languageSummary":"","workSaveDestination":"",
+        "ocrReady":false,"watermarkMode":"watermarked","alternatePages":false,"translationFirst":false,
+        "selectedPagesOnly":false,"translateTables":true,"imageOcr":false,"plainText":false,"splitShortLines":false,
+        "ignoreCache":false,"primaryFont":"auto","customPrompt":"","poolSize":"",
+        "exportDualClean":false,"exportMonoClean":false,"hasDualClean":false,"hasMonoClean":false,
         "pages":"","allPages":true,"dual":true,"mono":true,"autoTerms":false,"saveDirectory":"","defaultDirectory":"","taskDirectory":"","useSourceDirectory":false,"defaultToSource":false,"savedToSource":false,
         "source":"en","target":"zh-CN","languages":languages,"targets":rows(&languages)[1..],
         "channels":[],"selectedChannel":null,"activeChannelName":"等待服务","activeModel":"","activeChannelId":"","channelGuides":{},
         "channelName":"","channelState":"","service":"","services":[],"baseUrl":"","model":"","detectedModels":[],"apiKeyState":"","clearChannelKey":false,"keyReset":0,
         "qps":"4","tiers":choices(&[("eco","节能"),("balanced","均衡（默认）"),("performance","性能")]),"tier":"balanced",
-        "autoCheckUpdates":true,"updateState":if stable.is_some(){"尚未检查更新"}else{"开发预览，正式更新源已停用"},
+        "autoCheckUpdates":true,"updateState":release.status(),"supportsUpdates":release.can_update(),
         "canDownloadUpdate":false,"canInstallUpdate":false,"dark":false,"reduceMotion":appearance["reduce_motion"]==true,"theme":theme,
         "themes":choices(&[("light","浅色"),("dark","深色"),("system","跟随系统")]),"selectedFile":null,"files":[],"tasks":[],
         "selectedTask":null,"summary":"","moreHistory":false,"exportDirectory":"","exportDestination":"","exportToSource":false,"exportDual":false,
         "exportMono":false,"exportGlossary":false,"hasSourceDirectory":false,"hasDualOutput":false,"hasMonoOutput":false,"hasGlossaryOutput":false,
-        "canExport":false,"canCancel":false,"canRetry":false,"dataDirectory":home,"glossaryRows":[]
+        "canExport":false,"canCancel":false,"canRetry":false,"dataDirectory":home,"glossaryRows":[],
+        "glossaryOffset":0, "glossaryTotal":0, "glossaryQuery":"", "glossaryPageSize":crate::GLOSSARY_PAGE_SIZE
     });
     derived(&mut s);
     s
@@ -101,7 +108,48 @@ pub fn destination(s: &Value) -> &Value {
 pub fn mode(v: &Value) -> &'static str {
     if v == true { "source" } else { "custom" }
 }
+const LAYOUT_FIELDS: &[(&str, &str)] = &[
+    ("alternatePages", "use_alternating_pages_dual"),
+    ("translationFirst", "dual_translate_first"),
+    ("selectedPagesOnly", "only_include_translated_page"),
+    ("translateTables", "translate_table_text"),
+    ("imageOcr", "auto_enable_ocr_workaround"),
+    ("plainText", "disable_rich_text_translate"),
+    ("splitShortLines", "split_short_lines"),
+    ("ignoreCache", "ignore_cache"),
+];
+
+pub fn layout(s: &Value, payload: &mut Value) {
+    for &(field, key) in LAYOUT_FIELDS {
+        payload[key] = s[field].clone();
+    }
+    payload["watermark_output_mode"] = s["watermarkMode"].clone();
+}
+
 pub fn settings(s: &mut Value, v: &Value) {
+    for &(field, key) in LAYOUT_FIELDS {
+        if v[key].is_boolean() {
+            s[field] = v[key].clone();
+        }
+    }
+    if matches!(
+        text(&v["watermark_output_mode"]),
+        "watermarked" | "no_watermark" | "both"
+    ) {
+        s["watermarkMode"] = v["watermark_output_mode"].clone();
+    }
+    s["customPrompt"] = json!(text(&v["custom_system_prompt"]));
+    s["poolSize"] = json!(
+        v["pool_max_workers"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    );
+    s["primaryFont"] = json!(match text(&v["primary_font_family"]) {
+        "" => "auto",
+        font => font,
+    });
+    s["catalogRevision"] = json!(s["catalogRevision"].as_u64().unwrap_or(0).wrapping_add(1));
     s["services"] = v["services"].clone();
     s["channelGuides"] = v["channel_guides"].clone();
     s["autoCheckUpdates"] = json!(v["auto_update"] != false);
@@ -146,6 +194,7 @@ pub fn assets(s: &mut Value, v: &Value) {
     let total = v["total_bytes"].as_f64().unwrap_or_default();
     let done = v["completed_bytes"].as_f64().unwrap_or_default();
     s["assetsReady"] = json!(v["state"] == "ready");
+    s["ocrReady"] = json!(v["ocr_ready"] == true);
     s["assetsState"] = json!(text(&v["message"]));
     s["assetsProgress"] = json!(if total > 0. {
         (done * 100. / total).clamp(0., 100.)
@@ -228,16 +277,33 @@ pub fn draft(s: &Value, key: &str) -> Value {
 }
 pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value) -> Result<()> {
     let limit = match name {
-        "dual" | "mono" | "autoTerms" | "rustLayout" | "allPages" | "useSourceDirectory"
-        | "defaultToSource" | "exportToSource" | "exportDual" | "exportMono" | "exportGlossary"
-        | "clearChannelKey" | "reduceMotion" | "autoCheckUpdates" => 0,
+        "dual" | "mono" | "autoTerms" | "exportDualClean" | "exportMonoClean" | "allPages"
+        | "useSourceDirectory" | "defaultToSource" | "exportToSource" | "exportDual"
+        | "exportMono" | "exportGlossary" | "clearChannelKey" | "reduceMotion"
+        | "autoCheckUpdates" => 0,
         "pages" => 4000,
         "channelName" => 80,
         "service" => 100,
         "model" => 256,
         "baseUrl" => 4096,
         "apiKey" => 8192,
-        "qps" => 8,
+        "qps" | "poolSize" => 8,
+        "customPrompt" => 16384,
+        "watermarkMode" => {
+            ensure!(
+                matches!(text(v), "watermarked" | "no_watermark" | "both"),
+                "请选择水印模式。"
+            );
+            16
+        }
+        "primaryFont" => {
+            ensure!(
+                matches!(text(v), "auto" | "sans-serif" | "serif" | "script"),
+                "请选择有效字体。"
+            );
+            16
+        }
+        _ if LAYOUT_FIELDS.iter().any(|&(field, _)| name == field) => 0,
         "taskDirectory" | "exportDirectory" | "saveDirectory" => 32767,
         "source" | "target" | "tier" | "theme" => {
             let list = match name {
@@ -307,7 +373,7 @@ mod tests {
     #[test]
     fn credentials_never_return_to_the_view() -> Result<()> {
         let home = std::env::temp_dir().join("pdfmathtranslate-test-state");
-        let mut s = initial(&home, None);
+        let mut s = initial(&home, &Release::Preview);
         let mut key = String::new();
         field(
             &mut s,
