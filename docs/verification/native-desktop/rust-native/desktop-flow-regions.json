@@ -1,0 +1,68 @@
+{
+  "python": {
+    "labels": true,
+    "equation_1": {
+      "same": true,
+      "reference_sha256": "23dc603176ba3254d828d9b446ec58d0f1bb8e417308f628adf5722fdc4f328c",
+      "download_sha256": "23dc603176ba3254d828d9b446ec58d0f1bb8e417308f628adf5722fdc4f328c"
+    },
+    "equation_2": {
+      "same": true,
+      "reference_sha256": "ad6bd7002c82bffc34f9be36558d28e99e2b0527eae7578de42656f8f601ebec",
+      "download_sha256": "ad6bd7002c82bffc34f9be36558d28e99e2b0527eae7578de42656f8f601ebec"
+    },
+    "equation_3": {
+      "same": true,
+      "reference_sha256": "6b447c573f68c97084f085235625dc881079fb95885a10843077d12d391ff10d",
+      "download_sha256": "6b447c573f68c97084f085235625dc881079fb95885a10843077d12d391ff10d"
+    },
+    "temperature_column": {
+      "same": false,
+      "reference_sha256": "692f6ed2e934173b30ecada121fa81cb2238fd44232663a103bcfbfce984174f",
+      "download_sha256": "55909174103a19f0b2e7e9dac1e250c91120e3ddc8cd0c26df9565d1e027cea9"
+    },
+    "readings_column": {
+      "same": true,
+      "reference_sha256": "d05537e2e855f05be0e21eff90a8745ec1a9e88fbf205753678561f00b768ae5",
+      "download_sha256": "d05537e2e855f05be0e21eff90a8745ec1a9e88fbf205753678561f00b768ae5"
+    },
+    "graph": {
+      "same": true,
+      "reference_sha256": "a7826b57c615ae0b73c0c6499787f00a3a32f89ec5bec8bd37dab8398133356f",
+      "download_sha256": "a7826b57c615ae0b73c0c6499787f00a3a32f89ec5bec8bd37dab8398133356f"
+    }
+  },
+  "rust": {
+    "labels": true,
+    "equation_1": {
+      "same": true,
+      "reference_sha256": "23dc603176ba3254d828d9b446ec58d0f1bb8e417308f628adf5722fdc4f328c",
+      "download_sha256": "23dc603176ba3254d828d9b446ec58d0f1bb8e417308f628adf5722fdc4f328c"
+    },
+    "equation_2": {
+      "same": true,
+      "reference_sha256": "ad6bd7002c82bffc34f9be36558d28e99e2b0527eae7578de42656f8f601ebec",
+      "download_sha256": "ad6bd7002c82bffc34f9be36558d28e99e2b0527eae7578de42656f8f601ebec"
+    },
+    "equation_3": {
+      "same": true,
+      "reference_sha256": "6b447c573f68c97084f085235625dc881079fb95885a10843077d12d391ff10d",
+      "download_sha256": "6b447c573f68c97084f085235625dc881079fb95885a10843077d12d391ff10d"
+    },
+    "temperature_column": {
+      "same": true,
+      "reference_sha256": "692f6ed2e934173b30ecada121fa81cb2238fd44232663a103bcfbfce984174f",
+      "download_sha256": "692f6ed2e934173b30ecada121fa81cb2238fd44232663a103bcfbfce984174f"
+    },
+    "readings_column": {
+      "same": true,
+      "reference_sha256": "d05537e2e855f05be0e21eff90a8745ec1a9e88fbf205753678561f00b768ae5",
+      "download_sha256": "d05537e2e855f05be0e21eff90a8745ec1a9e88fbf205753678561f00b768ae5"
+    },
+    "graph": {
+      "same": true,
+      "reference_sha256": "a7826b57c615ae0b73c0c6499787f00a3a32f89ec5bec8bd37dab8398133356f",
+      "download_sha256": "a7826b57c615ae0b73c0c6499787f00a3a32f89ec5bec8bd37dab8398133356f"
+    }
+  }
+}

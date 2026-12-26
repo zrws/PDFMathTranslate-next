@@ -18,7 +18,7 @@ h2{font-size:1.2rem;margin:0}
 label{display:inline-flex;align-items:center;border:1px solid #c6d0df;border-radius:24px;padding:7px 16px;background:white;cursor:pointer;line-height:1.35;min-height:40px;font-size:.95rem}
 input:checked+label{background:#123954;border-color:#123954;color:white}
 input:focus-visible+label{outline:3px solid #0e8dcb;outline-offset:2px}
-main:has(#m0:checked) section:not(.m0),main:has(#m1:checked) section:not(.m1),main:has(#m2:checked) section:not(.m2){display:none}
+main:has(#m0:checked) section:not(.m0),main:has(#m1:checked) section:not(.m1),main:has(#m2:checked) section:not(.m2),main:has(#m3:checked) section:not(.m3){display:none}
 article{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px 26px;margin-top:18px}
 article h3{font-size:1.15rem;margin:0}
 article>p,footer{font-size:.9rem}
@@ -38,19 +38,20 @@ footer h2{font-size:1rem}
 </style>
 <header><b>Σ</b>PDFMathTranslate · 本机测试</header>
 <h1>同一份论文，翻译需要多少内存？</h1>
-<p>原分支的 Python 文档流程与 Rust 原生流程逐份对照。选择统计范围，查看本地模型对总用量的影响。</p>
+<p>在相同输入下，比较原版 Python 和 Rust 的文档处理流程。选择统计范围，查看本地模型对总用量的影响。</p>
 <main>
 <div class="select" role="radiogroup" aria-label="统计范围">
 <input id="m0" name="scope" type="radio" checked><label for="m0">工作进程</label>
 <input id="m1" name="scope" type="radio"><label for="m1">含子进程</label>
 <input id="m2" name="scope" type="radio"><label for="m2">含子进程和翻译服务</label>
+<!-- desktop tab -->
 </div>
 <!-- measurements -->
 </main>
 <footer>
 <h2>读数说明</h2>
 <p>单位为 MiB，1 MiB 等于 1,048,576 字节。每个统计范围内的柱长按同一比例绘制。降幅按同一输入的原版实测值计算。各范围存在重叠，不能相加。</p>
-<p>每次测量都为一个文档新建工作进程和本地翻译服务。测试关闭引擎缓存和跨文档译文回放，核对输入摘要、资源档位、页数、中文覆盖、占位符及接口异常。分段与模型请求数量可能不同。</p>
+<p>论文测试为每份文档新建工作进程和本地翻译服务。测试关闭引擎缓存和跨文档译文回放，核对输入摘要、资源档位、页数、中文覆盖、占位符及接口异常。分段与模型请求数量可能不同。</p>
 <p>这些读数不包含桌面窗口、WebView2 或其他应用。实际用量取决于页内图片、OCR、字体、模型和运行环境。语义质量与公式还原需单独核对。</p>
 </footer>
 </html>

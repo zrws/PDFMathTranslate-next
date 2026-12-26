@@ -129,7 +129,79 @@ def show(report):
         )
 
 
-def html_report(report):
+def bar_pair(title, subhead, record, ceiling):
+    change = record["saving_percent"]
+    direction = "降低" if change > 0 else "增加" if change < 0 else "变化"
+    lines = [
+        (
+            f'<div class="case"><div><b>{escape(title)} <span>· {escape(subhead)}</span></b>'
+            f"<strong>{direction} {abs(change):.1f}%</strong></div>"
+        )
+    ]
+    for name in ("Python", "Rust"):
+        value = record[name.lower() + "_bytes"]
+        width = 100 * value / ceiling
+        lines.append(
+            f'<div class="bar">{name}<i aria-hidden="true"><b class="{name.lower()}" '
+            f'style="width:{width:.4f}%"></b></i><output>{mib(value)} MiB</output></div>'
+        )
+    return "".join(lines) + "</div>"
+
+
+def desktop_section(flow):
+    """One independent, paired Linux measurement from rust-desktop-flow.py."""
+    method = flow["method"]
+    if (
+        method["unit"] != "bytes"
+        or method["ignore_cache"] is not True
+        or method["policy"]["tier"] != "eco"
+        or "Linux" not in method["platform"]
+        or method["provider"]
+        != "loopback Ollama fixed translation, no provider credentials"
+        or not re.fullmatch(r"[0-9a-f]{64}", method["input_sha256"])
+    ):
+        raise ValueError("Unexpected desktop benchmark settings")
+    totals = {"pss": [], "rss": []}
+    counts = []
+    for key in ("python", "rust"):
+        run = flow[key]
+        fixture = run["fixture"]
+        if (
+            run["checked"]["saved_and_downloaded_sha256"] is not True
+            or run["checked"]["no_resident_children"] is not True
+            or run["checked"]["effective_policy"] is not True
+            or run["checked"]["frozen_options"] is not True
+            or fixture["errors"]
+            or fixture["disconnected"]
+            or fixture["unique_matches"] != positive(fixture, "reference_items")
+        ):
+            raise ValueError("Desktop output or settings were not verified")
+        counts.append(positive(run, "complete_samples"))
+        for metric, pair in totals.items():
+            peak = run["observed_tree_peak"][metric]
+            value = positive(peak, "bytes")
+            if sum(peak["components"].values()) != value:
+                raise ValueError(f"Invalid {metric} component sum")
+            pair.append(value)
+        if totals["pss"][-1] > totals["rss"][-1]:
+            raise ValueError("PSS cannot exceed RSS for the same samples")
+    scale = max(totals["rss"])
+    pss = bar_pair("分摊共享页", "PSS", comparison(*totals["pss"]), scale)
+    rss = bar_pair("按进程求和", "RSS", comparison(*totals["rss"]), scale)
+    return (
+        '<section class="m3"><h2>从导入到下载的后台内存</h2>'
+        "<p>Linux 桌面服务，节能档。两版处理同一页讲义，使用相同的固定中文译文。"
+        "统计控制服务及其子进程，包括预览、翻译和文件处理。浏览器、测试客户端和固定译文服务另计。</p>"
+        "<article><h3>后台进程树的采样峰值</h3>"
+        "<p>多个进程可能使用同一块内存。PSS 按比例分摊这些共享页，"
+        "更适合估算后台实际占用。直接相加各进程的 RSS 可能重复计入共享页。</p>"
+        f"{pss}{rss}</article><p>原版共 {counts[0]:,} 次有效采样，Rust 版共 {counts[1]:,} 次。"
+        "短时峰值可能漏采。两版均已检查原文与译文预览，自动保存和下载的文件内容一致。"
+        "本项使用独立样例，与其他选项中的论文数据分开统计。</p></section>"
+    )
+
+
+def html_report(report, flow=None):
     """Render inert, offline HTML. Escaped filenames are the only input strings."""
     sections = []
     metrics = [
@@ -171,24 +243,18 @@ def html_report(report):
                 continue
             sections.append(f"<article><h3>{heading}</h3><p>{detail}</p>")
             for row in group:
-                record = row[field]
-                change = record["saving_percent"]
-                direction = "降低" if change > 0 else "增加" if change < 0 else "变化"
                 sections.append(
-                    f'<div class="case"><div><b>{escape(row["input"])} <span>· {row["pages"]} 页</span></b>'
-                    f"<strong>{direction} {abs(change):.1f}%</strong></div>"
+                    bar_pair(row["input"], f"{row['pages']} 页", row[field], ceiling)
                 )
-                for name in ("Python", "Rust"):
-                    value = record[name.lower() + "_bytes"]
-                    width = 100 * value / ceiling
-                    sections.append(
-                        f'<div class="bar">{name}<i aria-hidden="true"><b class="{name.lower()}" '
-                        f'style="width:{width:.4f}%"></b></i><output>{mib(value)} MiB</output></div>'
-                    )
-                sections.append("</div>")
             sections.append("</article>")
         sections.append("</section>")
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
+    if flow is not None:
+        sections.append(desktop_section(flow))
+        template = template.replace(
+            "<!-- desktop tab -->",
+            '<input id="m3" name="scope" type="radio"><label for="m3">单页后台流程</label>',
+        )
     return template.replace("<!-- measurements -->", "\n".join(sections))
 
 
@@ -196,11 +262,18 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("runs", type=Path, nargs="+", help="A directory or results.json")
     cli.add_argument("--json", type=Path)
+    cli.add_argument(
+        "--desktop-flow",
+        type=Path,
+        help="Add a separate rust-desktop-flow.py result.json to the HTML report",
+    )
     cli.add_argument("--html", type=Path, help="Write a self-contained Chinese report")
     cli.add_argument(
         "--min-saving", type=float, help="Minimum per-document reduction in percent"
     )
     args = cli.parse_args()
+    if args.desktop_flow and not args.html:
+        cli.error("--desktop-flow requires --html")
     report = compare(rows(args.runs))
     show(report)
     if args.json:
@@ -208,8 +281,10 @@ if __name__ == "__main__":
             json.dump(report, f, ensure_ascii=False, indent=2)
             f.write("\n")
     if args.html:
+        flow = json.loads(args.desktop_flow.read_bytes()) if args.desktop_flow else None
+        html = html_report(report, flow)
         with args.html.open("x", encoding="utf-8") as f:
-            f.write(html_report(report))
+            f.write(html)
     if args.min_saving is not None:
         for item in report:
             for metric in ("worker_high_water_rss", "worker_peak_rss"):

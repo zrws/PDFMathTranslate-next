@@ -64,6 +64,7 @@ class Opus:
         hidden = self.enc.run(None, {"input_ids": x, "attention_mask": mask})[0]
         past = {key: np.zeros((1, 8, 0, 64), np.float32) for key in self.state}
         out = []
+        continuations = {}
         current = 65000
         for step in range(min(460, 3 * len(ids) + 12)):
             res = self.dec.run(
@@ -76,17 +77,23 @@ class Opus:
                     **past,
                 ),
             )
-            current = int(res[0][0, -1, :65000].argmax())
+            # Standard no_repeat_ngram_size=4. Mask repeated continuations
+            # before greedy selection so decoding can continue through EOS.
+            logits = res[0][0, -1, :65000]
+            prefix = tuple(out[-3:])
+            if banned := continuations.get(prefix):
+                logits[list(banned)] = -np.inf
+            current = int(logits.argmax())
             if current == 0:
                 break
-            out.append(self.rev.get(current, ""))
-            if len(out) > 12 and out[-4:] == out[-8:-4] == out[-12:-8]:
-                out = out[:-8]
-                break
+            if len(prefix) == 3:
+                continuations.setdefault(prefix, set()).add(current)
+            out.append(current)
             for k, v in zip(self.state, res[1:]):
                 if step == 0 or ".decoder." in k:
                     past[k] = v
-        return "".join(out).replace("▁", " ").replace("<unk>", "").strip()
+        decoded = "".join(self.rev.get(token, "") for token in out)
+        return decoded.replace("▁", " ").replace("<unk>", "").strip()
 
     def part(self, source):
         source = source.strip()

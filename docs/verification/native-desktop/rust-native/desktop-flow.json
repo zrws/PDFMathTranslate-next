@@ -1,0 +1,197 @@
+{
+  "scope": "Linux controller and descendants only. Single page, local fixed translations, both outputs.",
+  "rust_binary_sha256": "ab4fc09d42253f65693fea32b2714c85c914e88d030589e383a4f882637cae43",
+  "input_sha256": "49a960d8009743b9bc6cba9057c342d878b9c15146651d95dfe21be7aeea0009",
+  "reference_sha256": "b71524365944ca4eed8944be955d618133e530be9f539a4b34628e27f77996c8",
+  "legacy_base": "800c09e3c4d4e1eb3575c664082d8006030860c6",
+  "rss_caveat": "Forked shared mappings count in more than one process. Prefer PSS.",
+  "sampling_caveat": "Sequential /proc sampling can miss brief peaks. Inspect per-round intervals.",
+  "rounds": [
+    {
+      "order": [
+        "rust",
+        "python"
+      ],
+      "script_sha256": "5bc06fd30b509757d2dd8f2e9fed870e7e09a8152d6724e48e8110fe15ac8585",
+      "summary_sha256": "a47de2fb79f9372edeabbb484d5ff1778db0ab648bca6f1d9df51d45109a0720",
+      "python": {
+        "samples": 830,
+        "median_interval_ms": 306.0,
+        "p95_interval_ms": 1582.8,
+        "max_interval_ms": 3183.9,
+        "translated_document_samples": 597,
+        "helper_samples": 13,
+        "controller_hwm_mib": 59.938,
+        "worker_hwm_mib": 2431.324,
+        "observed_tree_peaks": {
+          "rss": {
+            "mib": 4850.312,
+            "sample": 774,
+            "scan_ms": 271.86,
+            "roles": [
+              "controller",
+              "worker_3",
+              "helper_4"
+            ],
+            "observations_at_least_98_pct": 10
+          },
+          "pss": {
+            "mib": 2550.572,
+            "sample": 774,
+            "scan_ms": 271.86,
+            "roles": [
+              "controller",
+              "worker_3",
+              "helper_4"
+            ],
+            "observations_at_least_98_pct": 5
+          }
+        },
+        "fixture_requests": 9,
+        "fixture_health_checks": 1,
+        "reference_items_matched": 17,
+        "exact_region_matches": 5
+      },
+      "rust": {
+        "samples": 120,
+        "median_interval_ms": 592.1,
+        "p95_interval_ms": 1305.1,
+        "max_interval_ms": 1707.0,
+        "translated_document_samples": 90,
+        "helper_samples": 0,
+        "controller_hwm_mib": 15.488,
+        "worker_hwm_mib": 268.047,
+        "observed_tree_peaks": {
+          "rss": {
+            "mib": 273.348,
+            "sample": 33,
+            "scan_ms": 311.289,
+            "roles": [
+              "controller",
+              "worker_2"
+            ],
+            "observations_at_least_98_pct": 1
+          },
+          "pss": {
+            "mib": 236.593,
+            "sample": 33,
+            "scan_ms": 311.289,
+            "roles": [
+              "controller",
+              "worker_2"
+            ],
+            "observations_at_least_98_pct": 1
+          }
+        },
+        "fixture_requests": 1,
+        "fixture_health_checks": 0,
+        "reference_items_matched": 17,
+        "exact_region_matches": 6
+      },
+      "reduction_percent": {
+        "controller_hwm_bytes": 74.16,
+        "worker_hwm_bytes": 88.98,
+        "observed_tree_rss_peak_bytes": 94.36,
+        "observed_tree_pss_peak_bytes": 90.72,
+        "observed_controller_worker_rss_peak_bytes": 89.02
+      }
+    },
+    {
+      "order": [
+        "python",
+        "rust"
+      ],
+      "script_sha256": "15dd1de8c8c50873722ba892a311c686fee31fb36278fdb774735128ae91de57",
+      "summary_sha256": "6d9ca8822a49512f148d7e006c1f40010f9f94c7cd3ef148e1a933d28fe0639f",
+      "python": {
+        "samples": 2827,
+        "median_interval_ms": 54.5,
+        "p95_interval_ms": 777.9,
+        "max_interval_ms": 5164.4,
+        "translated_document_samples": 1432,
+        "helper_samples": 23,
+        "controller_hwm_mib": 59.844,
+        "worker_hwm_mib": 2434.578,
+        "observed_tree_peaks": {
+          "rss": {
+            "mib": 4849.914,
+            "sample": 2267,
+            "scan_ms": 252.09,
+            "roles": [
+              "controller",
+              "worker_3",
+              "helper_4"
+            ],
+            "observations_at_least_98_pct": 23
+          },
+          "pss": {
+            "mib": 2552.259,
+            "sample": 2267,
+            "scan_ms": 252.09,
+            "roles": [
+              "controller",
+              "worker_3",
+              "helper_4"
+            ],
+            "observations_at_least_98_pct": 10
+          }
+        },
+        "fixture_requests": 9,
+        "fixture_health_checks": 1,
+        "reference_items_matched": 17,
+        "exact_region_matches": 5
+      },
+      "rust": {
+        "samples": 534,
+        "median_interval_ms": 55.7,
+        "p95_interval_ms": 1152.4,
+        "max_interval_ms": 1997.5,
+        "translated_document_samples": 141,
+        "helper_samples": 0,
+        "controller_hwm_mib": 15.641,
+        "worker_hwm_mib": 268.035,
+        "observed_tree_peaks": {
+          "rss": {
+            "mib": 269.602,
+            "sample": 406,
+            "scan_ms": 675.816,
+            "roles": [
+              "controller",
+              "worker_3"
+            ],
+            "observations_at_least_98_pct": 3
+          },
+          "pss": {
+            "mib": 235.138,
+            "sample": 406,
+            "scan_ms": 675.816,
+            "roles": [
+              "controller",
+              "worker_3"
+            ],
+            "observations_at_least_98_pct": 3
+          }
+        },
+        "fixture_requests": 1,
+        "fixture_health_checks": 0,
+        "reference_items_matched": 17,
+        "exact_region_matches": 6
+      },
+      "reduction_percent": {
+        "controller_hwm_bytes": 73.86,
+        "worker_hwm_bytes": 88.99,
+        "observed_tree_rss_peak_bytes": 94.44,
+        "observed_tree_pss_peak_bytes": 90.79,
+        "observed_controller_worker_rss_peak_bytes": 89.19
+      }
+    }
+  ],
+  "rss_percent_range": [
+    94.36,
+    94.44
+  ],
+  "pss_percent_range": [
+    90.72,
+    90.79
+  ]
+}
