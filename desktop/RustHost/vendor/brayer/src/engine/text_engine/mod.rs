@@ -3,6 +3,7 @@
 //! [POS]: module root for `text_engine/` holding shared constants, Unicode tables, geometry helpers, domain structs, and `PageText`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
+mod compact;
 mod font_rule;
 mod inline_math;
 mod decorations;
@@ -67,7 +68,7 @@ use crate::ttf::{FontFace, FontRegistry};
 // ============================================================================
 
 /// Bump whenever identical inputs would yield different outputs; part of the chunk cache key.
-pub const VERSION: u32 = 39;
+pub const VERSION: u32 = 40;
 
 /// Progress stages and weights for text-page chunks (matching `text_engine._STAGES`).
 pub const STAGES: &[(&str, f64)] = &[
@@ -713,6 +714,9 @@ impl Span {
 
 #[derive(Debug, Clone)]
 struct Region {
+    /// A private scratch page containing only this formula's original
+    /// glyphs. None retains the shared full-graphics fallback.
+    stamp_source: Option<ObjectId>,
     rect: Rect,
     baseline: f32,
     size: f32,
@@ -784,6 +788,7 @@ impl Region {
         rect[1] = rect[1].max(min_top);
         rect[3] = rect[3].min(max_bottom);
         Region {
+            stamp_source: None,
             rect,
             baseline: base,
             size: main.size,

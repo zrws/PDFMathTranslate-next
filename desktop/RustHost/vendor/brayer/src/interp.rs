@@ -56,6 +56,9 @@ struct State {
     /// False inside complex clips, masks or blend groups where a colored
     /// rectangle need not obscure all earlier text.
     simple_fill: bool,
+    /// A formula can be stamped without copying PDF effects such as
+    /// transfer functions or an optional-content group on a nested Form.
+    plain_stamp: bool,
     /// A glyph-outline clipping path applied by ET. Like other graphics
     /// state, this survives BT/ET and is restored by Q or a Form return.
     in_text_clip: bool,
@@ -117,6 +120,9 @@ pub struct Glyph {
     pub extra: Vec<u32>,
     /// raw character code from the content stream
     pub raw_code: u32,
+    /// Original big-endian character code length for a plain, opaque
+    /// grayscale fill. Zero means the full graphics state must be retained.
+    pub(crate) stamp_code_len: u8,
     /// glyph ID in the font face (0 for `.notdef` when `gid_known` is true)
     pub gid: u32,
     /// true when `gid` was resolved against an embedded font face or a composite Type0 CID font
@@ -366,6 +372,7 @@ pub struct Tracer<'a> {
     /// when true, apply the page's `/Rotate` transform (otherwise unrotated, matching PyMuPDF reads)
     bake_rotation: bool,
     include_annotations: bool,
+    stamp_codes: bool,
 }
 
 type Resources<'a> = Vec<&'a Dictionary>;
@@ -406,6 +413,7 @@ impl<'a> Tracer<'a> {
             want_gids: false,
             bake_rotation: false,
             include_annotations: true,
+            stamp_codes: false,
         }
     }
 
@@ -413,6 +421,12 @@ impl<'a> Tracer<'a> {
     /// Skipping them here also matches the redaction trace exactly.
     pub(crate) fn for_translation(doc: &'a Document) -> Self {
         Self { include_annotations: false, ..Self::new(doc) }
+    }
+
+    /// Only the isolated formula pad needs to inspect graphics operators
+    /// for suitability for compact, per-formula copying.
+    pub(crate) fn for_stamps(doc: &'a Document) -> Self {
+        Self { stamp_codes: true, ..Self::for_translation(doc) }
     }
 
     pub fn dropping(mut self, drop: HashSet<usize>) -> Self {
@@ -544,6 +558,7 @@ impl<'a> Tracer<'a> {
             ctm: to_page,
             scissor: geom::INFINITE,
             simple_fill: true,
+            plain_stamp: self.stamp_codes,
             in_text_clip: false,
             font: None,
             font_id: None,
@@ -667,6 +682,7 @@ impl<'a> Tracer<'a> {
                 ctm,
                 scissor,
                 simple_fill: false,
+                plain_stamp: false,
                 in_text_clip: false,
                 font: None,
                 font_id: None,
@@ -814,6 +830,9 @@ impl<'a> Tracer<'a> {
         let mut replacements = Vec::new();
         let mut pending_text_clip = false;
         let mut state = start;
+        if state.plain_stamp {
+            state.plain_stamp = color::resource(self.doc, resources, b"ColorSpace", b"DefaultGray").is_none();
+        }
         let mut stack: Vec<State> = Vec::new();
         let mut overflow_q: usize = 0;
         let mut tm = IDENTITY;
@@ -937,6 +956,9 @@ impl<'a> Tracer<'a> {
                 "K" => state.stroke = Paint { space: Space::Cmyk, color: (0..4).map(n).collect(), alpha: state.stroke.alpha, pattern: None },
                 "cs" | "CS" => {
                     if let Some(Arg::Name(name)) = args.first() {
+                        if operation.name == "cs" && name != b"DeviceGray" {
+                            state.plain_stamp = false;
+                        }
                         let space = match color::resource(self.doc, resources, b"ColorSpace", name) {
                             Some(found) => Space::of(self.doc, found),
                             None => Space::of(self.doc, &Object::Name(name.clone())),
@@ -958,6 +980,10 @@ impl<'a> Tracer<'a> {
                     if let Some(Arg::Name(name)) = args.first() {
                         if let Some(Object::Dictionary(graphics)) = color::resource(self.doc, resources, b"ExtGState", name) {
                             state.simple_fill &= crate::occlusion::simple_state(graphics);
+                            state.plain_stamp = state.plain_stamp && graphics.iter().all(|(key, _)| matches!(key,
+                                b"Type" | b"BM" | b"SMask" | b"OP" | b"op" | b"OPM" |
+                                b"ca" | b"CA" | b"LW" | b"LC" | b"LJ" | b"ML" | b"D"
+                            ));
                             let val_f32 = |key: &[u8]| graphics.get(key).ok().and_then(|o| self.doc.dereference(o).ok()).and_then(|(_, o)| o.as_float().ok());
                             if let Some(ca) = val_f32(b"ca") {
                                 state.fill.alpha = ca;
@@ -987,6 +1013,8 @@ impl<'a> Tracer<'a> {
                                     state.stroke_state.dash_phase = phase;
                                 }
                             }
+                        } else {
+                            state.plain_stamp = false;
                         }
                     }
                 }
@@ -1511,6 +1539,7 @@ impl<'a> Tracer<'a> {
         };
         let mut state = state.clone();
         state.ctm = then(&matrix, &state.ctm);
+        state.plain_stamp = state.plain_stamp && !stream.dict.has(b"OC");
         state.simple_fill &= !stream.dict.has(b"Group") && crate::occlusion::aligned(&state.ctm);
         // a form clips to its box
         if let Some(Object::Array(b)) = stream.dict.get(b"BBox").ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o) {
@@ -1626,7 +1655,17 @@ impl<'a> Tracer<'a> {
                     vertical_advance,
                     code: sequence[0],
                     extra: sequence[1..].to_vec(),
-                    raw_code: code,
+                    raw_code: raw,
+                    stamp_code_len: if state.simple_fill && state.plain_stamp
+                        && state.render == 0 && state.fill.space == Space::Gray
+                        && state.fill.alpha == 1.0 && state.fill.pattern.is_none()
+                        && state.fill.color.as_slice() == [0.0] && chunk.len() <= 4
+                        && self.mc_stack.is_empty() && !state.in_text_clip
+                    {
+                        chunk.len() as u8
+                    } else {
+                        0
+                    },
                     gid,
                     gid_known,
                     x: f64::from(place[4]),

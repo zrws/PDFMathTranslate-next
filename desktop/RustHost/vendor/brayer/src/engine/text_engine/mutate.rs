@@ -170,6 +170,7 @@ pub(super) fn redact_page(
         let glyph = text.ink_of_parts(info.bbox, info.origin, key);
         if !covered(key, glyph) {
             taken.push(Region {
+                stamp_source: None,
                 rect: clip_ink(glyph),
                 baseline: (key.1 as f32) / 10.0,
                 size: info.size,
@@ -353,7 +354,11 @@ pub(super) fn isolate_page(
         ImagePolicy::RemoveAll,
         GraphicsPolicy::RemoveIfCovered(vec![text.rect]),
     )?;
-    redraw_drawings(doc, page_id, &rules, &mask_rules)?;
+    if text.trace.glyphs.len() > compact::MAX_GLYPHS
+        || !compact::prepare(doc, page_id, regions, &rules, &mask_rules)?
+    {
+        redraw_drawings(doc, page_id, &rules, &mask_rules)?;
+    }
     Ok(())
 }
 

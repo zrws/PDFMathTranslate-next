@@ -731,7 +731,7 @@ impl Pen {
                                 stamp_page_id,
                                 stamp,
                                 pad,
-                                pad_page_id,
+                                regions[&ch].stamp_source.unwrap_or(pad_page_id),
                                 Some(clip),
                                 true,
                             )?;
@@ -1432,6 +1432,7 @@ mod shaping_tests {
         };
         let mut p = TextParagraph::new(vec![line], rect, false);
         p.placeholders.push(Placeholder::Region(Region {
+            stamp_source: None,
             rect: [45., 4., 77., 26.],
             baseline: 21.,
             size: 16.,

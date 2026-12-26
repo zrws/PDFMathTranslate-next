@@ -287,7 +287,8 @@ impl TextChunkDriver {
             )?);
         }
 
-        // Isolate EVERY pad page before stamping ANY formula so one Form XObject is cached per pad page.
+        // Finish creating all compact formula pages before the grafter
+        // records the source epoch. Fonts remain shared across the batch.
         for page_idx in 0..total_pages {
             let drawn_set: HashSet<usize> = drawn_indices[page_idx].iter().copied().collect();
             let mut regions: Vec<&mut Region> = Vec::new();
@@ -394,7 +395,7 @@ impl TextChunkDriver {
                         stamp_pid,
                         region.rect,
                         &pad,
-                        pad_page_ids[index],
+                        region.stamp_source.unwrap_or(pad_page_ids[index]),
                         Some(region.rect),
                         true,
                     )?;
