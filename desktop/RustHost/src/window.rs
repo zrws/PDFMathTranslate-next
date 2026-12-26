@@ -405,6 +405,18 @@ fn configure(
     Ok(())
 }
 
+// Older runtimes may create a controller successfully and then fail a
+// required interface query in configure(). Never bypass a security setting.
+fn webview_error(cause: impl Into<anyhow::Error>) -> anyhow::Error {
+    cause.into().context(concat!(
+        "无法启动桌面窗口。请确认数据目录可写，并安装、更新或修复 ",
+        "Microsoft Edge WebView2 Runtime（123.0.2420.47 或更新版本）。\n",
+        "https://developer.microsoft.com/microsoft-edge/webview2/\n\n",
+        "也可关闭此提示，在程序目录打开 PowerShell，运行以下命令，再用浏览器打开终端显示的本机地址。\n",
+        r".\pdf2zh.exe --gui --server-port 0 --ui-lang zh"
+    ))
+}
+
 fn attach(
     parent: HWND,
     profile: &Path,
@@ -646,17 +658,16 @@ pub fn run() -> Result<()> {
         )?;
         let color = 0xfffffffeu32;
         let _ = DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, (&color as *const u32).cast(), 4);
-        let (env, controller) = attach(window, &home.join("easyui-webview")).map_err(|_| {
-            anyhow::anyhow!("无法加载 WebView2，请安装或修复 Microsoft Edge WebView2 Runtime。")
-        })?;
+        let (env, controller) =
+            attach(window, &home.join("easyui-webview")).map_err(webview_error)?;
         CONTROLLER.set(Some(controller.clone()));
         resize(window);
-        controller.SetIsVisible(true)?;
-        let view = controller.CoreWebView2()?;
+        controller.SetIsVisible(true).map_err(webview_error)?;
+        let view = controller.CoreWebView2().map_err(webview_error)?;
         let (tx, rx) = tokio::sync::mpsc::channel(512);
         let updates = Output::new(window.0 as usize);
         let output = updates.clone();
-        configure(window, &view, env, tx.clone())?;
+        configure(window, &view, env, tx.clone()).map_err(webview_error)?;
         let (shutdown, stop) = tokio::sync::oneshot::channel();
         let worker = std::thread::spawn(move || {
             // ShellExecute and SHOpenFolderAndSelectItems run on the dispatcher thread.
@@ -726,6 +737,19 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webview_failures_explain_repair_and_local_browser_startup() {
+        for cause in ["E_NOINTERFACE", r"C:\Users\private\easyui-webview"] {
+            let error = super::webview_error(anyhow::Error::msg(cause));
+            let message = error.to_string();
+            assert!(message.contains("WebView2 Runtime（123.0.2420.47"));
+            assert!(message.contains("https://developer.microsoft.com/microsoft-edge/webview2/"));
+            assert!(message.ends_with(r".\pdf2zh.exe --gui --server-port 0 --ui-lang zh"));
+            assert!(!message.contains("--share") && !message.contains(cause));
+            assert_eq!(error.root_cause().to_string(), cause);
+        }
+    }
+
     #[test]
     fn hidden_previews_stop_even_if_a_frame_is_already_queued() {
         use super::*;

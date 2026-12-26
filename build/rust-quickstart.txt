@@ -4,9 +4,11 @@ PDFMathTranslate-next · Rust 版
 Windows x64
   解压整个便携包，双击 PDFMathTranslate.exe。
   桌面窗口需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。
-  若包内未附 VC++ 运行库，请安装 Microsoft Visual C++ x64 运行库再开始翻译。
+  官方下载 https://developer.microsoft.com/microsoft-edge/webview2/
+  本地排版和 OCR 需要 Microsoft Visual C++ x64 运行库，浏览器模式也需要。
+  若包内未附该运行库，请先安装。
   官方安装程序 https://aka.ms/vs/17/release/vc_redist.x64.exe
-  也可在本目录打开 PowerShell，运行下方命令，使用系统浏览器。
+  没有 WebView2 时，可在本目录打开 PowerShell，运行下方命令使用系统浏览器。
   .\pdf2zh.exe --gui --server-port 0 --ui-lang zh
 
 Linux x64
@@ -46,8 +48,9 @@ Linux x64
   源码根目录的《使用说明.md》介绍命令行、多文件处理及迁移方法。
 
 English
-  Windows users can run PDFMathTranslate.exe with Microsoft Edge WebView2.
-  Install the Microsoft Visual C++ x64 runtime if it is not bundled.
+  PDFMathTranslate.exe requires Microsoft Edge WebView2 Runtime 123.0.2420.47 or later.
+  The browser interface works without WebView2. Both interfaces use the Microsoft
+  Visual C++ x64 runtime for local page layout and OCR. Install it if it is not bundled.
   To use the browser interface, run pdf2zh.exe --gui --server-port 0 on
   Windows or ./pdf2zh --gui --server-port 0 on Linux. Open the printed local
   URL and stop the server with Ctrl+C. Configure a translation provider and

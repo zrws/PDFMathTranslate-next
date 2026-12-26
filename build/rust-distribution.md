@@ -1,8 +1,10 @@
 # Rust 版构建与打包
 
-这些命令从仓库根目录执行。Windows x64 包含内嵌工作台的 PDFMathTranslate.exe、同目录的 pdf2zh.exe 和原生动态库。Linux x64 包含 pdf2zh 和 Linux 版 ONNX Runtime。运行程序无需 Python、.NET、Node.js 或额外的 Brayer 仓库。Windows 需要系统 WebView2 Runtime 123.0.2420.47 或更新版本。Linux 需要兼容构建机的 glibc、libstdc++、OpenSSL 和系统证书。
+这些命令从仓库根目录执行。Windows x64 包含内嵌工作台的 PDFMathTranslate.exe、同目录的 pdf2zh.exe 和原生动态库。Linux x64 包含 pdf2zh 和 Linux 版 ONNX Runtime。运行程序无需 Python、.NET、Node.js 或额外的 Brayer 仓库。Linux 需要兼容构建机的 glibc、libstdc++、OpenSSL 和系统证书。
 
 ## Windows x64
+
+Windows 安装程序和桌面窗口要求 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 123.0.2420.47 或更新版本。已解压的便携包可用 `.\pdf2zh.exe --gui --server-port 0 --ui-lang zh` 启动本机浏览器界面，该方式无需 WebView2。两种界面的本地排版和 OCR 都依赖 Microsoft Visual C++ x64 运行库。
 
 使用独立的 PowerShell 7.4 或更新版本进程。准备 Git、Node/npm、rustup、LLVM-MinGW 的 windres、dlltool 和 C 编译器，确保这些工具位于 PATH 中。构建脚本使用 Python 3.11 或更新版本的标准库处理哈希、离线资源和软件许可。安装器向导使用 Inno Setup 6.7.0 引入的 `hidebevels` 样式，制作安装包请用 6.7.0 或更新版本。
 
