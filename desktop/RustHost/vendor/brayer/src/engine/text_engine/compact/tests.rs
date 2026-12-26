@@ -93,7 +93,7 @@ fn two_formulas_in_one_paragraph_are_searchable_once() {
     // Like Poppler, a raw glyph trace sees text outside the placement clip.
     assert_eq!(chars(&stamp(&doc, page, &pair)), "x+1y+2x+1y+2");
     let [left, right] = &mut pair;
-    assert!(prepare(&mut doc, page, &mut [left, right], &[], &[]).unwrap());
+    assert!(prepare(&mut doc, page, &mut [left, right], &[], &[], |_| None).unwrap());
     assert_ne!(left.stamp_source, right.stamp_source);
     let trace = stamp(&doc, page, &pair);
     assert_eq!(chars(&trace), "x+1y+2");
@@ -137,7 +137,7 @@ fn crop_rotation_nested_form_rise_and_shear_keep_original_coordinates() {
         ));
     }
     let [a, b] = &mut pair;
-    assert!(prepare(&mut doc, page, &mut [a, b], &[], &[]).unwrap());
+    assert!(prepare(&mut doc, page, &mut [a, b], &[], &[], |_| None).unwrap());
     for (r, want) in pair.iter().zip(&source.glyphs) {
         let out = Tracer::for_translation(&doc).page(r.stamp_source.unwrap());
         assert_eq!(out.size, source.size);
@@ -190,7 +190,7 @@ fn composite_stamp_reuses_encoded_bytes_not_unicode_or_cid() {
     doc.get_dictionary_mut(page).unwrap().set("Resources", res);
     let mut pair = pair();
     let [a, b] = &mut pair;
-    assert!(prepare(&mut doc, page, &mut [a, b], &[], &[]).unwrap());
+    assert!(prepare(&mut doc, page, &mut [a, b], &[], &[], |_| None).unwrap());
     for (r, code) in pair.iter().zip(["<0010>", "<01A0>"]) {
         let stream = doc.get_page_content(r.stamp_source.unwrap());
         assert!(String::from_utf8(stream).unwrap().contains(code));
@@ -206,7 +206,17 @@ fn stroke_and_image_mask_rules_stay_in_their_respective_stamps() {
     let paths = crate::draw::drawings(&trace.events, [0., 0., 220., 140.]);
     let mask = ([118., 66., 138., 66.4], [0.2, 0.3, 0.5], 0.8);
     let [mut a, mut b] = pair();
-    assert!(prepare(&mut doc, page, &mut [&mut a, &mut b], &[&paths[0]], &[mask]).unwrap());
+    assert!(
+        prepare(
+            &mut doc,
+            page,
+            &mut [&mut a, &mut b],
+            &[&paths[0]],
+            &[mask],
+            |_| None
+        )
+        .unwrap()
+    );
     let drawings = |r: &Region| {
         let trace = Tracer::for_translation(&doc).page(r.stamp_source.unwrap());
         assert_eq!(trace.glyphs.len(), 1);
@@ -241,11 +251,83 @@ fn reject_unsafe_effects_before_creating_any_stamp() {
         let old = doc.get_page_content(page);
         let [mut a, mut b] = pair();
         assert!(
-            !prepare(&mut doc, page, &mut [&mut a, &mut b], &[], &[]).unwrap(),
+            !prepare(&mut doc, page, &mut [&mut a, &mut b], &[], &[], |_| None).unwrap(),
             "{op}"
         );
         assert_eq!(doc.get_pages().len(), 1);
         assert_eq!(doc.get_page_content(page), old);
         assert_eq!((a.stamp_source, b.stamp_source), (None, None));
     }
+}
+
+#[test]
+fn private_fraction_recovers_numerator_without_repeating_the_line_above() {
+    // Emulate a detached numerator that was deliberately retained on the
+    // stripped page. The line above overlaps the recovered vertical strip.
+    let (mut doc, page) = sample(b"BT /F 7 Tf 20 90 Td (A) Tj 0 -10 Td (B) Tj 0 13 Td (Z) Tj ET");
+    let mut pair = [region([15., 48., 48., 63.]), region([15., 39., 48., 47.8])];
+    let [a, z] = &mut pair;
+    a.at.push((200, 600, 'B'));
+    z.at.push((200, 470, 'Z'));
+    let kept = |key| match key {
+        (200, 500, 'A') => Some([20., 45., 25., 50.]),
+        (200, 600, 'B') => Some([20., 55., 25., 60.]),
+        (200, 470, 'Z') => Some([20., 42., 25., 47.]),
+        _ => None,
+    };
+    let bar = ([18., 52., 38., 52.5], [0.; 3], 1.);
+    assert!(prepare(&mut doc, page, &mut [a, z], &[], &[bar], kept).unwrap());
+    assert!(a.rect[1] <= 44.8 && a.rect[1] > 43.);
+    assert_eq!((a.rect[0], a.rect[2], a.rect[3]), (15., 48., 63.));
+    assert_ne!(a.stamp_source, z.stamp_source);
+    let rendered = stamp(&doc, page, &pair);
+    assert_eq!(chars(&rendered), "ABZ");
+    assert!(rendered.glyphs[0].scissor[1] <= 45.);
+    assert!((rendered.glyphs[0].y - 50.).abs() < 0.001);
+}
+
+#[test]
+fn private_clip_never_uncovers_unowned_glyphs_or_extends_shared_rules() {
+    for crossing in [false, true] {
+        let (mut doc, page) = sample(b"BT /F 7 Tf 20 90 Td (A) Tj 8 0 Td (P) Tj 90 0 Td (Z) Tj ET");
+        let clip = [15., 48., 48., 63.];
+        let [mut a, mut z] = [region(clip), region([110., 39., 150., 65.])];
+        let kept = |key| match key {
+            (200, 500, 'A') => Some([20., 45., 25., 50.]),
+            (280, 500, 'P') if crossing => Some([28., 45., 33., 50.]),
+            (1180, 500, 'Z') => Some([118., 45., 123., 50.]),
+            _ => None,
+        };
+        let bar = ([10., 52., 38., 52.5], [0.; 3], 1.);
+        let bars = if crossing {
+            std::slice::from_ref(&bar)
+        } else {
+            &[]
+        };
+        assert!(prepare(&mut doc, page, &mut [&mut a, &mut z], &[], bars, kept).unwrap());
+        assert_eq!(a.rect, clip);
+    }
+}
+
+#[test]
+fn math_italic_overhang_uses_only_trailing_padding() {
+    let (doc, page) = sample(b"BT /F 10 Tf 20 90 Td (M) Tj ET");
+    let mut trace = Tracer::for_stamps(&doc).page(page);
+    let g = &mut trace.glyphs[0];
+    g.font = "SUBSET+CMMI10".to_owned();
+    let clip = region([19.7, 42., 28.3, 52.]);
+    let ink = |_| Some([20., 43., 28., 50.]);
+    let font_id = g.font_id.unwrap();
+    let bounds = private_clip(&clip, &[(&*g, font_id)], &ink);
+    assert!((29.0..=29.31).contains(&bounds[2]));
+    assert_eq!((bounds[0], bounds[1], bounds[3]), (19.7, 42., 52.));
+    // The visible ink of a 12 pt capital P can overhang its advance
+    // by more than 10 percent of its 8.76 pt high ink box.
+    let cap = region([19.7, 41.54, 27.84, 50.3]);
+    g.matrix[0] = 11.955;
+    g.matrix[3] = -11.955;
+    let visible = private_clip(&cap, &[(&*g, font_id)], &|_| Some([20., 41.84, 27.54, 50.]));
+    assert!((1.08..=1.20).contains(&(visible[2] - cap.rect[2])));
+    g.matrix[1] = 0.1;
+    assert_eq!(private_clip(&clip, &[(&*g, font_id)], &ink), clip.rect);
 }

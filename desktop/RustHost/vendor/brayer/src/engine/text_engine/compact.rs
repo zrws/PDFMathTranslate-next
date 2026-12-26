@@ -23,6 +23,7 @@ pub(super) fn prepare(
     regions: &mut [&mut Region],
     rules: &[&Drawing],
     masks: &[MaskRule],
+    kept_ink: impl Fn(GlyphKey) -> Option<Rect>,
 ) -> Result<bool, BridgeError> {
     if !(2..=1024).contains(&regions.len())
         || regions.iter().any(|r| !is_valid_finite_rect(r.rect))
@@ -47,6 +48,7 @@ pub(super) fn prepare(
         let mut fonts = Dictionary::new();
         let mut text = String::new();
         let mut active = None;
+        let paint = private_clip(region, &group, &kept_ink);
         for (glyph, font) in group {
             let state = (glyph.ctm, glyph.scissor);
             if active != Some(state) || glyph.new_object {
@@ -79,9 +81,83 @@ pub(super) fn prepare(
             .filter(|(r, _, _)| rect_intersects(*r, region.rect))
             .collect();
         redraw_drawings(doc, id, &paths, &bars)?;
+        // A shared rule may cross a clip edge. Never reveal a longer part
+        // of that rule or bring a neighbouring drawing into this stamp.
+        if paths
+            .iter()
+            .all(|p| rect_contains_rect(region.rect, drawing_bound(p)))
+            && bars.iter().all(|b| rect_contains_rect(region.rect, b.0))
+        {
+            region.rect = paint;
+        }
         region.stamp_source = Some(id);
     }
     Ok(true)
+}
+
+/// The original clip protects a shared page, so it can trim an owned
+/// numerator or superscript. Once the glyphs have been partitioned, recover
+/// just their ink. Keep x0 fixed: the typesetter anchors the stamp there.
+fn private_clip(
+    region: &Region,
+    group: &[(&Glyph, ObjectId)],
+    kept_ink: &impl Fn(GlyphKey) -> Option<Rect>,
+) -> Rect {
+    let clip = region.rect;
+    let mut paint = clip;
+    for &(g, _) in group {
+        if g.blank {
+            continue;
+        }
+        let x = round_tenth_i32(g.x as f32);
+        let y = round_tenth_i32(g.y as f32);
+        let Some(mut ink) = std::iter::once(&g.code)
+            .chain(&g.extra)
+            .find_map(|&c| kept_ink((x, y, char::from_u32(c)?)))
+        else {
+            // A geometric fallback can own a glyph without an exact source
+            // match. Do not open the clip around any such uncertain content.
+            return clip;
+        };
+        let [a, b, c, d, _, _] = g.matrix;
+        if b != 0.0 || c != 0.0 || a <= 0.0 || d >= 0.0 || !is_valid_finite_rect(ink) {
+            return clip;
+        }
+        // Limit growth by the old box too. A wildly scaled or malformed
+        // glyph must never turn an inline stamp into a page-sized clip.
+        let em = (-d).min(clip[3] - clip[1]);
+        let baseline = g.y as f32;
+        if baseline + 0.25 * em < region.baseline && baseline > clip[1] {
+            // Some subset fonts report only a fragment of a raised glyph.
+            // Its own baseline and ascender give a bounded second estimate.
+            let asc = (g.metrics.ascender.unwrap_or(0.8) as f32).clamp(0.7, 0.85);
+            ink[1] = ink[1].min(baseline - asc * em);
+        }
+        let cm_math = g
+            .font
+            .rsplit('+')
+            .next()
+            .is_some_and(|name| name.starts_with("CMMI"));
+        // The source trace measures vertical ink, but horizontal boxes end
+        // at the advance. Math italics such as M can overhang that advance.
+        // Stay within the trailing padding already reserved by the pen.
+        // A capital-only clip can be much shorter than one em, for
+        // example CMMI12 P. Scale this allowance with the actual font,
+        // bounded by the region's font and a fraction of its old height.
+        let overhang = (0.10 * a.min(-d).min(region.size)).min(0.15 * (clip[3] - clip[1]));
+        if cm_math || g.metrics.style.italic {
+            ink[2] += overhang;
+        }
+        let ink = rect_intersect(ink, g.scissor);
+        if !is_valid_finite_rect(ink) || !rect_intersects(clip, ink) {
+            return clip;
+        }
+        let needed = clip_ink(ink);
+        paint[1] = paint[1].min(needed[1].max(clip[1] - 0.6 * em));
+        paint[2] = paint[2].max(needed[2].min(clip[2] + overhang));
+        paint[3] = paint[3].max(needed[3].min(clip[3] + 0.6 * em));
+    }
+    paint
 }
 
 fn partition<'a>(

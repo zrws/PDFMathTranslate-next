@@ -354,8 +354,17 @@ pub(super) fn isolate_page(
         ImagePolicy::RemoveAll,
         GraphicsPolicy::RemoveIfCovered(vec![text.rect]),
     )?;
+    // Only a glyph we deliberately kept may justify enlarging its private
+    // stamp. Reuse the source trace instead of opening font programs again.
+    let kept_ink = |key: GlyphKey| {
+        if !allowed.contains(&key) {
+            return None;
+        }
+        text.ink_map.get(&key).copied().filter(|&r| is_valid_finite_rect(r))
+            .or_else(|| text.glyphs.get(&key).map(|g| g.bbox))
+    };
     if text.trace.glyphs.len() > compact::MAX_GLYPHS
-        || !compact::prepare(doc, page_id, regions, &rules, &mask_rules)?
+        || !compact::prepare(doc, page_id, regions, &rules, &mask_rules, kept_ink)?
     {
         redraw_drawings(doc, page_id, &rules, &mask_rules)?;
     }
