@@ -640,11 +640,18 @@ fn publish(
         };
         let mut copy = None;
         for n in 1..=10000 {
-            let target = dest.join(if n == 1 {
-                format!("{stem}{suffix}")
+            // A valid input name can already be close to NAME_MAX. Keep
+            // the full version, language and type on every output volume.
+            let version = if n == 1 {
+                String::new()
             } else {
-                format!("{stem} ({n}){suffix}")
-            });
+                format!(" ({n})")
+            };
+            let budget = 255usize
+                .checked_sub(version.len() + suffix.len())
+                .context("输出后缀过长。")?;
+            let prefix = &stem[..stem.floor_char_boundary(budget)];
+            let target = dest.join(format!("{prefix}{version}{suffix}"));
             let attempt = fs::hard_link(source, &target);
             match attempt {
                 Ok(()) => (),
@@ -823,6 +830,39 @@ mod tests {
         let new = publish(&pdf, root, tmp.path(), &outputs, &settings)?;
         assert_eq!(fs::read(&target)?, b"existing");
         assert_eq!(fs::read(new["dual"].as_str().unwrap())?, b"new");
+        Ok(())
+    }
+
+    #[test]
+    fn long_names_keep_complete_output_suffixes_without_overwriting() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let pdf = root.join(format!("{}.pdf", "论".repeat(82)));
+        fs::write(&pdf, b"source")?;
+        let settings = json!({"translation":{"lang_out":"zh-Hans-CN"},"pdf":{"watermark_output_mode":"no_watermark"}});
+        let mut published = Vec::new();
+        for version in ["", " (2)"] {
+            let stage = tempfile::tempdir_in(root)?;
+            let dual = stage.path().join("dual.pdf");
+            let terms = stage.path().join("terms.csv");
+            fs::write(&dual, format!("dual{version}"))?;
+            fs::write(&terms, format!("glossary{version}"))?;
+            let outputs = json!({"dual":dual,"glossary":terms});
+            let paths = publish(&pdf, root, stage.path(), &outputs, &settings)?;
+            for (kind, suffix) in [
+                ("dual", ".no_watermark.zh-Hans-CN.dual.pdf"),
+                ("glossary", ".zh-Hans-CN.glossary.csv"),
+            ] {
+                let keep = (255 - suffix.len() - version.len()) / "论".len();
+                let name = root.join(format!("{}{version}{suffix}", "论".repeat(keep)));
+                assert_eq!(paths[kind], json!(name));
+                published.push((name, format!("{kind}{version}")));
+            }
+        }
+        assert_eq!(fs::read(&pdf)?, b"source");
+        for (file, expected) in published {
+            assert_eq!(fs::read_to_string(file)?, expected);
+        }
         Ok(())
     }
 
