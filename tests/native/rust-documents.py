@@ -225,6 +225,13 @@ class Adapter(BaseHTTPRequestHandler):
             return
 
         def translate(text):
+            if self.path.startswith("/suspect/"):
+                self.server.suspect.append(text)
+                if text.startswith("Evaluation"):
+                    return text.rstrip(".") + "!"
+                if text.startswith("Several"):
+                    return "Oui."
+                return text
             if self.path.startswith("/reference/"):
                 self.server.fragments.append(text)
                 return self.server.reference.get(text, text)
@@ -1325,6 +1332,106 @@ class Validate:
                 if parent.poll() is None:
                     parent.kill()
 
+    def suspect_responses(self):
+        """Do not persist prose echoes or truncated answers as good translations."""
+        import pymupdf as pdf
+
+        self.server.suspect = []
+        texts = [
+            f"Our {subject} demonstrate that {item} yields a substantial increase "
+            "in the accuracy of the predicted experimental outcomes."
+            for subject, item in (
+                ("results", "the method"),
+                ("results", "the new method"),
+                ("results", "{v0}"),
+                ("<s1>results</s1>", "the method"),
+            )
+        ] + [
+            "相关实验结果表明这种处理方法可以显著改善数据的质量并降低测量误差。",
+            (
+                "Evaluation of these experimental observations confirms that the proposed "
+                "treatment substantially improves the quality of the measurements."
+            ),
+            (
+                "Several independent experiments confirmed that adding a small amount of salt "
+                "to the mixture changes the initial speed of the chemical reaction."
+            ),
+        ]
+        source = self.root / "错误响应.pdf"
+        with pdf.open() as doc:
+            page = doc.new_page(width=780, height=320)
+            for i, content in enumerate(texts[-3:]):
+                page.insert_text(
+                    (42, 72 + 77 * i),
+                    content,
+                    fontname="helv" if i else "china-s",
+                    fontsize=10,
+                )
+            doc.save(source)
+        options = {
+            "file": source,
+            "languages": ("auto", "fr"),
+            "endpoint": "suspect",
+            "cache": True,
+            "pdf": {
+                "disable_rich_text_translate": True,
+                "no_dual": True,
+                "skip_scanned_detection": True,
+                "translate_table_text": False,
+            },
+            "translation": {"pool_max_workers": 1},
+        }
+        # Raw prompts intentionally return the unfiltered reply to the caller.
+        # Even identical repeats must reach the upstream when it is invalid.
+        settings = json.loads(self.boot("bad-response", **options))["settings"]
+        frames = [{"settings": settings}]
+        for i, content in enumerate([*texts, texts[-1]]):
+            structured = i < len(texts)
+            if structured:
+                prompt = "## Here is the input:\n\n" + json.dumps(
+                    [{"id": 0, "input": content}]
+                )
+            else:
+                prompt = (
+                    "Translate into French. Output the translation only.\n\n" + content
+                )
+            for _ in range(2):
+                frames.append(
+                    {
+                        "id": len(frames),
+                        "text": prompt,
+                        "kind": "prompt",
+                        "json_mode": structured,
+                    }
+                )
+        proc = subprocess.run(
+            [*self.prefix, self.exe, "provider-json"],
+            input="".join(json.dumps(f) + "\n" for f in frames),
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=150,
+            env=self.env,
+            cwd=self.root,
+        )
+        results = [json.loads(row) for row in proc.stdout.splitlines()[1:]]
+        assert len(results) == len(frames) - 1
+        assert all(
+            not r.get("error") and r["cache_hit"] is False and not r.get("coalesced")
+            for r in results
+        ), results
+        assert [self.server.suspect.count(t) for t in texts] == [2] * 6 + [4]
+        self.server.suspect.clear()
+        # On the document path the same replies should trigger retries and
+        # a task error, without making a broken PDF available to the user.
+        self.run("bad-response", error="有效译文", **options)
+        assert self.server.suspect.count(texts[-1]) >= 2, self.server.suspect
+        assert self.server.suspect.count(texts[-2]) >= 2
+        print(
+            "Rejected echoed and truncated replies without caching or publishing.",
+            flush=True,
+        )
+
     def cancel(self):
         with subprocess.Popen(
             [*self.prefix, self.exe, "translate-json"],
@@ -1440,6 +1547,7 @@ def main():
             test.cjk()
             if args.scripts:
                 test.scripts()
+            test.suspect_responses()
             test.parent_exit()
             test.cancel()
             (test.root / "results.json").write_text(json.dumps(test.report, indent=2))
