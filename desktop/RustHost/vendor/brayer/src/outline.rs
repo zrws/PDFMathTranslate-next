@@ -716,7 +716,7 @@ impl Type3Face {
         let bytes = self.charprocs.get(self.encoding_names.get(code as usize)?.as_deref()?)?.decompressed_content().ok()?;
         let (mut ctm, mut stack, mut path) = (self.matrix, Vec::new(), Path::default());
         let (mut ymin, mut ymax, mut has_ink, mut d1_y) = (f32::INFINITY, f32::NEG_INFINITY, false, None);
-        for op in &content::parse(&bytes) {
+        for op in content::parse(&bytes) {
             let n = |i: usize| match op.args.get(i) { Some(Arg::Num(v)) => *v as f32, _ => 0.0 };
             match op.name.as_str() {
                 "q" => stack.push(ctm), "Q" => if let Some(saved) = stack.pop() { ctm = saved; },

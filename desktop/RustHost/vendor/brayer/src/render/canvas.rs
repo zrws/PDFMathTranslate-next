@@ -858,7 +858,6 @@ impl<'a> PageRenderer<'a> {
             return Ok(());
         }
 
-        let ops = content::parse(content);
         let mut stack: Vec<GraphicsState> = Vec::new();
         let mut overflow_q: usize = 0;
         let mut mc_stack: Vec<bool> = Vec::new();
@@ -869,7 +868,7 @@ impl<'a> PageRenderer<'a> {
         let mut tlm = Transform::identity();
         let mut text_clip_mask: Option<Mask> = None;
 
-        for op in &ops {
+        for op in content::parse(content) {
             if self.budget_exhausted || !self.consume_op() {
                 break;
             }

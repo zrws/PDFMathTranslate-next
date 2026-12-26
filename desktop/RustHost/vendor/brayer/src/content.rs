@@ -323,37 +323,32 @@ pub(crate) fn without_actual_text(data: &[u8], mcid: Option<i64>) -> Option<Vec<
 }
 
 /// The operators of a content stream, leniently: what does not parse is skipped.
-pub fn parse(data: &[u8]) -> Vec<Op> {
+/// Keep only the current operands live. A plot can have hundreds of thousands
+/// of path segments, and a nested Form executes before its caller can finish.
+pub fn parse(data: &[u8]) -> impl Iterator<Item = Op> + '_ {
     let mut reader = Reader { data, at: 0 };
-    let mut ops = Vec::new();
-    let mut args: Vec<Arg> = Vec::new();
-    let mut first: Option<usize> = None;
-    loop {
-        if ops.len() >= MAX_CONTENT_OPS {
-            break;
-        }
+    std::iter::from_fn(move || {
         reader.skip_space();
-        if reader.at >= data.len() {
-            break;
-        }
         let start = reader.at;
-        match reader.arg() {
-            Ok(arg) => {
-                first.get_or_insert(start);
-                args.push(arg);
-            }
-            Err(word) => {
-                let name = String::from_utf8_lossy(word).into_owned();
-                if name == "BI" {
-                    // an inline image: its dictionary, then binary data between ID and EI
-                    let end = inline_image_end(data, reader.at);
-                    reader.at = end;
+        let mut args = Vec::new();
+        while reader.at < data.len() {
+            match reader.arg() {
+                Ok(arg) => args.push(arg),
+                Err(word) => {
+                    let name = String::from_utf8_lossy(word).into_owned();
+                    if name == "BI" {
+                        // One operator, including the dictionary and the ID ... EI payload.
+                        reader.at = inline_image_end(data, reader.at);
+                    }
+                    return Some(Op { name, args, span: start..reader.at });
                 }
-                ops.push(Op { name, args: std::mem::take(&mut args), span: first.take().unwrap_or(start)..reader.at });
             }
+            reader.skip_space();
         }
-    }
-    ops
+        // Tolerate incomplete streams ending with operands but no operator.
+        None
+    })
+    .take(MAX_CONTENT_OPS)
 }
 
 fn inline_image_end(data: &[u8], from: usize) -> usize {
@@ -391,4 +386,51 @@ pub fn apply(data: &[u8], mut edits: Vec<(Range<usize>, Vec<u8>)>) -> Vec<u8> {
     }
     out.extend_from_slice(&data[at..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_survive_inline_images_comments_and_nested_parsing() {
+        let data = b" q % line\n 10 % x\n 20 m BI /W 1 /H 1 /CS /RGB /BPC 8 ID \0Q\xff EI Q 99 ";
+        let mut ops = parse(data);
+        let q = ops.next().unwrap();
+        assert_eq!(&data[q.span], b"q");
+        let mov = ops.next().unwrap();
+        assert_eq!(&data[mov.span], b"10 % x\n 20 m");
+        assert!(matches!(&mov.args[..], [Arg::Num(10.), Arg::Num(20.)]));
+
+        // A nested content stream cannot consume or renumber its caller's bytes.
+        let inner = b"/Span << /ActualText (Q) /MCID 8 >> BDC [(A) -2 <42>] TJ EMC";
+        let mut nested = parse(inner);
+        let begin = nested.next().unwrap().span;
+        assert_eq!(nested.next().unwrap().name, "TJ");
+        assert_eq!(nested.next().unwrap().name, "EMC");
+        let replacement = without_actual_text(&inner[begin], Some(8)).unwrap();
+        assert_eq!(replacement, b"/Span <<  /MCID 8 >> BDC");
+
+        let image = ops.next().unwrap();
+        assert_eq!(image.name, "BI");
+        assert_eq!(&data[image.span], b"BI /W 1 /H 1 /CS /RGB /BPC 8 ID \0Q\xff EI");
+        assert_eq!(ops.next().unwrap().name, "Q");
+        assert!(ops.next().is_none());
+        assert!(ops.next().is_none());
+    }
+
+    #[test]
+    fn lenient_parser_keeps_unknown_operators_and_drops_unfinished_operands() {
+        let data = b"% ignored\n ] *bad\xff [ (str) 8 ] TJ /orphan (truncated";
+        let mut ops = parse(data);
+        let first = ops.next().unwrap();
+        assert_eq!(first.name, "*bad\u{fffd}");
+        assert!(matches!(&first.args[..], [Arg::Other]));
+        assert_eq!(&data[first.span], b"] *bad\xff");
+        let tj = ops.next().unwrap();
+        assert_eq!(&data[tj.span], b"[ (str) 8 ] TJ");
+        assert!(ops.next().is_none());
+        let image = b"BI /W 2 /H 1 ID \x80Q\0";
+        assert_eq!(parse(image).next().unwrap().span, 0..image.len());
+    }
 }

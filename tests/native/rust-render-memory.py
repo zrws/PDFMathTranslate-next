@@ -1,7 +1,9 @@
-"""Measure and validate cold PDF previews with tiled, RGB or monochrome scans.
+"""Measure and validate cold PDF previews with scans or a dense vector plot.
 
 Read Linux VmHWM after rendering and before draining the PNG. wait4 can also
 count the driver's pre-exec memory, which is much larger than small previews.
+Use --vector-only --bin NEW --compare OLD to measure nested vector streams
+without generating the scan suite. No OCR, model inference or networking.
 """
 
 import argparse
@@ -195,6 +197,59 @@ def create(path, encoding):
         )
 
 
+def vector_page(path):
+    """A 100,000-node plot with one panel nested in a PDF Form."""
+    import math
+
+    def panel(offset):
+        wave = bytearray(b"0.8 w 0 0 0 RG\n")
+        for j in range(10):
+            for i in range(5000):
+                t = i / 4999
+                x = 24 + 592 * t
+                y = 46 + offset + 26 * j + 10 * math.sin(math.tau * (j + 1) * t)
+                wave.extend(f"{x:.2f} {y:.2f} {'l' if i else 'm'}\n".encode())
+            wave.extend(b"S\n")
+        return wave
+
+    with pdf.open() as doc:
+        page = doc.new_page(width=640, height=640)
+        page.insert_text((24, 32), "Harmonics of a periodic signal", fontsize=16)
+
+        def stream(data, dictionary="<<>>"):
+            ref = doc.get_new_xref()
+            doc.update_object(ref, dictionary)
+            doc.update_stream(ref, bytes(data))
+            return f"{ref} 0 R"
+
+        form = stream(
+            panel(300) + b"0 1 0 rg 620 620 8 8 re f\n",
+            "<< /Type /XObject /Subtype /Form /BBox [0 300 640 640] >>",
+        )
+        resources = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+        doc.xref_set_key(resources, "XObject", f"<< /Chart {form} >>")
+        data = page.read_contents() + (
+            b"q 8 0 0 8 12 620 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID \0\0\xff EI Q\n"
+            b"/Chart Do\n"
+        )
+        data += panel(0) + b"1 0 0 rg 620 12 8 8 re f\n"
+        doc.xref_set_key(page.xref, "Contents", stream(data))
+        doc.save(path, garbage=3, deflate=True, no_new_id=True)
+
+
+def check_vector(pix):
+    # Three sentinels, then the path ink in both the Form and the outer stream.
+    assert pix.pixel(32, 32) == (0, 0, 255)
+    assert pix.pixel(1248, 32) == (0, 255, 0)
+    assert pix.pixel(1248, 1248) == (255, 0, 0)
+    for panel in (0, 300):
+        for j in range(10):
+            y = WIDTH - (46 + panel + 26 * j) * 2
+            assert (
+                min(pix.pixel(WIDTH // 2, row)[0] for row in range(y - 2, y + 3)) < 100
+            )
+
+
 def measure(binary, path):
     # The CLI prepares the entire PNG before emitting the JSON header.
     # A bounded pipe keeps its address space alive for the measurement.
@@ -229,6 +284,19 @@ def measure(binary, path):
     assert pix.width == pix.height == WIDTH and pix.n == 3
     raw = pix.samples
     block = WIDTH // COUNT
+    if path.stem == "vector":
+        check_vector(pix)
+    else:
+        check_scans(path, pix, raw, block)
+    return {
+        "input_bytes": path.stat().st_size,
+        "peak_bytes": peak,
+        "elapsed_seconds": round(seconds, 3),
+        "pixels_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def check_scans(path, pix, raw, block):
     for y in range(COUNT):
         if path.stem in MONOCHROME:
             row = b"".join(
@@ -254,12 +322,14 @@ def measure(binary, path):
             for x in range(COUNT)
         )
         assert raw[y * block * len(row) : (y + 1) * block * len(row)] == row * block
-    return {
-        "input_bytes": path.stat().st_size,
-        "peak_bytes": peak,
-        "elapsed_seconds": round(seconds, 3),
-        "pixels_sha256": hashlib.sha256(raw).hexdigest(),
-    }
+
+
+def digest(binary):
+    sha = hashlib.sha256()
+    with binary.open("rb") as f:
+        while block := f.read(1024 * 1024):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def main():
@@ -268,14 +338,17 @@ def main():
     parser.add_argument(
         "--compare", type=Path, help="Prior binary, for an exact pixel comparison"
     )
+    parser.add_argument(
+        "--vector-only", action="store_true", help="Only test a 100,000-node plot"
+    )
     args = parser.parse_args()
     binary = args.bin.resolve(strict=True)
     with tempfile.TemporaryDirectory() as d:
-        results = {"worker_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+        results = {"worker_sha256": digest(binary)}
         if args.compare:
             other = args.compare.resolve(strict=True)
-            results["prior_sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
-        for name in [
+            results["prior_sha256"] = digest(other)
+        cases = [
             "tiled",
             "single",
             "flate",
@@ -286,18 +359,27 @@ def main():
             "jpeg",
             "jpeg-sequential",
             "jpeg-progressive-420",
-        ]:
+        ]
+        for name in ["vector"] if args.vector_only else cases:
             path = Path(d) / f"{name}.pdf"
-            create(path, name)
+            if name == "vector":
+                vector_page(path)
+            else:
+                create(path, name)
             results[name] = measure(binary, path)
             if args.compare:
                 before = measure(other, path)
                 assert before["pixels_sha256"] == results[name]["pixels_sha256"], name
                 results[name]["prior"] = before
-        assert results["tiled"]["pixels_sha256"] == results["single"]["pixels_sha256"]
-        for name in ["flate", "flate-png", "flate-tiff"]:
-            assert results[name]["pixels_sha256"] == results["single"]["pixels_sha256"]
-        assert len({results[k]["pixels_sha256"] for k in MONOCHROME}) == 1
+        if not args.vector_only:
+            assert (
+                results["tiled"]["pixels_sha256"] == results["single"]["pixels_sha256"]
+            )
+            for name in ["flate", "flate-png", "flate-tiff"]:
+                assert (
+                    results[name]["pixels_sha256"] == results["single"]["pixels_sha256"]
+                )
+            assert len({results[k]["pixels_sha256"] for k in MONOCHROME}) == 1
         print(json.dumps(results, indent=2))
 
 

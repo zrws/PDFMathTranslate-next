@@ -823,7 +823,6 @@ impl<'a> Tracer<'a> {
 
     /// Runs a stream and returns the edits that apply the active `RewritePlan`.
     fn run(&mut self, content: &[u8], resources: &Resources<'a>, start: State) -> Vec<Edit> {
-        let operations = content::parse(content);
         let mut edits: Vec<Edit> = Vec::new();
         // Offsets belong to this content stream. Never reuse the parent's
         // byte ranges while descending into a Form or pattern.
@@ -837,7 +836,7 @@ impl<'a> Tracer<'a> {
         let mut overflow_q: usize = 0;
         let mut tm = IDENTITY;
         let mut tlm = IDENTITY;
-        for operation in &operations {
+        for operation in content::parse(content) {
             let before = self.trace.glyphs.len();
             let args = &operation.args;
             if ends_text_object(&operation.name) {
@@ -867,7 +866,7 @@ impl<'a> Tracer<'a> {
                         && !self.trace.metatext[idx].from_tree
                     {
                         let mcid = if frame.had_mcid { self.mcid_stack.last().copied() } else { None };
-                        replacements.push((idx, operation, self.erased_text, mcid));
+                        replacements.push((idx, operation.span.clone(), self.erased_text, mcid));
                     }
                     self.mc_stack.push(frame);
                 }
@@ -887,9 +886,9 @@ impl<'a> Tracer<'a> {
                             if replacements.last().is_some_and(|entry| entry.0 == idx)
                                 && let Some((_, begin, before, mcid)) = replacements.pop()
                                 && before != self.erased_text
-                                && let Some(bytes) = content::without_actual_text(&content[begin.span.clone()], mcid)
+                                && let Some(bytes) = content::without_actual_text(&content[begin.clone()], mcid)
                             {
-                                edits.push((begin.span.clone(), bytes));
+                                edits.push((begin, bytes));
                             }
                             if let Some(span) = self.trace.metatext.get_mut(idx) {
                                 span.glyphs.end = self.trace.glyphs.len();
@@ -1275,9 +1274,9 @@ impl<'a> Tracer<'a> {
         // supply stale source text to a viewer even after all its Tj are gone.
         for (_, begin, before, mcid) in replacements {
             if before != self.erased_text
-                && let Some(bytes) = content::without_actual_text(&content[begin.span.clone()], mcid)
+                && let Some(bytes) = content::without_actual_text(&content[begin.clone()], mcid)
             {
-                edits.push((begin.span.clone(), bytes));
+                edits.push((begin, bytes));
             }
         }
         edits
