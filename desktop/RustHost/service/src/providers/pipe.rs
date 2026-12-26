@@ -54,6 +54,8 @@ struct Request {
     ignore_cache: bool,
     #[serde(default)]
     json_mode: bool,
+    #[serde(default)]
+    cache_scope: Option<String>,
 }
 
 impl Request {
@@ -208,12 +210,15 @@ impl<W: Write> Replies<W> {
 }
 
 fn handle<W: Write>(backend: &Backend, output: &Replies<W>, queue: &Queue) {
-    while let Some(request) = queue.take() {
+    while let Some(mut request) = queue.take() {
         let size = request.text.len();
         let mut response = json!({"id":request.id});
-        let (result, hit, coalesced) = super::cache::with_hit_status(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.translate(backend)))
-        });
+        let (result, hit, coalesced) =
+            super::cache::with_hit_status(request.cache_scope.take(), || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    request.translate(backend)
+                }))
+            });
         response["cache_hit"] = Value::Bool(hit);
         response["coalesced"] = Value::Bool(coalesced);
         match result {
@@ -263,6 +268,14 @@ fn read_requests<W: Write>(
         };
         drop(frame);
         let id = request.id;
+        if request
+            .cache_scope
+            .as_ref()
+            .is_some_and(|key| key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            output.send(json!({"id":id,"error":"无效的缓存参数摘要。"}), None)?;
+            continue;
+        }
         if !queue.submit(request, on_eof) {
             output.send(
                 json!({"id":id,"error":"待处理请求过多，请减少并发或缩短文本。"}),
@@ -313,6 +326,7 @@ pub(super) fn serve(
                     "supports_prompt":backend.supports_prompt(),
                     "term_supports_prompt":backend.terms.is_some(),
                     "supports_term_text":backend.terms.is_some(),
+                    "supports_cache_scope":true,
                 }),
                 None,
             )

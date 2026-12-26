@@ -1,7 +1,7 @@
 //! Persistent bounded reply cache and per-job request coalescing. Never put
 //! provider URLs, command lines, credentials or original prompts in SQLite.
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::Path,
     sync::{Arc, Mutex, OnceLock},
@@ -28,12 +28,20 @@ enum Access {
 }
 thread_local! {
     static ACCESS: Cell<Access> = const { Cell::new(Access::Untracked) };
+    // Only the standalone provider pipe accepts an additional cache scope.
+    // One worker handles this complete request (including all segments).
+    static CLIENT_SCOPE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-pub(super) fn with_hit_status<T>(request: impl FnOnce() -> T) -> (T, bool, bool) {
+pub(super) fn with_hit_status<T>(
+    scope: Option<String>,
+    request: impl FnOnce() -> T,
+) -> (T, bool, bool) {
+    let prior_scope = CLIENT_SCOPE.replace(scope);
     let previous = ACCESS.replace(Access::Empty);
     let result = request();
     let access = ACCESS.replace(previous);
+    CLIENT_SCOPE.replace(prior_scope);
     (result, access == Access::Hit, access == Access::Coalesced)
 }
 
@@ -63,6 +71,10 @@ impl Cache {
         cacheable: impl Fn(&str) -> bool,
         request: impl FnOnce() -> CachedResult,
     ) -> CachedResult {
+        let key = CLIENT_SCOPE.with_borrow(|scope| match scope {
+            Some(extra) => digest(&["provider-json-v1", &key, extra]),
+            None => key,
+        });
         // Register before checking SQLite to avoid a second network request
         // racing a cache fill. Only the owner performs the lookup and write.
         let entry = self

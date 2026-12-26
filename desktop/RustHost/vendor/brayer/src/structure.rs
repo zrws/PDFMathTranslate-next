@@ -1,5 +1,5 @@
 //! [INPUT]: depends on crate::device::decode_pdf_text, crate::interp::{Trace, Tracer, page_box}, and crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError}
-//! [OUTPUT]: provides StructResult and elements()
+//! [OUTPUT]: provides StructResult, elements() and trusted heading and cell roles
 //! [POS]: tagged PDF /StructTreeRoot + /RoleMap + /MCID walker replacing structure.py MuPDF XML extraction
 //! [PROTOCOL]: Update this header on change, then check ../README.md
 
@@ -31,10 +31,23 @@ fn skip(reason: impl Into<String>) -> StructResult {
     StructResult { elements: HashMap::new(), reason: Some(reason.into()) }
 }
 
+/// Semantic roles keyed by a verified structure owner on this page.
+/// No title strings, /Alt, /T or replacement text are read from the tree.
+#[derive(Default)]
+pub(crate) struct PageRoles {
+    pub headings: HashSet<usize>,
+    pub cells: HashSet<usize>,
+}
+
 /// Extracts `(rx, ry, char) -> owner_uid` for every tagged glyph on `page_id`, verifying that
 /// `/StructTreeRoot` `/ActualText` does not hide characters compared to drawing the page without
 /// the structure tree (matching `structure.py`).
 pub fn elements(doc: &Document, page_id: ObjectId) -> StructResult {
+    elements_with_roles(doc, page_id, &mut PageRoles::default())
+}
+
+pub(crate) fn elements_with_roles(doc: &Document, page_id: ObjectId, roles: &mut PageRoles) -> StructResult {
+    *roles = PageRoles::default();
     // 1. Check `/Catalog /StructTreeRoot`.
     let Ok(root_ref) = doc.trailer.get(b"Root") else {
         return skip("no structure tree");
@@ -71,6 +84,8 @@ pub fn elements(doc: &Document, page_id: ObjectId) -> StructResult {
         role_map: &role_map,
         visited: HashSet::new(),
         next_uid: 0,
+        roles: PageRoles::default(),
+        ambiguous: false,
         mcid_owner: HashMap::new(),
         tree_actual_text: HashMap::new(),
     };
@@ -110,7 +125,12 @@ pub fn elements(doc: &Document, page_id: ObjectId) -> StructResult {
 
     // 6. Build `(rx, ry, char) -> owner_uid` from `without_tree` so every glyph keeps its exact
     //    individual origin matching `rawdict` (never collapsed onto a StructElem's first glyph).
-    let elements = build_elements(&without_tree, &walker.mcid_owner);
+    let elements = build_elements(&without_tree, &walker.mcid_owner, &mut walker.ambiguous);
+    // Never infer roles from a conflicting MCID, a tree substitution, or
+    // glyph keys synthesized by /ActualText. The normal grouping is intact.
+    if !walker.ambiguous && walker.tree_actual_text.is_empty() && without_tree.metatext.is_empty() {
+        *roles = walker.roles;
+    }
     StructResult { elements, reason: None }
 }
 
@@ -219,6 +239,8 @@ struct TreeWalker<'a, 'b> {
     role_map: &'b HashMap<String, String>,
     visited: HashSet<u32>,
     next_uid: usize,
+    roles: PageRoles,
+    ambiguous: bool,
     mcid_owner: HashMap<i64, Option<usize>>,
     tree_actual_text: HashMap<i64, Rc<str>>,
 }
@@ -349,7 +371,19 @@ impl<'a, 'b> TreeWalker<'a, 'b> {
         if pg != Some(self.page_num) {
             return;
         }
-        self.mcid_owner.entry(mcid).or_insert_with(|| owner(stack));
+        let id = owner(stack);
+        if *self.mcid_owner.entry(mcid).or_insert(id) != id {
+            self.ambiguous = true;
+        }
+        if let Some(uid) = id
+            && let Some((role, _)) = stack.iter().rev().find(|(_, n)| *n == uid)
+        {
+            if is_cell_tag(role) {
+                self.roles.cells.insert(uid);
+            } else if matches!(role.as_str(), "Title" | "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6") {
+                self.roles.headings.insert(uid);
+            }
+        }
         if let Some(at) = actual_text {
             self.tree_actual_text.entry(mcid).or_insert_with(|| Rc::clone(at));
         }
@@ -429,14 +463,20 @@ fn emit_glyph_code(
     ry: i32,
     cp: u32,
     uid: usize,
+    ambiguous: &mut bool,
 ) {
     let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+    let mut emit = |c: char| {
+        if elements.insert((rx, ry, c.to_string()), uid).is_some_and(|old| old != uid) {
+            *ambiguous = true;
+        }
+    };
     if let Some(expanded) = expand_ligature(ch) {
         for sub in expanded.chars() {
-            elements.insert((rx, ry, sub.to_string()), uid);
+            emit(sub);
         }
     } else {
-        elements.insert((rx, ry, ch.to_string()), uid);
+        emit(ch);
     }
 }
 
@@ -444,6 +484,7 @@ fn emit_glyph_code(
 fn build_elements(
     trace: &Trace,
     mcid_owner: &HashMap<i64, Option<usize>>,
+    ambiguous: &mut bool,
 ) -> HashMap<(i32, i32, String), usize> {
     let mut elements = HashMap::new();
     let mut emitted_spans: HashSet<usize> = HashSet::new();
@@ -467,7 +508,7 @@ fn build_elements(
         } else if let Some(uid) = owner_uid {
             let rx = round_coord(g.x);
             let ry = round_coord(g.y);
-            emit_glyph_code(&mut elements, rx, ry, g.code, uid);
+            emit_glyph_code(&mut elements, rx, ry, g.code, uid, ambiguous);
             if !g.extra.is_empty() {
                 let qx = g.x + f64::from(g.advance * g.matrix[0]);
                 let qy = g.y + f64::from(g.advance * g.matrix[1]);
@@ -477,7 +518,7 @@ fn build_elements(
                     (rx, ry)
                 };
                 for &cp in &g.extra {
-                    emit_glyph_code(&mut elements, erx, ery, cp, uid);
+                    emit_glyph_code(&mut elements, erx, ery, cp, uid, ambiguous);
                 }
             }
         }
@@ -545,6 +586,51 @@ mod tests {
         ];
         objs.extend(extra_objs.iter().map(|&(n, body)| (n, body.to_string())));
         build_pdf(&objs, 1)
+    }
+
+    #[test]
+    fn title_owners_require_a_unique_trusted_page_assignment() {
+        let mut roles = PageRoles::default();
+        for (kids, trusted) in [("7 0 R", true), ("7 0 R 8 0 R", false)] {
+            let tree = format!("<< /Type /StructTreeRoot /K [{kids}] /RoleMap << /Chapter /H2 >> >>");
+            let doc = single_page_pdf(
+                "/StructTreeRoot 6 0 R", "/StructParents 0",
+                "/Chapter << /MCID 0 >> BDC BT /F1 12 Tf 72 700 Td (Heading) Tj ET EMC",
+                &[
+                    (6, tree.as_str()),
+                    (7, "<< /Type /StructElem /S /Chapter /Pg 3 0 R /K 0 >>"),
+                    (8, "<< /Type /StructElem /S /P /Pg 3 0 R /K 0 >>"),
+                ],
+            );
+            let res = elements_with_roles(&doc, (3, 0), &mut roles);
+            assert_eq!(res.reason, None);
+            assert!(!res.elements.is_empty());
+            assert_eq!(roles.headings.contains(&0), trusted);
+        }
+    }
+
+    #[test]
+    fn trusted_table_owners_reject_ambiguous_glyph_positions() {
+        for (tag, same_position) in [("TD", false), ("TH", false), ("TD", true)] {
+            let y = if same_position { 700 } else { 650 };
+            let body = format!(
+                "/Span << /MCID 0 >> BDC BT /F1 12 Tf 72 700 Td (Cell) Tj ET EMC                  /Span << /MCID 1 >> BDC BT /F1 12 Tf 72 {y} Td (Cell) Tj ET EMC"
+            );
+            let cell = format!("<< /Type /StructElem /S /{tag} /Pg 3 0 R /K 0 >>");
+            let doc = single_page_pdf(
+                "/StructTreeRoot 6 0 R", "/StructParents 0", &body,
+                &[
+                    (6, "<< /Type /StructTreeRoot /K [7 0 R 8 0 R] >>"),
+                    (7, cell.as_str()),
+                    (8, "<< /Type /StructElem /S /P /Pg 3 0 R /K 1 >>"),
+                ],
+            );
+            let mut roles = PageRoles::default();
+            let result = elements_with_roles(&doc, (3, 0), &mut roles);
+            assert_eq!(result.reason, None);
+            assert_eq!(roles.cells.contains(&0), !same_position);
+            assert!(!roles.cells.contains(&1));
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*`, `crate::{interp, metrics, pdf, rawdict}`, and `crate::engine::glossary`
-//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, automatic glossary snapshots and CSV export, and `own_engine` unit tests
+//! [OUTPUT]: provides `page_texts`, `page_texts_doc`, `glossaries`, `Brief`, `brief_text`, `brief_text_doc`, `ask_brief`, native and post-layout glossary snapshots and CSV export, and `own_engine` unit tests
 //! [POS]: document brief, terminology extraction, and test suite inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -95,6 +95,11 @@ pub(super) fn page_glossaries(
 ) -> Result<(), BridgeError> {
     let (doc, pages, workers) = source;
     session.term_workers = workers;
+    if pages.is_empty() {
+        return read_glossaries(
+            session, settings, std::iter::empty::<Vec<String>>(), workers, ignore_cache, stop,
+        );
+    }
     let page_ids: Vec<_> = doc.get_pages().into_values().collect();
     metrics::READ_ALL_FACES.store(true, Ordering::Relaxed);
     let rows = pages
@@ -225,6 +230,10 @@ impl Session {
         Arc::clone(&terms.additional)
     }
 
+    pub(super) fn term_extraction_active(&self) -> bool {
+        !self.page_terms.lock().unwrap_or_else(|p| p.into_inner()).stopped
+    }
+
     /// After the last OCR group, matching still needs the terms, but no
     /// later page needs the block and term fingerprint tables.
     pub fn finish_term_extraction(&self) {
@@ -257,17 +266,17 @@ impl Session {
         ))
     }
 
-    /// Feed the existing OCR driver's text to terminology extraction.
+    /// Extract from filtered native or OCR items without rescanning the page.
     /// Only one page of text is copied at a time. Run this before dispatch
     /// of this group's body requests, so token accounting stays disjoint.
-    pub(super) fn extract_ocr_terms(
+    pub(super) fn extract_group_terms<P: AsRef<[TranslatableItem]>>(
         &self,
-        pages: &[Vec<TranslatableItem>],
+        pages: impl IntoIterator<Item = P>,
         ignore_cache: bool,
         cancel: &AtomicBool,
     ) -> Result<(), BridgeError> {
-        let rows = pages.iter().map(|page| {
-            page.iter()
+        let rows = pages.into_iter().map(|page| {
+            page.as_ref().iter()
                 .map(|item| &item.text)
                 .filter(|text| word_re().is_match(text))
                 .cloned()
@@ -420,12 +429,7 @@ fn find_terms<P: AsRef<[String]>>(
     if stop.load(Ordering::Relaxed) {
         return Err(BridgeError::Cancelled);
     }
-    if session
-        .page_terms
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .stopped
-    {
+    if !session.term_extraction_active() {
         return Ok(Vec::new());
     }
     let before = session.translator.token_usage();
@@ -439,6 +443,7 @@ fn find_terms<P: AsRef<[String]>>(
         let mut terms = session.page_terms.lock().unwrap_or_else(|p| p.into_inner());
         term_batches(page.as_ref(), |text| terms.seen.insert(fingerprint(text)))
     });
+    let previous = session.ocr_snapshot();
     let mut votes = TermVotes::default();
     let mut total = 0;
     let mut outstanding = 0;
@@ -456,7 +461,9 @@ fn find_terms<P: AsRef<[String]>>(
                 finished = true;
                 break;
             };
-            let reference = build_term_reference(&session.glossaries, &joined);
+            let reference = build_term_reference(
+                session.glossaries.iter().chain(previous.iter()), &joined,
+            );
             let prompt = TERM_PROMPT
                 .replace(
                     "{target_language}",
@@ -566,9 +573,12 @@ fn find_terms<P: AsRef<[String]>>(
     Ok(terms)
 }
 
-pub(super) fn build_term_reference(user: &[Glossary], joined: &str) -> String {
+pub(super) fn build_term_reference<'a>(
+    glossaries: impl IntoIterator<Item = &'a Glossary>,
+    joined: &str,
+) -> String {
     let mut blocks = Vec::new();
-    for g in user {
+    for g in glossaries {
         let active = g.get_active_entries_for_text(joined);
         if !active.is_empty() {
             let unique: BTreeSet<(String, String)> = active.into_iter().collect();
@@ -629,8 +639,8 @@ pub(super) fn term_reply(reply: &str, mut visit: impl FnMut(&str, &str)) -> Resu
         if src.is_empty()
             || tgt.is_empty()
             || src.len().max(tgt.len()) > FIELD_BYTES
-            || src.contains('\u{fffd}')
-            || tgt.contains('\u{fffd}')
+            || src.contains(['\0', '\u{fffd}'])
+            || tgt.contains(['\0', '\u{fffd}'])
         {
             invalid += 1;
             return;
@@ -1266,13 +1276,15 @@ mod tests {
             {"src":"empty", "tgt":"  "},
             {"src":"invalid", "tgt":null},
             {"src":"broken", "tgt":"\u{fffd}"},
+            {"src":"bad\0source", "tgt":"术语"},
+            {"src":"bad target", "tgt":"术\0语"},
             {"src":"salt", "tgt":"盐"}
         ]);
         for data in [entries.clone(), json!({"terms":entries})] {
             let reply = data.to_string();
             let mut kept = Vec::new();
             let skipped = term_reply(&reply, |s, t| kept.push((s.to_string(), t.to_string())));
-            assert_eq!(skipped, Ok(4));
+            assert_eq!(skipped, Ok(6));
             assert_eq!(
                 kept,
                 [
@@ -1443,7 +1455,7 @@ mod tests {
         let next = vec![vec![item("More context for research about attention")]];
         let cancel = AtomicBool::new(false);
         for page in [&first, &duplicate, &next, &first] {
-            session.extract_ocr_terms(page, true, &cancel).unwrap();
+            session.extract_group_terms(page, true, &cancel).unwrap();
         }
         assert_eq!(mock.calls.load(Ordering::Relaxed), 2);
         {
@@ -1457,6 +1469,11 @@ mod tests {
             assert_eq!(terms.known.capacity(), 0);
         }
         let extra = session.ocr_snapshot();
+        let reference = build_term_reference(
+            session.glossaries.iter().chain(extra.iter()), "attention CPU native context",
+        );
+        assert!(reference.contains("attention → 注意力"));
+        assert!(reference.contains("CPU → 处理器"));
         let active = glossary_prompt(
             session.glossaries.iter().chain(extra.iter()),
             "attention CPU native context",

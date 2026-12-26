@@ -549,6 +549,50 @@ fn dify_and_anythingllm_keep_distinct_workflow_formats() {
 }
 
 #[test]
+fn dify_workflows_on_the_same_endpoint_keep_distinct_private_cache_keys() {
+    let server = Mock::new(|_, request| {
+        let translated = match request.headers["authorization"].to_str().unwrap() {
+            "Bearer test-workflow-a" => "工作流甲",
+            "Bearer test-workflow-b" => "工作流乙",
+            _ => return response(401, "unexpected workflow"),
+        };
+        response(
+            200,
+            json!({"data":{"outputs":{"text":translated}}}).to_string(),
+        )
+    });
+    let home = TempDir::new().unwrap();
+    for (key, expected, cached) in [
+        ("test-workflow-a", "工作流甲", false),
+        ("test-workflow-b", "工作流乙", false),
+        ("test-workflow-a", "工作流甲", true),
+        ("test-workflow-b", "工作流乙", true),
+    ] {
+        let mut config = settings(json!({
+            "translate_engine_type":"Dify",
+            "dify_url":format!("{}/v1/workflows/run",server.base),
+            "dify_apikey":key,
+        }));
+        config["translation"]["ignore_cache"] = json!(false);
+        let (adapter, events) = backend_at(&config, &Value::Null, home.path());
+        let (reply, hit, merged) =
+            cache::with_hit_status(None, || adapter.translate("Hello", false));
+        assert_eq!(reply.unwrap(), expected);
+        assert_eq!((hit, merged), (cached, false));
+        let events: Vec<_> = events.try_iter().collect();
+        assert_eq!(events.len(), usize::from(!cached));
+        assert!(!events.iter().any(|e| e.to_string().contains(key)));
+    }
+    assert_eq!(server.seen.try_iter().count(), 2);
+    for file in std::fs::read_dir(home.path().join(".cache/pdf2zh")).unwrap() {
+        let data = std::fs::read(file.unwrap().path()).unwrap();
+        let raw = String::from_utf8_lossy(&data);
+        assert!(!raw.contains("test-workflow-"));
+        assert!(!raw.contains(&server.base));
+    }
+}
+
+#[test]
 fn google_and_bing_decode_html_and_keep_all_unicode_text_and_markers() {
     let server = Mock::answer("<div class=\"result-container\"> A &amp; B&#x200B; </div>");
     let (mut adapter, _) = backend(&settings(json!({"translate_engine_type":"Google"})));
@@ -592,6 +636,34 @@ fn google_and_bing_decode_html_and_keep_all_unicode_text_and_markers() {
 }
 
 #[test]
+fn client_cache_scopes_partition_hits_without_modifying_requests() {
+    let server = Mock::answer(&completion("你好"));
+    let home = TempDir::new().unwrap();
+    let mut config = server.openai();
+    config["translation"]["ignore_cache"] = json!(false);
+    let (adapter, _events) = backend_at(&config, &Value::Null, home.path());
+    for (scope, expected) in [
+        (None, false),
+        (Some("a"), false),
+        (Some("a"), true),
+        (Some("b"), false),
+        (None, true),
+        (Some("a"), true),
+    ] {
+        let (result, hit, merged) = cache::with_hit_status(scope.map(|id| id.repeat(64)), || {
+            adapter.translate("the same phrase", false)
+        });
+        assert_eq!(result.unwrap(), "你好");
+        assert_eq!(hit, expected);
+        assert!(!merged);
+    }
+    let sent: Vec<_> = server.seen.try_iter().map(|req| req.data).collect();
+    assert_eq!(sent.len(), 3);
+    assert!(sent.iter().all(|body| body == &sent[0]));
+    assert!(!sent[0].contains(&"a".repeat(64)));
+}
+
+#[test]
 fn cache_coalesces_parallel_misses_and_persists_only_hashed_keys() {
     let server = Mock::answer(&completion("你好"));
     let home = TempDir::new().unwrap();
@@ -608,7 +680,7 @@ fn cache_coalesces_parallel_misses_and_persists_only_hashed_keys() {
                 scope.spawn(|| {
                     barrier.wait();
                     let (result, hit, merged) =
-                        cache::with_hit_status(|| adapter.translate(source, false));
+                        cache::with_hit_status(None, || adapter.translate(source, false));
                     assert_eq!(result.unwrap(), "你好");
                     assert!(!(hit && merged));
                     reused.fetch_add(usize::from(hit || merged), Ordering::Relaxed);
@@ -616,7 +688,8 @@ fn cache_coalesces_parallel_misses_and_persists_only_hashed_keys() {
             }
         });
         assert_eq!(reused.load(Ordering::Relaxed), 7);
-        let (result, hit, merged) = cache::with_hit_status(|| adapter.translate(source, false));
+        let (result, hit, merged) =
+            cache::with_hit_status(None, || adapter.translate(source, false));
         assert_eq!(result.unwrap(), "你好");
         assert!(hit && !merged);
         assert_eq!(server.seen.try_iter().count(), 1);
@@ -679,7 +752,7 @@ fn restoring_auto_terms_keeps_batch_hits_but_active_csv_terms_and_models_stay_di
     config["translation"]["no_auto_extract_glossary"] = json!(false);
     let run = |cfg: &Value, glossary: &Glossary, expected: &str, cached| {
         let (adapter, _) = backend_at(cfg, &Value::Null, home.path());
-        let (result, hit, merged) = cache::with_hit_status(|| {
+        let (result, hit, merged) = cache::with_hit_status(None, || {
             translate_batch(
                 &adapter,
                 &["The velocity is high.".to_owned()],
@@ -734,7 +807,7 @@ fn plain_machine_segments_reuse_only_matching_models_and_options() {
     let run = |cfg: &Value, text: &str, expected: &str, cached| {
         let (adapter, _) = backend_at(cfg, &Value::Null, home.path());
         assert!(!adapter.supports_prompt());
-        let (result, hit, merged) = cache::with_hit_status(|| adapter.translate(text, false));
+        let (result, hit, merged) = cache::with_hit_status(None, || adapter.translate(text, false));
         assert_eq!(result.unwrap(), expected);
         assert_eq!((hit, merged), (cached, false));
     };
@@ -839,6 +912,48 @@ fn ollama_cache_distinguishes_different_effective_completion_limits() {
     assert_eq!(text["options"]["num_predict"], 40);
     assert_eq!(raw["options"]["num_predict"], prompt.chars().count() * 5);
     assert_eq!(server.seen.try_iter().count(), 0);
+}
+
+#[test]
+fn compatible_gateways_with_empty_refusal_preserve_valid_text_and_term_receipts() {
+    let server = Mock::new(|i, _| {
+        let mut reply: Value =
+            serde_json::from_str(&completion(if i == 6 { "[]" } else { "译文" })).unwrap();
+        let choice = &mut reply["choices"][0];
+        choice["finish_reason"] = json!(if i == 2 { "content_filter" } else { "stop" });
+        choice["message"]["refusal"] = match i {
+            0 => json!(true),
+            1 => json!({"code":"blocked"}),
+            2 | 3 => json!(""),
+            4 => json!(false),
+            5 => Value::Null,
+            _ => json!(" \t"),
+        };
+        response(200, reply.to_string())
+    });
+    let home = TempDir::new().unwrap();
+    let mut config = server.openai();
+    config["translation"]["ignore_cache"] = json!(false);
+    config["translation"]["no_auto_extract_glossary"] = json!(false);
+    let (adapter, events) = backend_at(&config, &Value::Null, home.path());
+    for _ in 0..3 {
+        assert!(adapter.translate("same source", false).is_err());
+    }
+    for _ in 0..2 {
+        assert_eq!(adapter.translate("same source", false).unwrap(), "译文");
+    }
+    assert_eq!(adapter.translate("other input", false).unwrap(), "译文");
+    assert_eq!(adapter.translate("third input", false).unwrap(), "译文");
+    for _ in 0..2 {
+        assert_eq!(adapter.llm_translate_terms("extract", false).unwrap(), "[]");
+    }
+    let calls: Vec<_> = events.try_iter().collect();
+    assert_eq!(calls.len(), 7);
+    assert!(calls[..3].iter().all(|e| e["status"] == "error"));
+    assert!(calls[3..].iter().all(|e| e["status"] == "ok"));
+    assert_eq!(calls[6]["kind"], "terminology");
+    assert_eq!(adapter.token_usage().total, 70);
+    assert_eq!(server.seen.try_iter().count(), 7);
 }
 
 #[test]
@@ -1352,6 +1467,7 @@ fn valid_json_with_invalid_fields_never_poisons_body_or_term_caches() {
                 0 => r#"[{"id":0,"output":"丢了公式"}]"#,
                 1 => r#"[{"id":0,"output":"得到公式 {v0}"}]"#,
                 2 => r#"{"error":"service unavailable"}"#,
+                3 => r#"[{"src":"null","tgt":"坏\u0000词条"}]"#,
                 _ => r#"[{"src":"Scalar","tgt":"标量"}]"#,
             }),
         )
@@ -1375,9 +1491,10 @@ fn valid_json_with_invalid_fields_never_poisons_body_or_term_caches() {
     assert!(body().contains("得到公式"));
     let terms = || adapter.llm_translate_terms("extract", false).unwrap();
     assert!(terms().contains("error"));
+    assert!(terms().contains(r"\u0000"));
     assert!(terms().contains("标量"));
     assert!(terms().contains("标量"));
-    assert_eq!(server.seen.try_iter().count(), 4);
+    assert_eq!(server.seen.try_iter().count(), 5);
 }
 
 #[test]
@@ -1518,6 +1635,7 @@ fn pipe_shares_channels_cache_and_cumulative_usage_without_probing() {
         json!({"id":7,"kind":"text","text":"What is a word?"}),
         json!({"id":3,"kind":"prompt","text":"raw prompt"}),
         json!({"id":9,"kind":"unknown","text":"do not leak this"}),
+        json!({"id":10,"kind":"text","text":"do not leak this","cache_scope":"private"}),
     ];
     let input = frames
         .iter()
@@ -1530,7 +1648,7 @@ fn pipe_shares_channels_cache_and_cumulative_usage_without_probing() {
     assert_eq!(replies.len(), frames.len());
     assert_eq!(
         replies[0],
-        json!({"type":"ready","supports_prompt":true,"term_supports_prompt":true,"supports_term_text":true})
+        json!({"type":"ready","supports_prompt":true,"term_supports_prompt":true,"supports_term_text":true,"supports_cache_scope":true})
     );
     let mut previous = [0; 2];
     for frame in &replies[1..] {
@@ -1539,8 +1657,9 @@ fn pipe_shares_channels_cache_and_cumulative_usage_without_probing() {
             2 => assert_eq!(frame["output"], "[]"),
             4 => assert_eq!(frame["output"], "术语引擎普通译文"),
             7 => assert_eq!(frame["output"], "译文"),
-            9 => {
+            9 | 10 => {
                 assert!(frame["error"].is_string());
+                assert!(!frame.to_string().contains("private"));
                 continue;
             }
             _ => panic!("unexpected frame"),

@@ -167,7 +167,7 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
         return control::web(home, &options.legacy_root, raw).await;
     }
     let inputs = collect(home, &basic["input_files"])?;
-    let model = command_line_model(options.config, env::var_os("OPENAI_BASE_URL").as_deref())?;
+    let model = command_line_model(options.config, |name| env::var_os(name))?;
     dispatch_model(
         home,
         inputs,
@@ -180,19 +180,32 @@ async fn dispatch(home: &Path, options: Options) -> Result<()> {
     .await
 }
 
-/// Match the Python SDK's base_url=None fallback only for direct CLI jobs.
-/// Run after CLI / PDF2ZH_* / TOML / profile selection and before validation
-/// and cache scoping. A web profile or a JSON caller owns its own endpoints.
-fn command_line_model(mut raw: Value, openai_base: Option<&std::ffi::OsStr>) -> Result<Value> {
-    if let Some(base) = openai_base {
+/// Resolve the SDK defaults only for direct CLI jobs, after CLI / PDF2ZH_* /
+/// TOML / profile selection and before validation and cache scoping. A web
+/// profile or JSON caller owns its own endpoints. Never substitute credentials.
+fn command_line_model(
+    mut raw: Value,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Value> {
+    for (flag, field, variable) in [
+        ("openai", "openai_base_url", "OPENAI_BASE_URL"),
+        (
+            "azureopenai",
+            "azure_openai_base_url",
+            "AZURE_OPENAI_ENDPOINT",
+        ),
+    ] {
         for prefix in ["", "term_"] {
-            let section = format!("{prefix}openai_detail");
-            let key = format!("{prefix}openai_base_url");
-            if raw[format!("{prefix}openai")] == true && raw[&section][&key].is_null() {
+            let section = format!("{prefix}{flag}_detail");
+            let key = format!("{prefix}{field}");
+            if raw[format!("{prefix}{flag}")] == true
+                && raw[&section][&key].is_null()
+                && let Some(base) = lookup(variable)
+            {
                 let endpoint = base
                     .to_str()
                     .filter(|value| !value.is_empty() && value.trim() == *value)
-                    .context("OPENAI_BASE_URL 不是有效的 HTTP(S) 地址。")?;
+                    .with_context(|| format!("{variable} 不是有效的 HTTP(S) 地址。"))?;
                 raw[section][key] = json!(endpoint);
             }
         }
@@ -245,7 +258,7 @@ pub(crate) async fn dispatch_model(
     {
         // Reject syntax errors before downloading assets or creating output
         // directories. The worker will check the actual per-document bounds.
-        crate::pages::select(pages, 10_000)?;
+        crate::pages::validate_syntax(pages)?;
     }
     settings::strip_launch_paths(&mut model);
     let tr = &model["translation"];
@@ -666,6 +679,12 @@ mod tests {
     use super::*;
     #[test]
     fn openai_sdk_default_only_fills_omitted_cli_endpoints() -> Result<()> {
+        let with_openai = |raw, base: Option<&str>| {
+            command_line_model(raw, |name| {
+                assert_eq!(name, "OPENAI_BASE_URL");
+                base.map(Into::into)
+            })
+        };
         let raw = json!({
             "openai":true, "openai_detail":{"openai_api_key":"dummy-main"},
             "term_openai":true,"term_openai_detail":{"term_openai_api_key":"dummy-terms",
@@ -675,11 +694,11 @@ mod tests {
         let terms = "term_extraction_engine_settings";
         let url = "openai_base_url";
         let gateway = "http://127.0.0.1:9876/v1";
-        let model = command_line_model(raw.clone(), Some(gateway.as_ref()))?;
+        let model = with_openai(raw.clone(), Some(gateway))?;
         assert_eq!(model[main][url], gateway);
         assert_eq!(model[terms][url], "https://explicit.invalid/v1");
         assert_eq!(
-            command_line_model(raw.clone(), None)?[main][url],
+            with_openai(raw.clone(), None)?[main][url],
             "https://api.openai.com/v1"
         );
         for invalid in [
@@ -688,20 +707,72 @@ mod tests {
             "file:///tmp",
             "https://user:secret@bad.invalid/v1",
         ] {
-            let err = command_line_model(raw.clone(), Some(invalid.as_ref())).unwrap_err();
+            let err = with_openai(raw.clone(), Some(invalid)).unwrap_err();
             assert!(!format!("{err:#}").contains("secret"));
         }
         let mut terms_only = raw;
         terms_only["openai_detail"]["openai_base_url"] = json!("https://configured.invalid/v1");
         terms_only["term_openai_detail"]["term_openai_base_url"] = Value::Null;
-        let model = command_line_model(terms_only, Some(gateway.as_ref()))?;
+        let model = with_openai(terms_only, Some(gateway))?;
         assert_eq!(model[main][url], "https://configured.invalid/v1");
         assert_eq!(model[terms][url], gateway);
         let other = json!({"deepseek":true,"deepseek_detail":{"deepseek_api_key":"dummy-other"}});
         assert_eq!(
-            command_line_model(other.clone(), Some("invalid".as_ref()))?,
+            with_openai(other.clone(), Some("invalid"))?,
             settings::model(&other)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn azure_sdk_default_is_scoped_to_missing_azure_openai_endpoints() -> Result<()> {
+        let mut raw = json!({
+            "azureopenai":true,"azureopenai_detail":{"azure_openai_api_key":"fixture-main"},
+            "term_openai":true,"term_openai_detail":{"term_openai_api_key":"fixture-term"},
+        });
+        let lookup = |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "OPENAI_BASE_URL" => Some("https://ordinary.invalid/v1".into()),
+                "AZURE_OPENAI_ENDPOINT" => Some("https://azure.invalid".into()),
+                _ => panic!("unrelated variable"),
+            }
+        };
+        let main = "translate_engine_settings";
+        let terms = "term_extraction_engine_settings";
+        let url = "azure_openai_base_url";
+        assert!(command_line_model(raw.clone(), |_| None).is_err());
+        let model = command_line_model(raw.clone(), lookup)?;
+        assert_eq!(model[main][url], "https://azure.invalid");
+        assert_eq!(
+            model[terms]["openai_base_url"],
+            "https://ordinary.invalid/v1"
+        );
+        assert!(raw["azureopenai_detail"][url].is_null());
+
+        raw["azureopenai_detail"][url] = json!("https://explicit.invalid");
+        raw["term_openai"] = json!(false);
+        raw["term_azureopenai"] = json!(true);
+        raw["term_azureopenai_detail"] = json!({"term_azure_openai_api_key":"fixture-terms"});
+        let model = command_line_model(raw.clone(), lookup)?;
+        assert_eq!(model[main][url], "https://explicit.invalid");
+        assert_eq!(model[terms][url], "https://azure.invalid");
+        for invalid in [
+            "",
+            " ",
+            "https://user:secret@bad.invalid",
+            "https://bad.invalid/?key=secret",
+        ] {
+            let err = command_line_model(raw.clone(), |name| {
+                assert_eq!(name, "AZURE_OPENAI_ENDPOINT");
+                Some(invalid.into())
+            })
+            .unwrap_err();
+            assert!(!format!("{err:#}").contains("secret"));
+        }
+        raw["term_azureopenai_detail"]["term_azure_openai_base_url"] =
+            json!("https://terms.invalid");
+        let model = command_line_model(raw.clone(), |_| panic!("explicit endpoints"))?;
+        assert_eq!(model, settings::model(&raw)?);
         Ok(())
     }
 

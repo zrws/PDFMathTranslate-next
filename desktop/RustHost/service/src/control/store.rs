@@ -304,8 +304,25 @@ impl Store {
                     .find(|r| r["task_id"] == id && recent(r, time) && r["response"].is_object())
                     .map(|r| &r["response"])
             })
-            .or_else(|| self.export_snapshot(id))
             .cloned()
+            .or_else(|| {
+                let mut task = self.export_snapshot(id)?.clone();
+                // Python captured the job before auto-save finished. Clearing
+                // history updated only its paths and revision. Once its 24 h
+                // receipt expires this can be the only recovery copy. Expose
+                // completed output to export only, never revive a live job or
+                // rewrite the archived snapshot.
+                if task["status"] == "running"
+                    && task["phase"] == "finalizing"
+                    && task["saving"] == true
+                    && task["outputs"].as_object().is_some_and(|v| !v.is_empty())
+                {
+                    task["status"] = json!("done");
+                    task["saving"] = json!(false);
+                    task["progress"] = json!(100);
+                }
+                Some(task)
+            })
     }
 
     /// Both the older Python store and the native controller recover cleared

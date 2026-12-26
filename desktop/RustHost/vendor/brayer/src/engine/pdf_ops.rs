@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `crate::{device, draw, geom, interp, metrics, pdf, rawdict, render}`, `crate::engine::errors::{BridgeError, EngineError}`, `regex`, `serde_json`, and `sha2`
-//! [OUTPUT]: provides pure-Rust PDF inspection (`Pages`, `VisualLine`, `DocPreScan`, `load_shared_doc`, `page_count`, `image_pages`, `image_pages_doc`, `primary_font_family`, `code_fonts`, `code_fonts_for_doc`, `formula_font_override`, `upright_copy`, `upright_copy_or_load`, `upright_copy_or_load_with_prescan`, `render_page`, `merge_pages`, `merge_pages_returning_doc`), quality gate (`page_health`, `duplicated_lines`, `layout_flaws`, `Verdict`, `judge`, `judge_doc`), routing/chunking (`route_pages`, `route_pages_doc`, `chunk_pages`), page-spec utilities (`compress_pages`, `parse_pages`), `sha256_short`, and bounded parallel helper `par_map_bounded`
+//! [OUTPUT]: provides pure-Rust PDF inspection (`Pages`, `VisualLine`, `DocPreScan` including the last picture candidate, `load_shared_doc`, `page_count`, `image_pages`, `image_pages_doc`, `primary_font_family`, `code_fonts`, `code_fonts_for_doc`, `formula_font_override`, `upright_copy`, `upright_copy_or_load`, `upright_copy_or_load_with_prescan`, `render_page`, `merge_pages`, `merge_pages_returning_doc`), quality gate (`page_health`, `duplicated_lines`, `layout_flaws`, `Verdict`, `judge`, `judge_doc`), routing/chunking (`route_pages`, `route_pages_doc`, `chunk_pages`), page-spec utilities (`compress_pages`, `parse_pages`), `sha256_short`, and bounded parallel helper `par_map_bounded`
 //! [POS]: pure-Rust PDF inspection, quality gate, routing, and document utility module replacing `engine-bridge/pdf2zh_bridge/pdf_ops.py` and the judging/routing core of `document.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
@@ -1250,6 +1250,9 @@ pub struct DocPreScan {
     /// on both halves after typesetting to preserve the input's displayed size.
     pub turns: HashMap<usize, i64>,
     pub image_pages: HashSet<usize>,
+    /// Final selected page which can contain an OCR picture. Retain only a
+    /// page number, never an extra list of image bounds, traces or pixels.
+    pub last_picture_page: Option<usize>,
     pub code_fonts: HashMap<String, bool>,
 }
 
@@ -1288,7 +1291,7 @@ fn prescan_page(
     doc: &Document,
     page_id: ObjectId,
     observer: Option<&(dyn Fn(&interp::Trace) + Sync)>,
-) -> (i64, bool, FontCounts) {
+) -> (i64, bool, FontCounts, bool) {
     let trace = trace_page(doc, page_id);
     if let Some(observe) = observer {
         observe(&trace);
@@ -1386,7 +1389,12 @@ fn prescan_page(
             }
         }
     }
-    (turn, is_image_page, counts)
+    // Conservative superset of draw::images, which also sees shaded fills.
+    let picture = super::desktop::options().is_some_and(|job| job.image_ocr)
+        && trace.events.iter().any(|event| {
+            matches!(event, DeviceEvent::FillImage { .. } | DeviceEvent::FillShade { .. })
+        });
+    (turn, is_image_page, counts, picture)
 }
 
 fn finalize_code_fonts(counts: FontCounts) -> HashMap<String, bool> {
@@ -1441,6 +1449,7 @@ pub fn prepare_pages_with_observer(
         page_ids.iter().enumerate().map(|(i, &id)| (i + 1, id)).collect()
     };
     let mut image_pages = HashSet::new();
+    let mut last_picture_page = None;
     let mut font_stats = FontCounts::new();
     let mut turns = HashMap::new();
     // Drop individual page traces before starting the next bounded batch.
@@ -1460,6 +1469,9 @@ pub fn prepare_pages_with_observer(
             if stats.1 {
                 image_pages.insert(num);
             }
+            if stats.3 {
+                last_picture_page = Some(num);
+            }
             // Merge now, rather than retaining one statistics map per page.
             for (name, (lines, code)) in stats.2 {
                 let counts = font_stats.entry(name).or_default();
@@ -1471,6 +1483,7 @@ pub fn prepare_pages_with_observer(
     Ok((changed, DocPreScan {
         turns,
         image_pages,
+        last_picture_page,
         code_fonts: finalize_code_fonts(font_stats),
     }))
 }

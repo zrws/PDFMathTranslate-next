@@ -9,6 +9,7 @@ pub mod desktop;
 pub mod document;
 pub mod engines;
 pub mod errors;
+pub mod formula_rule;
 pub mod glossary;
 pub mod layout_rpc;
 pub mod ocr_engine;

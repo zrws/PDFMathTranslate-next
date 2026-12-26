@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*` and `crate::engine::translator`
-//! [OUTPUT]: provides `Session`, `Sessions`, adaptive QPS/concurrency pacing, lazy warmup, and daemon worker pool
+//! [OUTPUT]: provides `Session` with bounded title memory, `Sessions`, adaptive QPS/concurrency pacing, lazy warmup, and daemon worker pool
 //! [POS]: adaptive concurrency and connection pool layer inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -494,6 +494,7 @@ pub struct Session {
     pub(super) term_workers: usize,
     pub brief: Option<Brief>,
     pub brief_section: String,
+    pub(super) titles: Mutex<TitleHistory>,
     pub(super) pace: Arc<PaceState>,
     pub(super) hello: Arc<HelloProbe>,
     pub(super) usage_state: Mutex<UsageState>,
@@ -609,6 +610,7 @@ impl Session {
             term_workers: most_out,
             brief: None,
             brief_section: String::new(),
+            titles: Mutex::default(),
             pace,
             hello,
             usage_state: Mutex::new(UsageState::default()),

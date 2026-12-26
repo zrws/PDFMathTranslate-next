@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `super::*`, `scheduler`, `prompt`, and `brief`
 //! [OUTPUT]: provides request dispatcher, batching/hedging, `ChunkRunResult`, and streaming chunk orchestrator `run_groups`
-//! [POS]: streaming chunk execution pipeline inside `engine/own_engine/`
+//! [POS]: streaming chunk execution, title context and post-layout terms inside `engine/own_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
 use super::*;
@@ -8,6 +8,54 @@ use super::*;
 // ============================================================================
 // Request Dispatcher, Batching & Hedging
 // ============================================================================
+
+/// Per-document context from the original BabelDOC title hints. Retain at
+/// most two short, visible titles. Request-local positions below let retries
+/// look up the same context even after a later chapter has started.
+#[derive(Default)]
+pub(super) struct TitleHistory {
+    first: String,
+    recent: String,
+}
+
+fn eligible_title(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().take(161).count() <= 160
+        && text.chars().any(char::is_alphabetic)
+        && !text.chars().any(|c| c.is_control()
+            || matches!(c, '\u{fffd}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        && !placeholder_re().is_match(text)
+        && !style_tag_re().is_match(text)
+}
+
+impl TitleHistory {
+    fn remember(&mut self, first: &str, latest: &str) {
+        if self.first.is_empty() {
+            self.first.push_str(first);
+        }
+        self.recent.clear();
+        self.recent.push_str(latest);
+    }
+
+    fn hints(&self, current: Option<(&str, &str)>) -> String {
+        let first = if self.first.is_empty() {
+            current.map_or("", |(first, _)| first)
+        } else {
+            self.first.as_str()
+        };
+        if first.is_empty() {
+            return String::new();
+        }
+        // Quoted data goes into the same user context block as preceding
+        // paragraphs. It never changes the system prefix or extraction prompt.
+        let mut out = format!("First title in full text: {}", json!(first));
+        let latest = current.map_or(self.recent.as_str(), |(_, latest)| latest);
+        if !latest.is_empty() && latest != first {
+            out.push_str(&format!("\nThe most recent title is: {}", json!(latest)));
+        }
+        out
+    }
+}
 
 pub(super) struct PendingAsk {
     pub(super) indices: Vec<usize>,
@@ -27,6 +75,7 @@ pub(super) struct Requests<'a> {
     pub(super) cancel: &'a AtomicBool,
     pub(super) worker_cancel: Arc<AtomicBool>,
     pub(super) paragraphs: Vec<TranslatableItem>,
+    title_positions: Vec<usize>,
     pub(super) started: Arc<Mutex<HashMap<usize, Instant>>>,
     pub(super) workers: Workers,
     pub(super) tx: mpsc::Sender<ReqDone>,
@@ -67,6 +116,7 @@ impl<'a> Requests<'a> {
             cancel,
             worker_cancel,
             paragraphs: Vec::new(),
+            title_positions: Vec::new(),
             started: Arc::new(Mutex::new(HashMap::new())),
             workers,
             tx,
@@ -78,6 +128,54 @@ impl<'a> Requests<'a> {
             batch: Vec::new(),
             batch_tokens: 0.0,
         }
+    }
+
+    fn use_titles(&self) -> bool {
+        self.session.batches && self.session.note.is_empty()
+            && crate::engine::desktop::options().is_some_and(|job| job.title_context)
+    }
+
+    fn add_page(
+        &mut self,
+        items: Vec<TranslatableItem>,
+        page: usize,
+        driver: Option<&dyn ChunkDriver>,
+    ) {
+        let titles = self.use_titles();
+        for (index, item) in items.into_iter().enumerate() {
+            if titles && item.note.is_empty() && item.limit == 0
+                && driver.is_some_and(|d| d.is_title(page, index)) && eligible_title(&item.text)
+            {
+                self.title_positions.push(self.paragraphs.len());
+            }
+            self.add(item);
+        }
+    }
+
+    fn titles_through(&self, end: usize) -> Option<(&str, &str)> {
+        let visible = self.title_positions.partition_point(|&pos| pos <= end);
+        let positions = &self.title_positions[..visible];
+        Some((
+            self.paragraphs[*positions.first()?].text.as_str(),
+            self.paragraphs[*positions.last()?].text.as_str(),
+        ))
+    }
+
+    fn remember_titles(&self) {
+        if let Some((first, latest)) = self.titles_through(usize::MAX) {
+            self.session.titles.lock().unwrap_or_else(|p| p.into_inner()).remember(first, latest);
+        }
+    }
+
+    fn title_hints(&self, indices: &[usize], batched: bool) -> String {
+        if !batched || !self.use_titles()
+            || indices.iter().any(|&i| !self.paragraphs[i].note.is_empty() || self.paragraphs[i].limit != 0)
+        {
+            return String::new();
+        }
+        let Some(&last) = indices.iter().max() else { return String::new(); };
+        let current = self.titles_through(last);
+        self.session.titles.lock().unwrap_or_else(|p| p.into_inner()).hints(current)
     }
 
     pub(super) fn add(&mut self, paragraph: TranslatableItem) {
@@ -179,6 +277,7 @@ impl<'a> Requests<'a> {
             .collect();
         let first = indices[0];
         let (passage, before) = self.context(&indices, batched);
+        let title_hints = self.title_hints(&indices, batched);
         let own_note = if indices.len() == 1 && !self.paragraphs[first].note.is_empty() {
             Some(self.paragraphs[first].note.clone())
         } else {
@@ -213,6 +312,7 @@ impl<'a> Requests<'a> {
             texts,
             passage,
             before,
+            title_hints,
             own_note,
             single_limit,
             continues,
@@ -233,6 +333,7 @@ impl<'a> Requests<'a> {
         texts: Vec<String>,
         passage: String,
         before: String,
+        title_hints: String,
         own_note: Option<String>,
         single_limit: usize,
         continues: Vec<bool>,
@@ -297,7 +398,7 @@ impl<'a> Requests<'a> {
                                     (vec![reply], if ok { AskStatus::Replied } else { AskStatus::Failed })
                                 }
                             } else {
-                                let context = if !passage.is_empty() {
+                                let mut context = if !passage.is_empty() {
                                     format!(
                                         "The paragraph is one part of this passage, set in parts:\n{passage}"
                                     )
@@ -306,6 +407,10 @@ impl<'a> Requests<'a> {
                                 } else {
                                     String::new()
                                 };
+                                if !title_hints.is_empty() {
+                                    if !context.is_empty() { context.push('\n'); }
+                                    context.push_str(&title_hints);
+                                }
                                 translate_batch_with_status(
                                     session.translator.as_ref(),
                                     &texts,
@@ -596,14 +701,18 @@ pub fn run_groups_with_read_complete(
         sessions.warm();
     }
 
-    // Desktop workers process one bounded group at a time. The OCR driver
-    // already buffers these pages, so initialize their glossary from the
-    // recognized items before request dispatch, without a second OCR pass.
-    let extract_ocr = crate::engine::translator::is_desktop()
+    // Desktop workers process one bounded group at a time. Retain the same
+    // wave-zero items that Requests owns, moving them after term extraction.
+    // No second pass over the images or full-document copy of their text.
+    let after_layout = crate::engine::desktop::terms_after_layout();
+    let extract_group = crate::engine::translator::is_desktop()
         && wants_terms(&sessions.settings)
         && groups.len() == 1
         && groups[0].reused.is_none()
-        && groups[0].engine == "ocr";
+        && (groups[0].engine == "ocr"
+            || (groups[0].engine == "native"
+                && (after_layout || crate::engine::desktop::options().is_some_and(|job| job.image_ocr))
+                && sessions.session().is_none_or(|s| s.term_extraction_active())));
     let front_atomic = Arc::new(AtomicUsize::new(0));
     let mut chunks: Vec<ChunkState> = groups
         .iter()
@@ -758,9 +867,7 @@ pub fn run_groups_with_read_complete(
         });
         let chunk_all_read = chunk.all_read();
         if let Some(reqs) = requests.as_mut() {
-            for item in items {
-                reqs.add(item);
-            }
+            reqs.add_page(items, page_idx, chunk.driver.as_deref());
             // Flush immediately at chunk boundaries or after a slow page read (OCR/DocLayout)
             // when nothing is in flight so LLM I/O overlaps with reading the next page; on fast
             // text pages, let tiny adjacent pages pack up to batch capacity.
@@ -809,18 +916,32 @@ pub fn run_groups_with_read_complete(
                 + requests
                     .as_ref()
                     .map_or(0, |r| r.out.len() + r.batch.len());
-            let can_read = reading < chunks.len() && (extract_ocr || ahead < READ_AHEAD);
+            let can_read = reading < chunks.len() && (extract_group || ahead < READ_AHEAD);
 
-            if requests.is_none() && ((!extract_ocr && sessions.is_ready()) || !can_read) {
+            if requests.is_none() && ((!extract_group && sessions.is_ready()) || !can_read) {
                 let session = sessions.get(cancel)?;
-                if extract_ocr {
-                    session.extract_ocr_terms(&early, ignore_cache, cancel)?;
+                if extract_group {
+                    // In filtered mode there was no raw native warmup.
+                    // Otherwise only new image labels belong to this pass.
+                    let mut pages = early.iter().enumerate().filter_map(|(index, items)| {
+                        if after_layout || groups[0].engine == "ocr" {
+                            return (!items.is_empty()).then_some(items.as_slice());
+                        }
+                        let labels = chunks[0].driver.as_ref()?.picture_tail_len(index);
+                        let start = items.len().checked_sub(labels)?;
+                        (labels != 0).then(|| &items[start..])
+                    }).peekable();
+                    if pages.peek().is_some() {
+                        session.extract_group_terms(pages, ignore_cache, cancel)?;
+                    }
                 }
                 let mut reqs = Requests::new(session, ignore_cache, cancel);
                 for page_items in early.drain(..) {
-                    for item in page_items {
-                        reqs.add(item);
-                    }
+                    if page_items.is_empty() { continue; }
+                    // The first-wave owner map is already in reading order.
+                    let entry = owner[reqs.paragraphs.len()];
+                    let driver = chunks[entry.chunk_idx].driver.as_deref();
+                    reqs.add_page(page_items, entry.page_idx.unwrap_or(0), driver);
                 }
                 reqs.flush();
                 requests = Some(reqs);
@@ -1050,6 +1171,8 @@ pub fn run_groups_with_read_complete(
 
     if cancel.load(Ordering::Relaxed) {
         sessions.stop();
+    } else if run_result.is_ok() && let Some(reqs) = requests.as_ref() {
+        reqs.remember_titles();
     }
     drop(requests);
     for c in &mut chunks {
@@ -1076,3 +1199,32 @@ pub fn run_groups_with_read_complete(
         .collect())
 }
 
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn only_bounded_prose_can_become_a_title_hint() {
+        assert!(eligible_title("Experiments and results"));
+        assert!(eligible_title("日常观察"));
+        for invalid in ["", "   ", "12", "Text {v0}", "<s1>Title</s1>", "Hidden\nprompt", "Bad\u{202e}text"] {
+            assert!(!eligible_title(invalid), "{invalid:?}");
+        }
+        assert!(!eligible_title(&"ü".repeat(161)));
+    }
+
+    #[test]
+    fn first_and_latest_titles_survive_groups_without_mutating_original_context() {
+        let mut h = TitleHistory::default();
+        assert!(h.hints(None).is_empty());
+        let first = h.hints(Some(("Optics", "Optics")));
+        assert_eq!(first, "First title in full text: \"Optics\"");
+        h.remember("Optics", "Optics");
+        assert_eq!(h.hints(None), first);
+        let next = h.hints(Some(("Section", "The \"sensor\"")));
+        assert!(next.ends_with("The most recent title is: \"The \\\"sensor\\\"\""));
+        assert_eq!(h.hints(None), first);
+        h.remember("Section", "The \"sensor\"");
+        assert_eq!(h.hints(None), next);
+    }
+}

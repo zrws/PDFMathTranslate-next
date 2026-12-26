@@ -9,6 +9,7 @@ pub(super) struct PageLayout {
     pub formulas: Vec<Rect>,
     pub protected: Vec<Rect>,
     tables: Vec<Rect>,
+    titles: Vec<Rect>,
 }
 
 impl PageLayout {
@@ -20,12 +21,8 @@ impl PageLayout {
             }
             match label.as_str() {
                 "isolate_formula" => layout.formulas.push(r),
-                "table"
-                | "table_text"
-                | "table_cell"
-                | "table_cell_hybrid"
-                | "wired_table_cell"
-                | "wireless_table_cell" => {
+                "title" => layout.titles.push(r),
+                label if shared::table_layout(label) => {
                     layout.tables.push(r);
                     layout.protected.push(r);
                 }
@@ -37,6 +34,16 @@ impl PageLayout {
             }
         }
         layout
+    }
+
+    /// A single OCR line or glyph span can straddle an entire table edge.
+    /// Ignore mere edge contact, but do not send partially covered rows.
+    pub fn touches_table(&self, rect: Rect, cells: &[Rect]) -> bool {
+        self.tables.iter().chain(cells).any(|&area| rect_intersects(rect, area))
+    }
+
+    pub fn inside_title(&self, rect: Rect) -> bool {
+        self.titles.iter().any(|&area| fraction(rect, area) > 0.5)
     }
 
     pub fn inside_table(&self, rect: Rect) -> bool {
@@ -175,6 +182,10 @@ mod tests {
         ]);
         assert!(!layout.inside_table(caption));
         assert!(layout.inside_table(cell));
+        assert!(!layout.touches_table(caption, &[]));
+        assert!(!layout.touches_table([0., 2., 10., 12.], &[]));
+        assert!(layout.touches_table([0., 10., 100., 20.], &[]));
+        assert!(PageLayout::default().touches_table(cell, &[cell]));
         assert_eq!(layout.protected, vec![caption, cell]);
         assert_eq!(layout.formulas, vec![formula]);
     }

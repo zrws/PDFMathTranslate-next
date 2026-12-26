@@ -10,7 +10,7 @@
 
 ### 可接收提示词的 14 个渠道
 
-前九个渠道走 OpenAI Chat Completions 协议，发送 Bearer 凭据和模型名，从 `choices[0].message.content` 读取结果。端点和选项由 [模型解析器](../vendor/brayer/src/engine/engines.rs) 与 [请求实现](src/providers/network/wire.rs) 共同决定。若启用 JSON 模式，调用方还需请求 JSON 格式才发送 `response_format`。SiliconFlow 的规则另列。
+前九个渠道走 OpenAI Chat Completions 协议，发送 Bearer 凭据和模型名，从 `choices[0].message.content` 读取结果。兼容网关将 `refusal` 设为空字符串或 `false` 时，正常内容仍可使用。明确拒答、内容过滤或截断的回复不会写入缓存。端点和选项由 [模型解析器](../vendor/brayer/src/engine/engines.rs) 与 [请求实现](src/providers/network/wire.rs) 共同决定。若启用 JSON 模式，调用方还需请求 JSON 格式才发送 `response_format`。SiliconFlow 的规则另列。
 
 | 渠道 | 端点、配置和返回值 |
 |---|---|
@@ -56,7 +56,7 @@
 
 ## 并发、缓存和错误处理
 
-直接运行原生命令行或调用 Python 绑定时，OpenAI 正文和术语渠道分别解析地址。只有 `openai_base_url` 未指定时才读取旧 SDK 的 `OPENAI_BASE_URL`。命令行参数、`PDF2ZH_*`、TOML 和已有渠道中指定的地址优先。环境地址无效会报错，不会回退到官方服务。此兼容逻辑不改写用户配置，不影响其他渠道、桌面或原始 JSON 协议。最终地址参与缓存键计算。
+直接运行原生命令行或调用 Python 绑定时，OpenAI 正文和术语渠道分别解析地址。只有 `openai_base_url` 未指定时才读取旧 SDK 的 `OPENAI_BASE_URL`。AzureOpenAI 独立处理，仅在 `azure_openai_base_url` 未指定时读取 `AZURE_OPENAI_ENDPOINT`，仍需提供原有 API 密钥。命令行参数、`PDF2ZH_*`、TOML 和已有渠道中指定的地址优先。环境地址无效会报错，不会回退到官方服务。此兼容逻辑不改写用户配置，不影响其他渠道、桌面或原始 JSON 协议。最终地址参与缓存键计算。
 
 使用 OpenAI 时，只有发往 `https://api.openai.com` 默认端口的请求才读取 `OPENAI_ORG_ID` 和 `OPENAI_PROJECT_ID` 并设置可选计费请求头。组织和项目也参与缓存隔离。自建网关、其他端口和 OpenAICompatible 渠道不会收到这两项环境变量。
 
@@ -66,14 +66,14 @@
 
 常规网络响应上限为 4 MiB。HTTP 客户端不自动跟随重定向。错误输出使用固定分类，避免回显密钥、完整请求地址、响应体和本地命令的标准错误。模型调用记录包含渠道用途、模型名、时长、状态及可用的 token 数量。即使模型拒答、截断或返回空译文，也会计入响应中已报告的用量。此类译文不会进入缓存。超时或断线时无法推算供应商的实际计费。
 
-[缓存](src/providers/cache.rs) 在应用数据目录下使用 `.cache/pdf2zh/translations.v1.db`。默认上限为 10 万条和 256 MiB。缓存键包含渠道、地址、语言对、模型参数、提示内容及其中命中的术语、正文或提词用途及 JSON 模式，使用摘要作键，独立密钥字段不参与。自动提词结果恢复为 CSV 后，只要实际发送的提示及模型参数不变，仍可复用正文缓存。命中的术语译法变更会生成新的缓存键。**缓存中的译文可直接读取**，敏感文档可设置 `translation.ignore_cache=true` 关闭读写和同文请求合并。
+[缓存](src/providers/cache.rs) 在应用数据目录下使用 `.cache/pdf2zh/translations.v1.db`。默认上限为 10 万条和 256 MiB。缓存键包含渠道、地址、语言对、模型参数、提示内容及其中命中的术语、正文或提词用途及 JSON 模式，使用摘要作键。普通渠道更换密钥不影响已有译文缓存。Dify 的应用密钥还决定同一端点调用哪个工作流，因此缓存键会纳入工作流密钥的摘要，缓存中不保存原始密钥。自动提词结果恢复为 CSV 后，只要实际发送的提示及模型参数不变，仍可复用正文缓存。命中的术语译法变更会生成新的缓存键。**缓存中的译文可直接读取**，敏感文档可设置 `translation.ignore_cache=true` 关闭读写和同文请求合并。
 
 ## 本地文本接口
 
 使用 `pdf2zh provider-json` 启动一个可复用进程。[Python 绑定](../../../bindings/python/pdf2zh_next/native_translator.py) 使用同一接口。所有输入输出均为 UTF-8 单行 JSON，单帧上限 16 MiB。密钥随第一行的设置对象经标准输入传入。避免把密钥写进命令行或日志。
 
-1. 首行提供 `settings`，可选 `resource_tier` 和 `cancel_on_eof`。收到 `{"type":"ready","supports_prompt":true,"term_supports_prompt":true,"supports_term_text":true}` 后根据三个布尔值判断正文提示、提词提示和术语渠道普通翻译是否可用。旧版本缺少 `supports_term_text` 时按 `false` 处理。失败则返回 `type=error`。
-2. 每个请求分配不重复的非负 64 位整数 `id`。例如 `{"id":7,"kind":"text","text":"A boundary condition."}`。`text` 翻译原文，`prompt` 发送自备正文提示，`term` 发送自备提词提示。`term_text` 使用术语渠道翻译普通文本，自动附加翻译提示及匹配的用户术语，和 `term` 共用术语渠道的限流与用量统计。两种请求的缓存按回复格式分开。可选 `ignore_cache` 和 `json_mode`，默认均为 `false`。
+1. 首行提供 `settings`，可选 `resource_tier` 和 `cancel_on_eof`。收到 `{"type":"ready","supports_prompt":true,"term_supports_prompt":true,"supports_term_text":true,"supports_cache_scope":true}` 后根据前三个布尔值判断正文提示、提词提示和术语渠道普通翻译是否可用。旧版本缺少 `supports_term_text` 或 `supports_cache_scope` 时按 `false` 处理。失败则返回 `type=error`。
+2. 每个请求分配不重复的非负 64 位整数 `id`。例如 `{"id":7,"kind":"text","text":"A boundary condition."}`。`text` 翻译原文，`prompt` 发送自备正文提示，`term` 发送自备提词提示。`term_text` 使用术语渠道翻译普通文本，自动附加翻译提示及匹配的用户术语，和 `term` 共用术语渠道的限流与用量统计。两种请求的缓存按回复格式分开。可选 `ignore_cache` 和 `json_mode`，默认均为 `false`。当握手包含 `supports_cache_scope=true` 时，请求可加 `cache_scope` 字段，值为参数的 SHA-256 摘要（64 个小写十六进制字符）。摘要只区分缓存和并发中的相同请求，不会发送给翻译渠道。未指定摘要的请求继续使用原有缓存键。
 3. 响应含同一 `id` 及 `output` 或 `error`。多个请求可乱序完成。不能识别请求编号时返回 `id=null`。最多 16 个工作线程，排队请求最多 128 个，接收的在途文本预算 32 MiB。默认在标准输入关闭后排空队列。设置 `cancel_on_eof=true` 可在客户端关闭时取消任务，并在排队超限时返回错误。
 4. `cache_hit=true` 表示成功读取已有本地缓存，计入原 Python 口径的 `translate_cache_call_count`。等待同文在途请求并共享成功结果时返回 `coalesced=true`，单独计入 `translate_coalesced_call_count`。一个调用只要有任一分段实际发出请求，两者均为 `false`。
 5. `token_usage.main` 和 `token_usage.term` 分别给出该进程正文和术语的累计 `total`、`prompt`、`completion`、`cache_hit_prompt`。读取最新累计值即可。这里的 `cache_hit_prompt` 是模型服务端报告的提示词缓存 token 数，与本地译文缓存无关。
@@ -94,7 +94,7 @@ cd ../..
 
 - [渠道测试](src/providers/tests.rs) 与 [网络测试](src/providers/network/tests.rs) 将各渠道指向回环服务器或本地测试进程。检查路径、请求头、参数、响应、认证失败、限流、取消、超时、恢复词表后的缓存命中、模型隔离、并发及命令进程清理。
 - [排版测试](../vendor/brayer/src/engine/text_engine/layout.rs) 校验中文和双向文字中的公式基线、缩放、样式与右边界。[字形测试](../vendor/brayer/src/engine/typeset/shaping.rs) 校验混合文字顺序、字体覆盖和字形宽度。可另用 [单页公式样例](../vendor/brayer/tests/fixtures/math-page.pdf) 检查行内公式和独立公式的实际输出。
-- [Python 调用测试](../../../tests/native/rust-bindings.py) 验证多个乱序请求、同文并发合并、JSON 请求隔离、术语翻译与提词提示、关闭时取消，以及原 BabelDOC 适配接口。`--profiles` 还会对 24 个渠道分别使用原始和已验证的 Python 配置进行握手，检查模型能力声明，全程不发送测试译文。
+- [Python 调用测试](../../../tests/native/rust-bindings.py) 验证多个乱序请求、同文并发合并、附加缓存参数、JSON 请求隔离、术语翻译与提词提示、关闭时取消，以及原 BabelDOC 适配接口。`--profiles` 还会对 24 个渠道分别使用原始和已验证的 Python 配置进行握手，检查模型能力声明，全程不发送测试译文。
 - [离线进程协议测试](../../../tests/native/rust-binding-contracts.py) 使用本地模拟命令验证已转换的 DeepSeek 参数、旧版导入、超长响应、空闲内存、子进程中断与超时回收。
 
 在安装了当前仓库 [Python 绑定](../../../bindings/python/) 的环境中执行以下命令。最后一条额外需要原 BabelDOC 0.6.2 及配套离线资源。

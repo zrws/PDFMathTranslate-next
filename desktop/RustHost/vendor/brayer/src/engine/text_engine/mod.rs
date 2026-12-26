@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `crate::{canvas, device, draw, geom, interp, metrics, pdf, rawdict, structure, table, ttf}` and `crate::engine::{assets, config, errors, ocr_engine, own_engine, pdf_ops, shared, typeset}`
 //! [OUTPUT]: exports `VERSION`, `STAGES`, `kept_file`, `paragraphs_file`, `read_kept`, `read_paragraphs`, `page_paragraphs`, and `TextChunkDriver`
-//! [POS]: module root for `text_engine/` holding shared constants, Unicode tables, geometry helpers, domain structs, and `PageText`
+//! [POS]: module root for `text_engine/` holding shared constants, Unicode tables, geometry helpers, trusted page roles, and `PageText`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
 mod compact;
@@ -884,6 +884,7 @@ struct TextParagraph {
     translation: Option<String>,
     placeholders: Vec<Placeholder>,
     in_cell: bool,
+    title: bool,
     flush_right: bool,
     note: String,
     continues: bool,
@@ -943,6 +944,7 @@ impl TextParagraph {
             translation: None,
             placeholders: Vec::new(),
             in_cell: false,
+            title: false,
             flush_right: false,
             note: String::new(),
             continues,
@@ -1494,7 +1496,12 @@ fn drawing_bound(path: &Drawing) -> Rect {
 }
 
 fn structure_elements_map(doc: &Document, page_id: ObjectId) -> HashMap<GlyphKey, usize> {
-    let res = structure::elements(doc, page_id);
+    page_structure(doc, page_id).0
+}
+
+fn page_structure(doc: &Document, page_id: ObjectId) -> (HashMap<GlyphKey, usize>, structure::PageRoles) {
+    let mut roles = structure::PageRoles::default();
+    let res = structure::elements_with_roles(doc, page_id, &mut roles);
     let mut map = HashMap::with_capacity(res.elements.len());
     for ((rx, ry, s), uid) in res.elements {
         let mut chars = s.chars();
@@ -1502,6 +1509,5 @@ fn structure_elements_map(doc: &Document, page_id: ObjectId) -> HashMap<GlyphKey
             map.insert((rx, ry, ch), uid);
         }
     }
-    map
+    (map, roles)
 }
-

@@ -1055,6 +1055,37 @@ fn page_and_cache_switches_can_be_saved_or_overridden_per_task() -> Result<()> {
 }
 
 #[test]
+fn script_and_region_tags_keep_their_locale_in_output_names() -> Result<()> {
+    for (locale, expected) in [
+        ("zh-Hant-TW", "zh-Hant-TW"),
+        ("zh-Hant-HK", "zh-Hant-HK"),
+        ("zh-Hans-CN", "zh-Hans-CN"),
+        ("sr-Latn-RS", "sr-Latn-RS"),
+        ("zh_Hant_HK", "zh-Hant-HK"),
+    ] {
+        let cfg = json!({"google":true,"translation":{"lang_in":locale,"lang_out":locale}});
+        let parsed = model(&cfg)?;
+        assert_eq!(parsed["translation"]["lang_in"], expected);
+        assert_eq!(parsed["translation"]["lang_out"], expected);
+    }
+    for locale in [
+        "zh-Hant-../TW",
+        r"zh-Hant-\TW",
+        "zh-Hant-TW:ads",
+        "sr-Latn-.RS",
+        "sr-La-RS",
+        "zh-Hant-HK-x",
+        "en-US.exe",
+        "zh-Hant-中",
+        "zh-Hant-TW\0",
+    ] {
+        let cfg = json!({"google":true,"translation":{"lang_out":locale}});
+        assert!(model(&cfg).is_err(), "{locale:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_zero_page_count_means_no_explicit_split() -> Result<()> {
     for literal in ["0", "'0'"] {
         let toml = format!("google=true\n[pdf]\nmax_pages_per_part={literal}\n");
@@ -1110,6 +1141,32 @@ fn advanced_translation_and_pdf_options_are_typed_and_validated() -> Result<()> 
         assert_eq!(changed["pdf"][field], true);
     }
     assert!(changed["pdf"]["formular_font_pattern"].is_null());
+    Ok(())
+}
+
+#[test]
+fn formula_overrides_survive_snapshots_and_reject_excessive_or_bad_patterns() -> Result<()> {
+    let (_tmp, mut store) = fresh()?;
+    let rules = json!({
+        "formular_font_pattern": r"(?i)^(?!.*text)(?P<face>[a-z]+)-(?P=face)$",
+        "formular_char_pattern": r"(?<!A)@(?!B)",
+    });
+    put(&mut store, &rules)?;
+    let (opts, worker) = task(&store, &file(), &json!({}), None)?;
+    for key in ["formular_font_pattern", "formular_char_pattern"] {
+        assert_eq!(opts[key], rules[key]);
+        assert_eq!(worker["pdf"][key], rules[key]);
+    }
+    for invalid in [r"(?<=a+)b", r"(?<=a|bc)d", r"(a)\9", r"(?=x{10000000})"] {
+        let update = json!({"formular_font_pattern": invalid});
+        assert!(put(&mut store, &update).is_err());
+        assert!(task(&store, &file(), &update, None).is_err());
+    }
+    let original = json!({"options": opts});
+    assert_eq!(
+        task(&store, &file(), &json!({}), Some(&original))?.1,
+        worker
+    );
     Ok(())
 }
 

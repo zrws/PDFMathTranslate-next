@@ -42,12 +42,21 @@ class Provider(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         model = payload["model"]
         self.server.calls.append(model)
+        if model in {"terms-a", "local-body"} and self.server.calls.count(model) == 1:
+            # These are failed attempts, not incomplete extraction batches.
+            self.send_response(429 if model == "terms-a" else 503)
+            self.send_header("Retry-After", "0.01")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         prompt = payload["messages"][-1]["content"]
         if model in TERMS:
             entries = [{"src": "spectral imaging", "tgt": TERMS[model]}]
             if model == "terms-partial":
                 entries += [
                     {"src": "results", "tgt": None},
+                    {"src": "bad\0source", "tgt": "术语"},
+                    {"src": "bad target", "tgt": "术\0语"},
                     {"src": "detection", "tgt": "错" * 3000},
                 ]
             result = json.dumps(entries, ensure_ascii=False)
@@ -166,6 +175,15 @@ def run(port, token, server, downloads):
         row = wait_until(final)
         assert row["status"] == "done", (model, terms, row.get("error"))
         assert row["extraction_complete"] is (terms != "terms-partial")
+        if model == "local-body" and terms == "terms-a":
+            calls = request("model-calls?task_id=" + accepted["id"])["rows"]
+            outcomes = {(r["kind"], r["status"], r["code"]) for r in calls}
+            assert {
+                ("terminology", "error", "http_429"),
+                ("terminology", "ok", ""),
+                ("translation", "error", "http_503"),
+                ("translation", "ok", ""),
+            } <= outcomes, calls
         assert bool(row.get("glossary_reused")) == reuse, (model, terms)
         if reuse:
             assert row["glossary_scope"] == "document"
@@ -176,6 +194,7 @@ def run(port, token, server, downloads):
         assert csv.startswith(codecs.BOM_UTF8 + b"source,target,tgt_lng")
         assert ("spectral imaging," + TERMS[terms]).encode() in csv
         assert b"detection" not in csv and b"results" not in csv
+        assert b"\0" not in csv
         pdf = request(route + "/download?kind=mono")
         with pymupdf.open(stream=pdf, filetype="pdf") as out:
             assert BODY[model] in "".join(out[0].get_text().split()), (model, terms)

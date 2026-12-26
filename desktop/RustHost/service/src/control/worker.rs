@@ -357,7 +357,6 @@ fn chinese_stage(label: &str) -> &'static str {
 struct Report {
     finish: Option<Value>,
     error: Option<String>,
-    extraction_complete: bool,
     metrics: Value,
     exit: Option<i32>,
 }
@@ -399,18 +398,22 @@ impl Report {
         Self {
             finish: None,
             error: None,
-            extraction_complete: true,
             metrics: json!({}),
             exit: None,
         }
     }
+
+    // Individual attempts can fail and then succeed on retry. The worker
+    // reports the actual outcome of every extraction batch, including OCR,
+    // in its final frame. Missing or malformed legacy flags are a miss.
+    fn terms_complete(&self) -> bool {
+        self.metrics["extraction_complete"].as_bool() == Some(true)
+    }
+
     fn event(&mut self, app: &App, task: &Value, mut event: Value) -> Result<()> {
         let id = text(&task["id"]);
         match text(&event["type"]) {
             "model_call" => {
-                if event["status"] != "ok" {
-                    self.extraction_complete = false;
-                }
                 let options = &task["options"];
                 let terms = event["kind"] == "terminology";
                 let channel = if terms && !text(&options["term_credential_provider"]).is_empty() {
@@ -441,7 +444,6 @@ impl Report {
                     self.finish.is_none() && event["outputs"].is_object(),
                     "工作进程返回了无效结果。"
                 );
-                self.extraction_complete &= event["extraction_complete"] == true;
                 add_metrics(&mut self.metrics, &event);
                 self.finish = Some(event["outputs"].take());
             }
@@ -850,7 +852,7 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<()> {
             outputs.remove("glossary");
         }
         if publish(&app, &id, &report, verified)?
-            && report.extraction_complete
+            && report.terms_complete()
             && glossary.is_object()
             && let Ok(Input {
                 paper: Some(paper),
@@ -912,10 +914,12 @@ mod tests {
 
     #[test]
     fn only_boolean_extraction_status_is_forwarded() {
+        assert!(!Report::new().terms_complete());
         for value in [json!(true), json!(false)] {
-            let mut result = json!({});
-            add_metrics(&mut result, &json!({"extraction_complete":value}));
-            assert_eq!(result["extraction_complete"], value);
+            let mut report = Report::new();
+            add_metrics(&mut report.metrics, &json!({"extraction_complete":value}));
+            assert_eq!(report.metrics["extraction_complete"], value);
+            assert_eq!(report.terms_complete(), value == true);
         }
         for value in [
             json!(1),
@@ -923,9 +927,10 @@ mod tests {
             Value::Null,
             json!({"key":"private"}),
         ] {
-            let mut result = json!({});
-            add_metrics(&mut result, &json!({"extraction_complete":value}));
-            assert_eq!(result, json!({}));
+            let mut report = Report::new();
+            add_metrics(&mut report.metrics, &json!({"extraction_complete":value}));
+            assert_eq!(report.metrics, json!({}));
+            assert!(!report.terms_complete());
         }
     }
 

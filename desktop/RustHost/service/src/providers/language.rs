@@ -4,10 +4,19 @@ use anyhow::{Result, bail};
 
 pub(super) fn map(service: &str, language: &str, target: bool) -> Result<String> {
     let code = language.to_ascii_lowercase();
-    let result = match (service, code.as_str()) {
-        ("DeepL", _) => return deepl(&code, target),
-        ("QwenMt", _) => qwen(&code)?,
-        ("Google", "zh") => "zh-CN",
+    // Only fold regional Chinese aliases for engines with fixed wire codes.
+    // Free-form prompts, user settings and output names retain the full tag.
+    let wire = match code.as_str() {
+        "zh-hans-cn" => "zh-cn",
+        "zh-hant-tw" => "zh-tw",
+        "zh-hant-hk" => "zh-hk",
+        other => other,
+    };
+    let result = match (service, wire) {
+        ("DeepL", _) => return deepl(wire, target),
+        ("QwenMt", _) => qwen(wire)?,
+        ("Google", "zh" | "zh-cn") => "zh-CN",
+        ("Google", "zh-tw" | "zh-hk") if wire != code => "zh-TW",
         ("Bing" | "Azure", "zh" | "zh-cn" | "zh-hans") => "zh-Hans",
         ("Bing" | "Azure", "zh-hk" | "zh-tw" | "zh-hant") => "zh-Hant",
         ("Bing", "auto") => "en",
@@ -64,4 +73,22 @@ fn qwen(code: &str) -> Result<&'static str> {
         "hi" => "Hindi",
         _ => bail!("Qwen-MT 不支持所选语言。"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_region_aliases_only_change_fixed_wire_codes() -> Result<()> {
+        assert_eq!(map("DeepL", "zh-Hant-TW", true)?, "ZH-HANT");
+        assert_eq!(map("DeepL", "zh-Hans-CN", false)?, "ZH");
+        assert_eq!(map("Azure", "zh-Hant-HK", true)?, "zh-Hant");
+        assert_eq!(map("Google", "zh-Hans-CN", true)?, "zh-CN");
+        assert_eq!(map("Google", "zh-Hant-TW", true)?, "zh-TW");
+        assert_eq!(map("QwenMt", "zh-Hant-HK", true)?, "Chinese");
+        assert_eq!(map("OpenAI", "zh-Hant-HK", true)?, "zh-Hant-HK");
+        assert_eq!(map("OpenAI", "sr-Latn-RS", true)?, "sr-Latn-RS");
+        Ok(())
+    }
 }

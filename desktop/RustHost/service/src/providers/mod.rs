@@ -173,14 +173,20 @@ impl Channel {
                 (Transport::Http(Box::new(net)), models, llm, wrap, max)
             }
         };
-        // Changing credentials for the same service does not change a
-        // translation. All other provider options affect its cache scope.
+        // Keep ordinary key rotation cache-neutral. Dify credentials also
+        // select the workflow at a shared /v1/workflows/run endpoint.
         let options = match &transport {
             Transport::Local(program) => program.scope(),
             Transport::Http(network) => {
                 let mut options = detail.clone();
                 if let Some(scope) = &network.account_scope {
                     options["openai_account_scope"] = json!(scope);
+                }
+                if service == "Dify"
+                    && let Some(key) = detail["dify_apikey"].as_str()
+                {
+                    options["dify_workflow_scope"] =
+                        json!(digest(&["dify-workflow-v1", key.trim()]));
                 }
                 if let Some(fields) = options.as_object_mut() {
                     fields.retain(|name, _| {

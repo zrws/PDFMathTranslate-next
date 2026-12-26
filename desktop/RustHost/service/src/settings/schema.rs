@@ -3,6 +3,7 @@
 //! engine defaults in TRANSLATION_ENGINE_METADATA order (config/model.py and
 //! config/translate_engine_model.py). Term sections use the same schema.
 use anyhow::{Context, Result, bail, ensure};
+use brayer::engine::formula_rule::{FormulaRule, RuleError};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::LazyLock};
@@ -385,7 +386,9 @@ static LANGUAGES: LazyLock<std::collections::HashMap<&'static str, &'static str>
     });
 
 pub fn normalize_lang(s: &str) -> String {
-    let value = s.trim();
+    // Accept legacy locale separators, but publish a path-safe BCP 47 tag.
+    let value = s.trim().replace('_', "-");
+    let value = value.as_str();
     let key = value.to_lowercase();
     match key.as_str() {
         "zh" | "zh-cn" | "简体中文" | "chinese" => "zh-CN",
@@ -565,8 +568,11 @@ pub(super) fn validate(settings: &mut Value) -> Result<()> {
     if let Some(family) = tr["primary_font_family"].as_str() {
         tr["primary_font_family"] = font(family)?
     }
-    static LANG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$").unwrap());
+    // The target is also part of the output filename. Allow one script
+    // plus one region, with no path characters, extensions or private tags.
+    static LANG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4}|-[a-zA-Z]{4}-[a-zA-Z]{2})?\z").unwrap()
+    });
     for key in ["lang_in", "lang_out"] {
         let code = normalize_lang(tr[key].as_str().unwrap_or_default());
         ensure!(
@@ -587,7 +593,11 @@ pub(super) fn validate(settings: &mut Value) -> Result<()> {
     );
     for key in ["formular_font_pattern", "formular_char_pattern"] {
         if let Some(s) = pdf[key].as_str() {
-            ensure!(Regex::new(s).is_ok(), "公式规则 {key} 格式无效。");
+            match FormulaRule::new(s) {
+                Ok(_) => {}
+                Err(RuleError::Syntax) => bail!("公式规则 {key} 格式无效。"),
+                Err(_) => bail!("公式规则 {key} 过长或过于复杂，请简化表达式。"),
+            }
         }
     }
     if pdf["enhance_compatibility"] == true {

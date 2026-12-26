@@ -2,8 +2,8 @@
 //! BabelDOC 0.6.2, format/pdf/document_il/utils/formular_helper.py,
 //! is_formulas_font (BabelDOC contributors, AGPL-3.0). The upstream Brayer
 //! defaults use a different, broader list of common prose faces.
+use crate::engine::formula_rule::{FormulaRule, RuleError};
 use aho_corasick::AhoCorasick;
-use regex::Regex;
 use std::sync::OnceLock;
 
 fn contains_any(cache: &'static OnceLock<AhoCorasick>, words: &[&str], font: &str) -> bool {
@@ -14,10 +14,10 @@ fn contains_any(cache: &'static OnceLock<AhoCorasick>, words: &[&str], font: &st
 
 /// The PDF parser already returns decoded PostScript font names. A subset
 /// prefix belongs to the embedding PDF, not to the typeface.
-pub(super) fn matches(name: &str, override_pattern: &Regex) -> bool {
+pub(super) fn matches(name: &str, override_pattern: &FormulaRule) -> Result<bool, RuleError> {
     let font = name.rsplit('+').next().unwrap_or_default().trim();
     if font.is_empty() {
-        return false;
+        return Ok(false);
     }
     static MATH: OnceLock<AhoCorasick> = OnceLock::new();
     static PROSE: OnceLock<AhoCorasick> = OnceLock::new();
@@ -42,7 +42,7 @@ pub(super) fn matches(name: &str, override_pattern: &Regex) -> bool {
         "XITSMath", "XITS Math", "IBMPlexMath", "IBM Plex Math",
     ];
     if contains_any(&MATH, MATH_NAMES, font) {
-        return true;
+        return Ok(true);
     }
     #[rustfmt::skip]
     const PROSE_PREFIXES: &[&str] = &[
@@ -74,11 +74,11 @@ pub(super) fn matches(name: &str, override_pattern: &Regex) -> bool {
             .is_some_and(|(_, suffix)| !suffix.is_empty())
         || contains_any(&PROSE, PROSE_NAMES, font)
     {
-        return false;
+        return Ok(false);
     }
     // Match from offset zero, like Python re.match. Reuse the validated
     // expression instead of re-compiling it inside a global lock per span.
-    override_pattern.find(font).is_some_and(|m| m.start() == 0)
+    override_pattern.matches(font)
 }
 
 #[cfg(test)]
@@ -86,14 +86,26 @@ mod tests {
     use super::*;
     #[test]
     fn custom_font_guard_uses_the_python_precedence() {
-        let selected = Regex::new(r"Courier|Helvetica|Consolas").unwrap();
-        assert!(matches("ABCDEF+ Courier ", &selected));
-        assert!(matches("Helvetica", &selected));
-        assert!(matches("XCharter-Math", &selected));
-        assert!(matches("XITSMath", &selected));
-        assert!(!matches("AdobeCourier", &selected));
-        assert!(!matches("CourierNewPSMT", &selected));
-        assert!(!matches("HelveticaNeue", &selected));
-        assert!(!matches("Calibri", &Regex::new(".*").unwrap()));
+        let selected = FormulaRule::new(r"Courier|Helvetica|Consolas").unwrap();
+        assert!(matches("ABCDEF+ Courier ", &selected).unwrap());
+        assert!(matches("Helvetica", &selected).unwrap());
+        assert!(matches("XCharter-Math", &selected).unwrap());
+        assert!(matches("XITSMath", &selected).unwrap());
+        assert!(!matches("AdobeCourier", &selected).unwrap());
+        assert!(!matches("CourierNewPSMT", &selected).unwrap());
+        assert!(!matches("HelveticaNeue", &selected).unwrap());
+        assert!(!matches("Calibri", &FormulaRule::new(".*").unwrap()).unwrap());
+    }
+
+    #[test]
+    fn extended_rules_keep_the_generic_name_and_prose_guards() {
+        let selected = FormulaRule::new(r"(?i)^(?!.*text).*math").unwrap();
+        assert!(matches("ABCDEF+CustomMath", &selected).unwrap());
+        assert!(!matches("ABCDEF+CustomMathText", &selected).unwrap());
+        assert!(!matches("ABCDEF+ArialMath", &selected).unwrap());
+        assert!(matches("ABCDEF+XCharter-Math", &FormulaRule::new("(?!)").unwrap()).unwrap());
+        let limited = FormulaRule::new(r"^(a|aa)+\1$").unwrap();
+        let text = format!("{}b", "a".repeat(24));
+        assert_eq!(matches(&text, &limited), Err(RuleError::MatchLimit));
     }
 }

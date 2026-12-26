@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `super::*`, `extract`, `layout`, and `mutate`
 //! [OUTPUT]: provides `TextChunkDriver` (2-wave streaming `ChunkDriver` sharing `Arc<Document>`) and `text_engine` unit tests
-//! [POS]: top-level chunk orchestration driver inside `engine/text_engine/`
+//! [POS]: indexed chunk driver and trusted cell and title tagging with native-page OCR/layout filtering inside `engine/text_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
 use super::*;
@@ -13,6 +13,10 @@ use super::*;
 pub(super) enum Wave0Target {
     Text { page_idx: usize, para_idx: usize },
     Image { page_idx: usize, pic_idx: usize },
+}
+
+fn picture_tail(targets: &[Wave0Target]) -> usize {
+    targets.iter().rev().take_while(|t| matches!(t, Wave0Target::Image { .. })).count()
 }
 
 const TEXT_PREFETCH_WINDOW: usize = 6;
@@ -32,6 +36,69 @@ pub(super) struct PrefetchedTextPage {
     pub(super) pic: OcrPage,
 }
 
+// Picture OCR is local. Apply the same layout exclusions as native text
+// before its recognized labels can become terminology or translation items.
+fn read_picture_labels(
+    source: &Document,
+    page_id: ObjectId,
+    number: usize,
+    text: &PageText,
+    layout: &PageLayout,
+) -> Result<OcrPage, BridgeError> {
+    let exclude_tables = crate::engine::desktop::options().is_some_and(|o| !o.tables);
+    let page = crate::render::PageTarget::Resolved(page_id);
+    ocr_engine::read_pictures_filtered(source, page, page_id, number, |area| {
+        !(exclude_tables && layout.touches_table(area, &text.table_cells)
+            || layout.formulas.iter().any(|&formula| inside(area, formula)))
+    })
+}
+
+/// An ambiguous, untagged or mixed line is not structural evidence.
+/// Use only the owner IDs of the actual, visible paragraph glyphs.
+fn unique_owner(
+    paragraph: &TextParagraph,
+    elements: &HashMap<GlyphKey, usize>,
+) -> Option<usize> {
+    let mut owner = None;
+    for key in paragraph.lines.iter().flat_map(|line| &line.body).flat_map(|s| &s.at) {
+        if key.2.is_whitespace() { continue; }
+        let &id = elements.get(key)?;
+        if owner.is_some_and(|previous| previous != id) { return None; }
+        owner = Some(id);
+    }
+    owner
+}
+
+fn mark_page_roles(
+    paragraphs: &mut Vec<TextParagraph>,
+    layout: &PageLayout,
+    elements: &HashMap<GlyphKey, usize>,
+    roles: &structure::PageRoles,
+) {
+    let Some(job) = crate::engine::desktop::options() else { return; };
+    if !job.title_context && (job.tables || roles.cells.is_empty()) { return; }
+    let mut after_cell = false;
+    paragraphs.retain_mut(|p| {
+        // A weak or partial tag never overrules geometry. All visible
+        // non-space glyphs must have the very same trusted TD/TH owner.
+        let owner = if roles.headings.is_empty() && roles.cells.is_empty() {
+            None
+        } else {
+            unique_owner(p, elements)
+        };
+        let cell = owner.is_some_and(|id| roles.cells.contains(&id));
+        if !job.tables && cell {
+            after_cell = true;
+            return false;
+        }
+        if std::mem::take(&mut after_cell) { p.continues = false; }
+        let tagged = owner.is_some_and(|id| roles.headings.contains(&id));
+        p.title = job.title_context && !cell && (tagged || layout.inside_title(p.rect()))
+            && !p.in_cell && !layout.inside_table(p.rect());
+        true
+    });
+}
+
 fn analyse_upright_text_page(
     source: &Document,
     source_page_id: ObjectId,
@@ -40,23 +107,23 @@ fn analyse_upright_text_page(
 ) -> Result<PrefetchedTextPage, BridgeError> {
     let page_index = number - 1;
     let text = PageText::new(source, source_page_id);
-    let (formulas, elements, pic) = if crate::engine::desktop::options().is_some() {
+    let (formulas, (elements, roles), pic) = if crate::engine::desktop::options().is_some() {
         // The page prefetcher already runs in parallel. Keep layout and optional image
         // OCR on its bounded pool rather than creating additional per-page threads.
-        (
-            display_formulas(source, page_index, code, &text)?,
-            structure_elements_map(source, source_page_id),
-            ocr_engine::read_pictures(source, page_index, source_page_id, number)?,
-        )
-    } else if has_formula_hints(&text.blocks, code) {
+        let layout = display_formulas(source, source_page_id, code, &text)?;
+        let labels = read_picture_labels(
+            source, source_page_id, number, &text, &layout,
+        )?;
+        (layout, page_structure(source, source_page_id), labels)
+    } else if has_formula_hints(&text.blocks, code)? {
         let text_ref = &text;
         let (formulas_res, elements, pic_res) = std::thread::scope(|scope| {
             let f_handle =
-                scope.spawn(move || display_formulas(source, page_index, code, text_ref));
+                scope.spawn(move || display_formulas(source, source_page_id, code, text_ref));
             let p_handle = scope.spawn(move || {
                 ocr_engine::read_pictures(source, page_index, source_page_id, number)
             });
-            let elems = structure_elements_map(source, source_page_id);
+            let elems = page_structure(source, source_page_id);
             let formulas = f_handle.join().unwrap_or_else(|_| {
                 Err(BridgeError::Engine(EngineError::new(
                     "RuntimeError",
@@ -74,11 +141,12 @@ fn analyse_upright_text_page(
         (formulas_res?, elements, pic_res?)
     } else {
         // Fast path for non-formula pages: avoid nested thread-spawn overhead inside prefetch workers.
-        let elements = structure_elements_map(source, source_page_id);
+        let elements = page_structure(source, source_page_id);
         let pic = ocr_engine::read_pictures(source, page_index, source_page_id, number)?;
         (PageLayout::default(), elements, pic)
     };
-    let paras = pick_translatable(read_page(&text, code, &formulas, &elements));
+    let mut paras = pick_translatable(read_page(&text, code, &formulas, &elements)?);
+    mark_page_roles(&mut paras, &formulas, &elements, &roles);
     let kept = kept_lines(&text.blocks, &paras);
     Ok(PrefetchedTextPage {
         text,
@@ -604,20 +672,20 @@ impl ChunkDriver for TextChunkDriver {
             let source_ref = &self.source;
             let code_ref = self.code.as_ref();
             let text_ref = &text;
-            let (formulas_res, elements, pic_res) = if crate::engine::desktop::options().is_some() {
-                (
-                    display_formulas(rights_ref, page_idx, code_ref, text_ref),
-                    structure_elements_map(source_ref, source_page_id),
-                    ocr_engine::read_pictures(rights_ref, page_idx, right_pid, number),
-                )
+            let (formulas_res, (elements, roles), pic_res) = if crate::engine::desktop::options().is_some() {
+                let layout = display_formulas(rights_ref, right_pid, code_ref, text_ref)?;
+                let labels = read_picture_labels(
+                    rights_ref, right_pid, number, text_ref, &layout,
+                );
+                (Ok(layout), page_structure(source_ref, source_page_id), labels)
             } else { std::thread::scope(|scope| {
                 let f_handle = scope.spawn(move || {
-                    display_formulas(rights_ref, page_idx, code_ref, text_ref)
+                    display_formulas(rights_ref, right_pid, code_ref, text_ref)
                 });
                 let p_handle = scope.spawn(move || {
                     ocr_engine::read_pictures(rights_ref, page_idx, right_pid, number)
                 });
-                let elems = structure_elements_map(source_ref, source_page_id);
+                let elems = page_structure(source_ref, source_page_id);
                 let formulas = f_handle.join().unwrap_or_else(|_| {
                     Err(BridgeError::Engine(EngineError::new(
                         "RuntimeError",
@@ -633,7 +701,8 @@ impl ChunkDriver for TextChunkDriver {
                 (formulas, elems, pic)
             }) };
             let formulas = formulas_res?;
-            let paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements));
+            let mut paras = pick_translatable(read_page(&text, &self.code, &formulas, &elements)?);
+            mark_page_roles(&mut paras, &formulas, &elements, &roles);
             let kept_for_page = kept_lines(&text.blocks, &paras);
             let pic = pic_res?;
             (text, paras, kept_for_page, pic)
@@ -689,6 +758,17 @@ impl ChunkDriver for TextChunkDriver {
         self.pictures.push(pic);
         self.next_page_idx += 1;
         Ok(items)
+    }
+
+    fn is_title(&self, page: usize, index: usize) -> bool {
+        match self.page_wave0_targets.get(page).and_then(|targets| targets.get(index)) {
+            Some(Wave0Target::Text { page_idx, para_idx }) => self.per_page[*page_idx][*para_idx].title,
+            _ => false,
+        }
+    }
+
+    fn picture_tail_len(&self, page_idx: usize) -> usize {
+        self.page_wave0_targets.get(page_idx).map_or(0, |targets| picture_tail(targets))
     }
 
     fn on_page_ready(
@@ -836,6 +916,28 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn picture_suffix_excludes_all_preceding_prose() {
+        let text = Wave0Target::Text { page_idx: 1, para_idx: 0 };
+        let label = Wave0Target::Image { page_idx: 1, pic_idx: 0 };
+        assert_eq!(picture_tail(&[]), 0);
+        assert_eq!(picture_tail(&[text, text]), 0);
+        assert_eq!(picture_tail(&[label]), 1);
+        assert_eq!(picture_tail(&[text, label, label]), 2);
+        assert_eq!(picture_tail(&[label, text, label]), 1);
+    }
+
+    #[test]
+    fn structural_roles_need_all_visible_letters_to_agree() {
+        let span = make_test_span("AB", 0., 0., 20., 12., 12., 10., false, 0, false, false);
+        let (a, b) = (span.at[0], span.at[1]);
+        let line = make_test_line(vec![span], 10.);
+        let p = TextParagraph::new(vec![line], [0., 0., 20., 12.], false);
+        assert_eq!(unique_owner(&p, &HashMap::from([(a, 1)])), None);
+        assert_eq!(unique_owner(&p, &HashMap::from([(a, 1), (b, 2)])), None);
+        assert_eq!(unique_owner(&p, &HashMap::from([(a, 1), (b, 1)])), Some(1));
+    }
+
     fn fixture_math_pdf() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/math-page.pdf")
@@ -940,7 +1042,7 @@ mod tests {
         let code = pdf_ops::code_fonts(&pdf_path).unwrap();
         let elements = structure_elements_map(&doc, page_id);
 
-        let all = read_page(&page_text, &code, &PageLayout::default(), &elements);
+        let all = read_page(&page_text, &code, &PageLayout::default(), &elements).unwrap();
         assert!(all.len() >= 6, "expected >= 6 raw paragraphs, got {}", all.len());
 
         let picked = pick_translatable(all);
@@ -1016,7 +1118,7 @@ mod tests {
         let code = pdf_ops::code_fonts(&pdf).unwrap();
         let mut paragraphs = pick_translatable(read_page(
             &text, &code, &PageLayout::default(), &structure_elements_map(&doc, page),
-        ));
+        ).unwrap());
         let intro = paragraphs.iter_mut()
             .find(|p| p.text().starts_with("Each query is compared")).unwrap();
         let mut regions: Vec<_> = intro.placeholders.iter_mut().filter_map(|h| match h {
@@ -1868,7 +1970,7 @@ mod tests {
             glyphs: HashMap::new(),
         };
 
-        let paras = read_page(&page_text, &HashMap::new(), &PageLayout::default(), &HashMap::new());
+        let paras = read_page(&page_text, &HashMap::new(), &PageLayout::default(), &HashMap::new()).unwrap();
         let texts: Vec<&str> = paras.iter().map(|p| p.text()).collect();
         assert_eq!(
             texts,
@@ -2157,7 +2259,7 @@ mod tests {
         // 3. Dingbat icon `✉` (U+2709, Nature AlphaFold2 p1) splits out as a stamped formula glyph
         //    so Source Han CJK never emits `.notdef` tofu boxes.
         let author = make_test_span("John Jumper ✉, Richard Evans", 120.0, 100.0, 300.0, 110.0, 8.0, 108.0, false, 0, false, false);
-        let split = split_symbols(vec![author]);
+        let split = split_symbols(vec![author]).unwrap();
         assert!(split.iter().any(|s| s.text == "✉" && s.formula), "envelope icon must be preserved as stamped formula glyph");
     }
 
@@ -2168,7 +2270,7 @@ mod tests {
             make_test_span("≤ 0.", 60., 0., 86., 14., 14., 12., true, 0, false, false),
             make_test_span("05 in this case.", 86., 0., 170., 14., 14., 12., false, 0, false, false),
         ];
-        let split = split_symbols(spans.clone());
+        let split = split_symbols(spans.clone()).unwrap();
         assert_eq!(split.iter().filter(|s| s.formula).map(|s| s.text.as_str()).collect::<String>(), "x ≤ 0.05");
         assert!(split.iter().flat_map(|s| &s.at).eq(spans.iter().flat_map(|s| &s.at)));
         assert!(split.iter().flat_map(|s| &s.ink).eq(spans.iter().flat_map(|s| &s.ink)));
@@ -2176,7 +2278,7 @@ mod tests {
         for cell in [true, false] {
             let mut separate = spans.clone();
             if cell { separate[0].cell = 1; } else { separate[0].rect[2] = 20.; }
-            let out = split_symbols(separate);
+            let out = split_symbols(separate).unwrap();
             assert!(!out[0].formula);
             assert_eq!(out[0].text, "We have x ");
         }
@@ -2186,8 +2288,9 @@ mod tests {
     fn custom_symbols_are_matched_per_character_and_do_not_disable_builtin_protection() {
         let source = "Café @✉ 中文@ \u{f0001} final";
         let span = make_test_span(source, 5., 10., 305., 24., 14., 22., false, 0, false, false);
-        let rule = Regex::new("^@$").unwrap();
-        let split = split_symbols_by(vec![span.clone()], Some(&rule));
+        use crate::engine::formula_rule::FormulaRule;
+        let rule = FormulaRule::new("^@$").unwrap();
+        let split = split_symbols_by(vec![span.clone()], Some(&rule)).unwrap();
         let parts: Vec<_> = split.iter().map(|s| (s.text.as_str(), s.formula)).collect();
         assert_eq!(parts, [
             ("Café ", false), ("@✉", true), (" 中文", false), ("@", true),
@@ -2196,12 +2299,17 @@ mod tests {
         assert!(split.iter().flat_map(|s| &s.at).eq(&span.at));
         assert!(split.iter().flat_map(|s| &s.ink).eq(&span.ink));
         assert!(split.iter().flat_map(|s| &s.chars).eq(&span.chars));
-        for rule in ["@@", "$"] {
+        // A predicate on a glyph may not inspect its neighboring glyphs.
+        for rule in ["@@", "$", "(?<=A)@", "@(?=B)"] {
             let span = make_test_span("A@@B", 0., 0., 40., 12., 12., 10., false, 0, false, false);
-            let split = split_symbols_by(vec![span], Some(&Regex::new(rule).unwrap()));
+            let split = split_symbols_by(vec![span], Some(&FormulaRule::new(rule).unwrap())).unwrap();
             assert_eq!(split.len(), 1);
             assert!(!split[0].formula);
         }
+        let guard = FormulaRule::new("(?<!A)@(?!B)").unwrap();
+        let span = make_test_span("A@B", 0., 0., 40., 12., 12., 10., false, 0, false, false);
+        let split = split_symbols_by(vec![span], Some(&guard)).unwrap();
+        assert_eq!(split.iter().filter(|s| s.formula).map(|s| s.text.as_str()).collect::<String>(), "@");
     }
 
     #[test]

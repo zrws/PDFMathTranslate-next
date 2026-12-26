@@ -213,6 +213,37 @@ class Adapter(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if self.path == "/title-layout/inference":
+            assert not self.headers.get("Authorization")
+            self.rfile.read(int(self.headers["Content-Length"]))
+            # MessagePack prediction for title [0, 0, 1024, 200].
+            answer = bytes.fromhex(
+                "91 82 a5 6e616d6573 81 a131 a5 7469746c65 a5 626f786573 91 83 "
+                "a4 78797879 94 00 00 cd0400 ccc8 a4 636f6e66 "
+                "cb3feeb851eb851eb8 a3 636c73 01"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/msgpack")
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+            return
+        if self.path == "/table-layout/inference":
+            assert not self.headers.get("Authorization")
+            self.rfile.read(int(self.headers["Content-Length"]))
+            # MessagePack prediction for table [0, 160, 1024, 700], confidence
+            # 0.96. No external layout service or Python msgpack dependency.
+            answer = bytes.fromhex(
+                "91 82 a5 6e616d6573 81 a131 a5 7461626c65 a5 626f786573 91 83 "
+                "a4 78797879 94 00 cca0 cd0400 cd02bc a4 636f6e66 "
+                "cb3feeb851eb851eb8 a3 636c73 01"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/msgpack")
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+            return
         if self.path == "/bad-layout/inference":
             assert not self.headers.get("Authorization")
             self.rfile.read(int(self.headers["Content-Length"]))
@@ -257,9 +288,14 @@ class Adapter(BaseHTTPRequestHandler):
 
         marker = "## Here is the input:"
         if "expert multilingual terminologist" in prompt:
-            text = json.dumps(
-                [{"src": "spectral imaging", "tgt": "光谱成像"}], ensure_ascii=False
-            )
+            terms = [{"src": "spectral imaging", "tgt": "光谱成像"}]
+            if self.path.startswith("/picture-terms/"):
+                terms = (
+                    [{"src": "observations", "tgt": "图中观测"}]
+                    if "observations" in prompt.lower()
+                    else []
+                )
+            text = json.dumps(terms, ensure_ascii=False)
         elif marker in prompt:
             items = json.loads(prompt.rsplit(marker, 1)[1])
             text = json.dumps(
@@ -552,14 +588,8 @@ class Validate:
             assert all(
                 s in text for s in ["测量科学", "测量次数", "标准误", "确定样本量"]
             ), text
-            for region, box in {
-                "equation 1": (60, 237, 540, 262),
-                "equation 2": (60, 302, 540, 348),
-                "equation 3": (60, 730, 540, 771),
-                "temperature column": (214, 461, 278, 538),
-                "readings column": (65, 461, 138, 538),
-                "graph": (300, 420, 537, 553),
-            }.items():
+            regions = json.loads(mapping.with_name("areas.json").read_bytes())
+            for region, box in regions.items():
                 opts = {"clip": pdf.Rect(box), "matrix": pdf.Matrix(2, 2)}
                 before = original[0].get_pixmap(**opts).samples
                 after = translated[0].get_pixmap(**opts).samples
@@ -591,6 +621,129 @@ class Validate:
                 assert body.startswith(b"\x89PNG\r\n\x1a\n")
                 w, h = struct.unpack(">II", body[16:24])
                 assert abs(w - min(width, 1600)) <= 1 and 0 < h <= 2401, (w, h)
+
+    def title_context(self):
+        import pymupdf as pdf
+
+        path = self.root / "分章标题.pdf"
+        title = "Spectral imaging under pressure"
+        section = "Optical sensor calibration"
+        with pdf.open() as doc:
+            for heading, body in [
+                (title, "The initial setup records the ambient conditions."),
+                ("", "The chamber remains stable over the loading range."),
+                (section, "Measurements use the specified sampling frequency."),
+                ("", "The second series confirms these earlier findings."),
+            ]:
+                page = doc.new_page(width=512, height=512)
+                if heading:
+                    page.insert_text((35, 51), heading, fontsize=19)
+                page.insert_text((35, 178), body, fontsize=12)
+            doc.save(path, deflate=True)
+
+        def prompts(name, pages="", custom=""):
+            before = len(self.server.requests)
+            self.run(
+                name,
+                file=path,
+                cache=True,
+                pdf={"max_pages_per_part": 1, "pages": pages, "no_dual": True},
+                translation={
+                    "rpc_doclayout": f"http://127.0.0.1:{self.server.server_port}/title-layout",
+                    "custom_system_prompt": custom,
+                },
+            )
+            return [p for _, p in self.server.requests[before:]]
+
+        def context(sent, words):
+            prompt = next(p for p in sent if words in p)
+            return prompt.split("## Here is the input:", 1)[0]
+
+        first = prompts("title-context")
+        p2 = context(first, "chamber remains")
+        p4 = context(first, "second series")
+        assert title in p2 and section not in p2, p2
+        assert title in p4 and section in p4, p4
+        # Same body and same engine, different user context and cache key.
+        sparse = prompts("title-sparse", pages="2,4")
+        custom = prompts("title-custom", custom="Use a formal register.")
+        for sent in [sparse, custom]:
+            for text in ["chamber remains", "second series"]:
+                hint = context(sent, text)
+                assert title not in hint and section not in hint, hint
+        assert not prompts("title-repeat")
+
+    def semantic_cells(self):
+        """Protect a tagged cell even when the layout service missed the table."""
+        import pymupdf as pdf
+
+        source = self.root / "结构树单元格.pdf"
+        cell = "Calcium concentration was hidden in the laboratory cell."
+        prose = "Visible prose outside the laboratory table."
+        with pdf.open() as doc:
+            page = doc.new_page(width=512, height=512)
+            # No grid lines or neighboring cells. Both runs fall below the
+            # title box so the existing mock contributes no table geometry.
+            for mcid, (text, y) in enumerate([(cell, 177), (prose, 355)]):
+                page.insert_text((35, y), text, fontsize=12)
+                stream = page.get_contents()[-1]
+                doc.update_stream(
+                    stream,
+                    b"/Span << /MCID %d >> BDC\n" % mcid
+                    + doc.xref_stream(stream)
+                    + b"\nEMC",
+                )
+            tree, table, row, td, p, parents = [doc.get_new_xref() for _ in range(6)]
+            doc.xref_set_key(doc.pdf_catalog(), "MarkInfo", "<< /Marked true >>")
+            doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{tree} 0 R")
+            doc.xref_set_key(page.xref, "StructParents", "0")
+            doc.update_object(
+                tree,
+                f"<< /Type /StructTreeRoot /K [{table} 0 R {p} 0 R] "
+                f"/ParentTree {parents} 0 R /ParentTreeNextKey 1 >>",
+            )
+            doc.update_object(parents, f"<< /Nums [0 [{td} 0 R {p} 0 R]] >>")
+            for ref, tag, parent, child in [
+                (table, "Table", tree, f"{row} 0 R"),
+                (row, "TR", table, f"{td} 0 R"),
+                (td, "TD", row, "0"),
+                (p, "P", tree, "1"),
+            ]:
+                doc.update_object(
+                    ref,
+                    f"<< /Type /StructElem /S /{tag} /P {parent} 0 R "
+                    f"/Pg {page.xref} 0 R /K {child} >>",
+                )
+            doc.save(source, deflate=True)
+
+        for enabled in (False, True):
+            before = len(self.server.requests)
+            out = self.run(
+                "tagged-cell-on" if enabled else "tagged-cell-off",
+                file=source,
+                terms=True,
+                pdf={"translate_table_text": enabled, "no_dual": True},
+                translation={
+                    "rpc_doclayout": f"http://127.0.0.1:{self.server.server_port}/title-layout"
+                },
+            )
+            # Check each channel independently, including all retries.
+            # The outside paragraph verifies that the channel really ran.
+            prompts = [p for _, p in self.server.requests[before:]]
+            expert = "expert multilingual terminologist"
+            for terms in (True, False):
+                sent = "\n".join(p for p in prompts if (expert in p) == terms).lower()
+                assert "visible prose outside" in sent, sent
+                assert ("calcium" in sent) == enabled, sent
+
+            with pdf.open(out["mono"]) as result:
+                upper = result[0].get_text(clip=pdf.Rect(0, 0, 512, 256)).strip()
+                lower = result[0].get_text(clip=pdf.Rect(0, 256, 512, 512))
+                assert "实验" in lower and "Visible prose" not in lower, lower
+                if enabled:
+                    assert "实验" in upper and "Calcium" not in upper, upper
+                else:
+                    assert upper == cell, upper
 
     def layout_failures(self):
         # The override points to an ordinary text file. Test an actual loader
@@ -990,6 +1143,67 @@ class Validate:
                 source_text
             )
             assert text.count("实验") >= 2 and "This heading" not in text, text
+        # The native warmup sees the two headings. Only OCR sees the label
+        # on the second page, after the first logical part has been released.
+        mixed = self.root / "分段图中术语.pdf"
+        with pdf.open() as doc, pdf.open(path) as picture:
+            intro = doc.new_page(width=440, height=640)
+            intro.insert_text(
+                (32, 50),
+                "Our preliminary research confirms this hypothesis.",
+                fontsize=13,
+            )
+            doc.insert_pdf(picture)
+            doc.save(mixed, deflate=True)
+        before = len(self.server.requests)
+        out = self.run(
+            "picture-terms",
+            endpoint="picture-terms",
+            file=mixed,
+            terms=True,
+            pdf={"auto_enable_ocr_workaround": True, "no_dual": True},
+        )
+        prompts = [p for _, p in self.server.requests[before:]]
+        expert = "expert multilingual terminologist"
+        sources = "\n".join(
+            p.rsplit("Input Text:", 1)[-1] for p in prompts if expert in p
+        ).lower()
+        assert sources.count("preliminary research") == 1, sources
+        assert sources.count("this heading") == 1, sources
+        assert sources.count("observations") == 1, sources
+        assert any("图中观测" in p and expert not in p for p in prompts), prompts
+        rows = out["glossary"].read_text(encoding="utf-8-sig")
+        assert rows.count("图中观测") == 1, rows
+        # A table extending over both a native row and an embedded picture
+        # must leave those strings out of *both* language-model endpoints.
+        blocked = self.root / "排除图表.pdf"
+        with pdf.open(mixed) as doc:
+            doc[1].insert_text(
+                (32, 320), "Confidential register inside the table.", fontsize=12
+            )
+            doc.save(blocked, deflate=True)
+        before = len(self.server.requests)
+        out = self.run(
+            "filtered-terms",
+            terms=True,
+            file=blocked,
+            pdf={
+                "auto_enable_ocr_workaround": True,
+                "translate_table_text": False,
+                "no_dual": True,
+            },
+            translation={
+                "rpc_doclayout": f"http://127.0.0.1:{self.server.server_port}/table-layout"
+            },
+        )
+        prompts = [p for _, p in self.server.requests[before:]]
+        for terms in (True, False):
+            sent = "\n".join(p for p in prompts if (expert in p) == terms).lower()
+            assert "preliminary research" in sent and "this heading" in sent, sent
+            for protected in ("confidential", "observations", "measurements"):
+                assert protected not in sent, sent
+        with pdf.open(out["mono"]) as translated:
+            assert "Confidential register" in translated[1].get_text()
         path = self.root / "中文扫描.pdf"
         with pdf.open() as doc, pdf.open() as original:
             image = original.new_page(width=440, height=300)
@@ -1039,19 +1253,33 @@ class Validate:
             )
             source.save(path, deflate=True)
 
-        before = len(self.server.requests)
-        out = self.run(
-            "custom-symbols",
-            file=path,
-            pdf={"formular_char_pattern": "^@$", "formular_font_pattern": "^Courier$"},
-        )
-        sent = "".join(prompt for _, prompt in self.server.requests[before:])
-        assert "marker" in sent and "pair" in sent and "Diagnostic" not in sent, sent
-        with pdf.open(out["mono"]) as mono:
-            text = mono[0].get_text()
-            assert "实验" in text and "marker" not in text and "pair" not in text, text
-            assert text.count("@") == 3 and "Diagnostic sample." in text, text
-            assert not PLACEHOLDER.search(text), text
+        for name, char, font in [
+            ("custom-symbols", "^@$", "^Courier$"),
+            ("custom-advanced", r"^(?=@).\Z", r"(?i)^(?!.*bold)Cou(?<=ou)rier$"),
+            (
+                "custom-backref",
+                r"(?<!A)@(?!B)",
+                r"(?i)^(?!CourierNew)Cou(?P<r>r)ie(?P=r)$",
+            ),
+        ]:
+            before = len(self.server.requests)
+            out = self.run(
+                name,
+                file=path,
+                terms=True,
+                pdf={"formular_char_pattern": char, "formular_font_pattern": font},
+            )
+            sent = "".join(prompt for _, prompt in self.server.requests[before:])
+            assert "marker" in sent and "pair" in sent and "Diagnostic" not in sent, (
+                sent
+            )
+            with pdf.open(out["mono"]) as mono:
+                text = mono[0].get_text()
+                assert "实验" in text and "marker" not in text and "pair" not in text, (
+                    text
+                )
+                assert text.count("@") == 3 and "Diagnostic sample." in text, text
+                assert not PLACEHOLDER.search(text), text
 
     def covered_prose(self):
         """Only visible text can be translated or sent to the terminology model."""
@@ -1555,6 +1783,8 @@ def main():
                 return
             test.preview()
             test.layout_failures()
+            test.title_context()
+            test.semantic_cells()
             if args.client:
                 subprocess.run(
                     [

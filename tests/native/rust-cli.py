@@ -88,6 +88,35 @@ def compare_python(help_text):
     )
 
 
+def create_long_pdf(path):
+    """A real 10,001-page document with only the last page containing text."""
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        last = doc.new_page()
+        last.insert_text(
+            (48, 72), "This final page describes the spectral imaging method."
+        )
+        real = last.xref
+        parent = int(doc.xref_get_key(real, "Parent")[1].split()[0])
+        # Appending pages through the high-level API repeatedly rebuilds the
+        # page tree. Insert the blank objects first, then attach them once.
+        kids = []
+        blank = f"<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 595 842] >>"
+        for _ in range(10_000):
+            xref = doc.get_new_xref()
+            doc.update_object(xref, blank)
+            kids.append(f"{xref} 0 R")
+        kids.append(f"{real} 0 R")
+        doc.xref_set_key(parent, "Kids", "[" + " ".join(kids) + "]")
+        doc.xref_set_key(parent, "Count", str(len(kids)))
+        doc.save(path)
+    with pymupdf.open(path) as doc:
+        assert len(doc) == 10_001
+        assert not doc[0].get_text()
+        assert "spectral imaging" in doc[-1].get_text()
+
+
 class CLI:
     def __init__(self, root, binary, ort):
         self.root = root
@@ -278,6 +307,43 @@ class CLI:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 origin = f"http://127.0.0.1:{server.server_port}"
+                # The preview/import limit is deliberately lower than the
+                # standalone translation limit. Check the real last page, not
+                # just acceptance of a high page number by the parser.
+                long_pdf = self.root / "long.pdf"
+                create_long_pdf(long_pdf)
+                sparse = self.run(
+                    "--json",
+                    "--output",
+                    output,
+                    "--openai-compatible",
+                    "--openai-compatible-base-url",
+                    origin + "/sparse/v1",
+                    "--openai-compatible-model=loopback",
+                    "--lang-out=zh-Hant-TW",
+                    "--pages=10001",
+                    "--only-include-translated-page",
+                    "--no-dual",
+                    "--no-auto-extract-glossary",
+                    "--ignore-cache",
+                    long_pdf,
+                    extra={"PDF2ZH_OPENAI_COMPATIBLE_API_KEY": documents.KEY},
+                    timeout=480,
+                )
+                events = map(json.loads, sparse.stdout.splitlines())
+                terminal = [event for event in events if event["type"] == "finish"]
+                assert len(terminal) == 1
+                sparse_mono = Path(terminal[0]["outputs"]["mono"])
+                assert sparse_mono.name.endswith(".zh-Hant-TW.mono.pdf"), sparse_mono
+                with pymupdf.open(sparse_mono) as translated:
+                    assert len(translated) == 1
+                    assert re.search(r"[\u4e00-\u9fff]", translated[0].get_text())
+                assert len(server.requests) == 1
+                path, prompt = server.requests[0]
+                assert path.startswith("/sparse/") and "spectral imaging" in prompt
+                print("Verified selection of page 10,001", flush=True)
+                server.frames.clear()
+                server.requests.clear()
                 base = origin + "/cli/v1"
                 abandoned = self.root / "unpublished"
                 # A consumer that closes its progress pipe must also cancel

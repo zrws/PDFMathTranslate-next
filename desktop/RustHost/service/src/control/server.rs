@@ -387,6 +387,7 @@ fn routes(app: App) -> Router {
         .route("/api/tasks/{id}/download", get(documents::download))
         .route("/api/tasks/{id}/retry", post(retry))
         .route("/api/tasks/{id}/cancel", post(cancel))
+        .route("/api/tasks/{id}/export-target", post(export_target))
         .route("/api/tasks/{id}/export", post(export))
         .route("/api/export-receipts", post(receipt))
         .route("/api/history", get(history))
@@ -773,7 +774,13 @@ async fn task_receipt(
         if !payload.is_object() {
             return Err(ApiError::bad("待同步操作格式无效。"));
         }
-        let row = worker::task_receipt(&app.store(), payload, &key, parent)?;
+        let store = app.store();
+        let mut row = worker::task_receipt(&store, payload, &key, parent)?;
+        if let Some(task) = &mut row
+            && store.state["tasks"].get(text(&task["id"])).is_none()
+        {
+            task["history_cleared"] = json!(true);
+        }
         Ok(Json(json!({"task":row})))
     })
     .await
@@ -789,56 +796,73 @@ async fn clear(State(app): State<App>) -> Reply {
     .await
 }
 
+// Keep the desktop outbox preflight read-only and separate from /export.
+// A cleared task stays absent from /tasks/{id}. The pending save still
+// needs the actual target for the account/workspace confirmation.
+fn export_destination(store: &Store, id: &str, payload: &Value) -> ApiResult<(String, bool)> {
+    let task = store
+        .retained(id)
+        .ok_or_else(|| ApiError::missing("任务不存在。"))?;
+    if task["status"] != "done" {
+        return Err(ApiError::conflict("任务尚无可保存的产物。"));
+    }
+    let options = &task["options"];
+    let mode = payload
+        .get("save_mode")
+        .or_else(|| options.get("save_mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("custom");
+    let directory = match mode {
+        "source" => options["source_directory"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::bad("该历史任务没有源目录，请选择另存目录或重新导入。"))?,
+        "custom" => [text(&payload["directory"]), text(&options["export_dir"])]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| text(&store.state["prefs"]["download_dir"])),
+        _ => return Err(ApiError::bad("请选择有效的保存方式。")),
+    };
+    Ok((directory.to_owned(), mode == "source"))
+}
+
+async fn export_target(
+    State(app): State<App>,
+    Param(id): Param<String>,
+    Object(payload): Object,
+) -> Reply {
+    blocking(move || {
+        let (directory, _) = export_destination(&app.store(), &id, &payload)?;
+        Ok(Json(json!({"directory":directory})))
+    })
+    .await
+}
+
 async fn export(
     State(app): State<App>,
     Param(id): Param<String>,
     Object(payload): Object,
 ) -> Reply {
     blocking(move || {
+        let (directory, alongside) = export_destination(&app.store(), &id, &payload)?;
         let mut task = app
-            .store()
-            .retained(&id)
-            .ok_or_else(|| ApiError::missing("任务不存在。"))?;
-        let options = &task["options"];
-        let mode = payload
-            .get("save_mode")
-            .or_else(|| options.get("save_mode"))
-            .and_then(Value::as_str)
-            .unwrap_or("custom");
-        let destination = match mode {
-            "source" => options["source_directory"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::bad("该历史任务没有源目录，请选择另存目录或重新导入。"))?,
-            "custom" => [text(&payload["directory"]), text(&options["export_dir"])]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or_default(),
-            _ => return Err(ApiError::bad("请选择有效的保存方式。")),
-        };
-        let prefs = app.store().state["prefs"].clone();
-        let directory = if destination.is_empty() {
-            text(&prefs["download_dir"])
-        } else {
-            destination
-        };
-        task = app
             .exports
             .save(
                 &id,
-                directory,
+                &directory,
                 text(&payload["export_id"]),
-                mode == "source",
+                alongside,
                 payload.get("kinds"),
                 false,
             )
             .map_err(|e| ApiError::conflict(e.to_string()))?;
-        if !text(&task["export_error"]).is_empty() {
-            let mut store = app.store();
-            if store.state["tasks"].get(&id).is_some() {
-                task = store.update(&id, json!({"export_error":""}), true)?;
-            }
+        let mut store = app.store();
+        if store.state["tasks"].get(&id).is_none() {
+            task["history_cleared"] = json!(true);
+        } else if !text(&task["export_error"]).is_empty() {
+            task = store.update(&id, json!({"export_error":""}), true)?;
         }
+        drop(store);
         Ok(Json(Store::public(&task)))
     })
     .await

@@ -51,6 +51,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 icu_segmenter = "2.4"
 unicode-normalization = "0.1"
 regex = "1"
+fancy-regex = { version = "0.22.0", default-features = false, features = ["std", "unicode"] }
 encoding_rs = "0.8"
 csv = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

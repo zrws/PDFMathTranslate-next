@@ -98,10 +98,18 @@ fn visible(content: &str) -> Result<&str, Failure> {
 
 fn choice(data: &Value, xinference: bool) -> Reply {
     let choice = &data["choices"][0];
-    if matches!(
-        choice["finish_reason"].as_str(),
-        Some("length" | "content_filter" | "tool_calls" | "function_call")
-    ) || !choice["message"]["refusal"].is_null()
+    // Some compatible gateways serialize the optional refusal as an
+    // empty string or false even for successful text completions.
+    let refused = match &choice["message"]["refusal"] {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(reason) => !reason.trim().is_empty(),
+        _ => true,
+    };
+    if refused
+        || matches!(
+            choice["finish_reason"].as_str(),
+            Some("length" | "content_filter" | "tool_calls" | "function_call")
+        )
     {
         return Reply::observed(Err(Failure::Invalid), data);
     }

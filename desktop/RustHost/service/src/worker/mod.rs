@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use brayer::engine::{
     config, desktop, engines,
     errors::BridgeError,
+    formula_rule::FormulaRule,
     glossary::GlossaryEntry,
     ocr_engine::OcrChunkDriver,
     own_engine::{self, Sessions},
@@ -19,7 +20,6 @@ use brayer::engine::{
     text_engine::TextChunkDriver,
     translator::INCOMPLETE_TERMS,
 };
-use regex::Regex;
 use serde_json::{Value, json};
 use std::{
     fmt, fs,
@@ -109,11 +109,11 @@ fn configure(
     let scan = pdf["auto_enable_ocr_workaround"] == true;
     let workaround = !scan && pdf["ocr_workaround"] == true;
     let compatible = pdf["enhance_compatibility"] == true;
-    let pattern = |key: &str| -> Result<Option<Regex>> {
+    let pattern = |key: &str| -> Result<Option<FormulaRule>> {
         pdf[key]
             .as_str()
             .filter(|p| !p.is_empty())
-            .map(Regex::new)
+            .map(FormulaRule::new)
             .transpose()
             .context(Public("公式匹配规则无效，请检查正则表达式。"))
     };
@@ -130,6 +130,8 @@ fn configure(
         tables,
         rich_text: pdf["disable_rich_text_translate"] != true && !compatible && !workaround,
         image_ocr: (scan || workaround) && has_ocr(),
+        // Keep the user-supplied role and its established prompts unchanged.
+        title_context: can_prompt && text(&tr["custom_system_prompt"]).trim().is_empty(),
         ocr_workaround: workaround,
         formula_font: pattern("formular_font_pattern")?,
         formula_char: pattern("formular_char_pattern")?,
@@ -261,6 +263,14 @@ fn groups(
         }
     }
     result
+}
+
+// Later native groups may contain labels read by OCR. Keep the shared
+// deduplication tables through the last such group, including sparse ranges.
+fn last_recognition(pieces: &[(Position, Group)], last_picture: Option<usize>) -> Option<usize> {
+    pieces.iter().rposition(|(_, group)| {
+        group.engine == "ocr" || last_picture.is_some_and(|page| group.pages.contains(&page))
+    })
 }
 
 // Resident high-water mark of this document process, excluding the UI and
@@ -437,7 +447,11 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
     let mut doc =
         pdf_ops::load_pdf(src).context(Public("无法解析 PDF，请检查是否加密或文件已损坏。"))?;
     let page_count = doc.get_pages().len();
-    let selected = pages::select(text(&pdf["pages"]), page_count)
+    ensure!(
+        page_count <= brayer::pdf::edit::MAX_DUAL_PAGES,
+        Public("命令行和 API 支持最多 100,000 页的 PDF。")
+    );
+    let selected = pages::select_for_translation(text(&pdf["pages"]), page_count)
         .context(Public("所选页码无效或超出 PDF 范围。"))?;
     let part_size = part_width(page_count, pdf["max_pages_per_part"].as_u64());
     let total_parts = page_count.div_ceil(part_size);
@@ -468,30 +482,37 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
     let pieces = groups(&selected, part_size, limit, |n| {
         ocr && scan.image_pages.contains(&n)
     });
+    let last_ocr = last_recognition(&pieces, scan.last_picture_page);
     let last_extraction = if !conf.translation.no_auto_extract_glossary {
         emit(
             json!({"type":"progress_update","stage":"Extract Terms","overall_progress":percent,
             "stage_progress":0,"stage_current":0,"stage_total":1,"part_index":1,"total_parts":total_parts}),
         );
-        let native: Vec<_> = pieces
-            .iter()
-            .filter(|(_, g)| g.engine == "native")
-            .flat_map(|(_, g)| g.pages.iter().copied())
-            .collect();
+        let filtered = desktop::terms_after_layout();
+        let native = if filtered {
+            // Load the user glossary and worker budget, but no unfiltered
+            // source. Later groups share terms from earlier groups.
+            Vec::new()
+        } else {
+            pieces
+                .iter()
+                .filter(|(_, g)| g.engine == "native")
+                .flat_map(|(_, g)| g.pages.iter().copied())
+                .collect()
+        };
         let inflight = policy["api_inflight_limit"]
             .as_u64()
             .unwrap_or(8)
             .clamp(1, 128);
         let term_workers = term_concurrency(tr, workers, inflight);
         sessions.warm_for_pages(Arc::clone(&doc), native, term_workers);
-        // Native text is extracted during warmup. Only OCR groups need the
-        // deduplication tables afterwards, including across intervening text.
-        Some(
-            pieces
-                .iter()
-                .rposition(|(_, g)| g.engine == "ocr")
-                .unwrap_or(0),
-        )
+        if filtered {
+            pieces.len().checked_sub(1)
+        } else {
+            // Warmup covers native prose. On text-only files release its
+            // fingerprints after the first group as soon as warmup finishes.
+            Some(last_ocr.unwrap_or(0))
+        }
     } else {
         sessions.warm();
         None
@@ -503,13 +524,6 @@ fn translate(boot: &Value, emit: Emit, cancel: Arc<AtomicBool>) -> Result<Value>
     );
     let source = pdf_ops::IndexedSource::new(doc, scan.code_fonts);
     let last_group = pieces.len().checked_sub(1);
-    // A native page with embedded figures can still use the OCR sessions.
-    // With picture OCR off, the last scanned page releases them earlier.
-    let last_ocr = if desktop::options().is_some_and(|opts| opts.image_ocr) {
-        last_group
-    } else {
-        pieces.iter().rposition(|(_, g)| g.engine == "ocr")
-    };
     let mut left_in_source = 0usize;
     for (index, (position, mut group)) in pieces.into_iter().enumerate() {
         check(&cancel)?;
@@ -772,6 +786,9 @@ pub fn run() -> Result<()> {
                 msg.0
             } else if let Some(cause) = error.downcast_ref::<BridgeError>() {
                 match cause.error_type() {
+                    "FormulaRuleLimit" => {
+                        "公式规则匹配超出安全限制，请简化自定义字体或字符规则后重试。"
+                    }
                     "MissingGlyph" => "当前字体无法完整显示译文，请检查目标语言或更换主字体。",
                     "AssetMissing" => "缺少排版资源，请先准备资源。",
                     #[cfg(windows)]
@@ -919,6 +936,17 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn image_term_state_covers_late_native_labels_and_interleaved_scans() {
+        let mixed = groups(&[1, 2, 4, 5, 8, 9, 10], 10, 2, |n| n == 4 || n == 5);
+        assert_eq!(last_recognition(&mixed, None), Some(1));
+        assert_eq!(last_recognition(&mixed, Some(1)), Some(1));
+        assert_eq!(last_recognition(&mixed, Some(8)), Some(2));
+        let native = groups(&[1, 8, 10], 3, 2, |_| false);
+        assert_eq!(last_recognition(&native, None), None);
+        assert_eq!(last_recognition(&native, Some(8)), Some(1));
+    }
+
     #[test]
     fn bounded_chunks_keep_original_order() {
         let chunks = groups(&[1, 2, 4, 5, 8, 9, 10], 10, 2, |n| n == 4 || n == 5);

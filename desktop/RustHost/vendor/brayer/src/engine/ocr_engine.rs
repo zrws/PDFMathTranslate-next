@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `crate::{canvas, draw, font, geom, interp, metrics, pdf, rawdict, render, ttf, vision}` and `crate::engine::{assets, config, errors, own_engine, pdf_ops, protocol, shared, typeset}`
-//! [OUTPUT]: exports `VERSION`, `STAGES`, `preload`, `shutdown`, `font_for_lang`, `is_label`, `is_ocr_formula`, `paragraphs`, `read_pictures`, `read_region`, `missed`, `draw_translation`, `OcrChunkDriver`, and `translate_pages`
-//! [POS]: scanned-page and embedded-figure OCR translation engine replacing `engine-bridge/pdf2zh_bridge/ocr_engine.py`
+//! [OUTPUT]: exports `VERSION`, `STAGES`, `preload`, `shutdown`, `font_for_lang`, `is_label`, `is_ocr_formula`, `paragraphs`, `read_pictures`, `read_pictures_filtered`, `read_region`, `missed`, `draw_translation`, `OcrChunkDriver`, and `translate_pages`
+//! [POS]: indexed scanned-page and embedded-figure OCR translation engine with title labels replacing `engine-bridge/pdf2zh_bridge/ocr_engine.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
 use std::collections::{HashMap, HashSet};
@@ -24,7 +24,6 @@ use crate::engine::shared::{
     self, BoundedPrefetcher, ChunkDriver, ChunkStats, FinishStep, Group, OcrLine, OcrPage,
     OcrParagraph, Palette, Progress, RENDER_DPI, TranslatableItem, inside, layout_boxes,
     median_f32, rect_area, rect_contains_point, rect_intersect, rect_intersects, rect_union,
-    render_for_vision,
 };
 use crate::engine::typeset;
 use crate::geom::Rect;
@@ -235,21 +234,21 @@ fn ocr_dpi(rect: Rect) -> f32 {
 
 fn read_page(
     doc: &Document,
-    page_index: usize,
     page_id: ObjectId,
 ) -> Result<(RenderedImage, f32, Vec<OcrLine>, Vec<(String, f32, Rect)>), BridgeError> {
     let page_rect = displayed_page_rect(doc, page_id);
     let page_width = page_rect[2] - page_rect[0];
+    let page = render::PageTarget::Resolved(page_id);
     if crate::engine::desktop::options().is_some() {
         // Bound scans and posters before rendering. A4 at 150 dpi is unchanged.
         let dpi = ocr_dpi(page_rect);
-        let (image, scale) = super::shared::render_for_vision_at_dpi(doc, page_index, page_width, dpi)?;
+        let (image, scale) = shared::render_target_for_vision(doc, page, page_width, dpi)?;
         let lines = ocr_lines(&image, scale, Some((doc, page_id)), [0.0, 0.0])?;
         let boxes = if lines.is_empty() { Vec::new() } else { layout_boxes(&image, scale)? };
         let (lines, boxes) = clean_columns_and_gutters(&image, scale, Some((doc, page_id)), lines, boxes)?;
         return Ok((image, scale, lines, boxes));
     }
-    let (image, scale) = render_for_vision(doc, page_index, page_width)?;
+    let (image, scale) = shared::render_target_for_vision(doc, page, page_width, RENDER_DPI)?;
     // Run CPU PP-OCRv6 and GPU/CoreML DocLayout-YOLO concurrently on the same immutable image.
     let img_ref = &image;
     let (lines_res, boxes_res) = std::thread::scope(|scope| {
@@ -1027,7 +1026,7 @@ impl OcrRules {
 
     fn retain(self, paragraphs: &mut Vec<OcrParagraph>, obstacles: &mut Vec<Rect>) {
         paragraphs.retain(|p| {
-            let take = (self.tables || p.label != "table")
+            let take = (self.tables || !shared::table_layout(&p.label))
                 && (self.min_length == 0 || p.text().trim().chars().count() >= self.min_length);
             if !take {
                 obstacles.push(p.rect());
@@ -1365,6 +1364,15 @@ fn paragraphs_for(
         .collect();
 
     for line in lines {
+        // Give blocked tables precedence over higher-confidence text
+        // detections, column splitting, loose lines and figure labels.
+        if !rules.tables && boxes.iter().any(|(label, _, rect)| {
+            shared::table_layout(label) && rect_intersects(line.rect, *rect)
+        }) {
+            skipped_frags.push((line.rect, true));
+            extra_obstacles.push(line.rect);
+            continue;
+        }
         // Formula precedence: any OCR line >= 50% covered by a display formula box stays
         // untouched even if an overlapping higher-confidence plain-text box also contains it.
         if formula_boxes.iter().any(|&fbox| inside(line.rect, fbox)) {
@@ -1559,11 +1567,11 @@ fn pictures(doc: &Document, page_id: ObjectId) -> Vec<Rect> {
 
 fn raster_clip(
     doc: &Document,
-    page_index: usize,
+    page: render::PageTarget,
     clip: Rect,
 ) -> Result<(RenderedImage, f32, [f32; 2]), BridgeError> {
     let dpi = ocr_dpi(clip);
-    let image = render::render_page_rgb(doc, page_index, dpi, Some(clip))?;
+    let image = render::render_target_rgb(doc, page, dpi, Some(clip))?;
     let scale = 72.0 / dpi;
     let origin = [image.origin_x as f32 * scale, image.origin_y as f32 * scale];
     Ok((image, scale, origin))
@@ -1715,6 +1723,16 @@ pub fn read_pictures(
     page_id: ObjectId,
     number: usize,
 ) -> Result<OcrPage, BridgeError> {
+    read_pictures_filtered(doc, render::PageTarget::Index(page_index), page_id, number, |_| true)
+}
+
+pub(super) fn read_pictures_filtered(
+    doc: &Document,
+    page: render::PageTarget,
+    page_id: ObjectId,
+    number: usize,
+    allow: impl Fn(Rect) -> bool,
+) -> Result<OcrPage, BridgeError> {
     if super::desktop::options().is_some_and(|job| !job.image_ocr)
         || std::env::var("PDF2ZH_NO_IMAGE_OCR").ok().as_deref() == Some("1") {
         return Ok(OcrPage {
@@ -1751,7 +1769,7 @@ pub fn read_pictures(
     // collecting all images would still retain every pixel until OCR runs.
     for clip in clips {
         check_cancel()?;
-        let (image, scale, origin) = match raster_clip(doc, page_index, clip) {
+        let (image, scale, origin) = match raster_clip(doc, page, clip) {
             Ok(v) => v,
             Err(BridgeError::Cancelled) => return Err(BridgeError::Cancelled),
             Err(err) => {
@@ -1781,6 +1799,11 @@ pub fn read_pictures(
         let read: Vec<OcrLine> = ocr_hits
             .into_iter()
             .filter(|line| !on_text(line, &words))
+            .filter(|line| {
+                if allow(line.rect) { return true; }
+                obstacles.push(line.rect);
+                false
+            })
             .collect();
         if is_crowded(&read) || is_terminal_screenshot(&image, &read) {
             continue;
@@ -1833,7 +1856,7 @@ pub fn read_region(
         ],
         page_rect,
     );
-    let (image, scale, origin) = match raster_clip(doc, page_index, clip) {
+    let (image, scale, origin) = match raster_clip(doc, render::PageTarget::Index(page_index), clip) {
         Ok(v) => v,
         Err(err) => {
             eprintln!("WARNING OCR failed on boxed region {:?}: {err}; skipping region", region);
@@ -2318,7 +2341,7 @@ fn analyse_ocr_page(
     let page_index = number - 1;
     let page_id = source_page_ids[page_index];
 
-    let (image, scale, lines, boxes) = read_page(source, page_index, page_id)?;
+    let (image, scale, lines, boxes) = read_page(source, page_id)?;
     let mut obstacles: Vec<Rect> = boxes
         .iter()
         .filter(|(label, _, _)| SKIP_LABELS.contains(&label.as_str()))
@@ -2445,6 +2468,11 @@ impl ChunkDriver for OcrChunkDriver {
 
         self.analysed.push(ocr_page);
         Ok(items)
+    }
+
+    fn is_title(&self, page: usize, index: usize) -> bool {
+        self.analysed.get(page).and_then(|p| p.paragraphs.get(index))
+            .is_some_and(|p| p.label == "title")
     }
 
     fn apply_translations(&mut self, _wave: usize, translations: &[Option<String>]) {
@@ -2749,6 +2777,15 @@ mod tests {
         let (kept, obstacles) = paragraphs_for(lines, &table, disabled);
         assert!(kept.is_empty());
         assert_eq!(obstacles, vec![row.rect]);
+        for label in ["table", "wired_table_cell", "table_text", "form_or_table_hybrid"] {
+            let overlap = [
+                ("plain text".to_owned(), 0.99, [0.0, 0.0, 200.0, 30.0]),
+                (label.to_owned(), 0.40, [0.0, 0.0, 23.0, 30.0]),
+            ];
+            let (kept, obstacles) = paragraphs_for(lines, &overlap, disabled);
+            assert!(kept.is_empty(), "{label}");
+            assert_eq!(obstacles, vec![row.rect]);
+        }
     }
 
     #[test]

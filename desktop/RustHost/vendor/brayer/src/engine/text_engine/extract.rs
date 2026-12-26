@@ -1,24 +1,25 @@
 //! [INPUT]: depends on `super::*` domain structs and `crate::engine::shared`
-//! [OUTPUT]: provides span building, formula/accent/fraction gluing, same-baseline inline span splicing, footnote-aware paragraph segmentation, display formula detection, and underline detection
-//! [POS]: page-extraction stage inside `engine/text_engine/`
+//! [OUTPUT]: provides span building, formula/accent/fraction gluing, same-baseline inline span splicing, table-aware and footnote-aware paragraph segmentation, display formula detection, and underline detection
+//! [POS]: indexed page-extraction stage inside `engine/text_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
 use super::*;
+use crate::engine::formula_rule::{FormulaRule, RuleError};
 
 // ============================================================================
 // Span Building, Formula Gluing & Line Segmentation
 // ============================================================================
 
-pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> bool {
+pub(super) fn keep_font(font: &str, code: &HashMap<String, bool>) -> Result<bool, RuleError> {
     if let Some(pattern) = crate::engine::desktop::options().and_then(|o| o.formula_font.as_ref()) {
-        return font_rule::matches(font, pattern) || code.get(font).copied().unwrap_or(false);
+        return Ok(font_rule::matches(font, pattern)? || code.get(font).copied().unwrap_or(false));
     }
     if let Some(&v) = code.get(font) {
-        return v;
+        return Ok(v);
     }
     static BROAD: OnceLock<String> = OnceLock::new();
     let pat = BROAD.get_or_init(|| format!("({})", pdf_ops::DEFAULT_FORMULA_FONT_PATTERN));
-    pdf_ops::is_formula_font(font, Some(pat.as_str()))
+    Ok(pdf_ops::is_formula_font(font, Some(pat.as_str())))
 }
 
 pub(super) fn in_cells<'a>(span: &'a rawdict::Span, cells: &[Rect]) -> Vec<(i32, Vec<&'a rawdict::Char>)> {
@@ -80,7 +81,7 @@ pub(super) fn make_span(
     chars: &[&rawdict::Char],
     code: &HashMap<String, bool>,
     page_text: &PageText,
-) -> Span {
+) -> Result<Span, RuleError> {
     let boxes: Vec<Rect> = chars.iter().map(|c| c.bbox).collect();
     let font = &raw.style.font;
     let baseline = chars
@@ -100,10 +101,10 @@ pub(super) fn make_span(
     let (keep, formula) = if let Some(pattern) = custom {
         // The Python override replaces only the broad font pattern. It is
         // matched from the start of the font name, after the subset prefix.
-        let formula = font_rule::matches(font, pattern);
+        let formula = font_rule::matches(font, pattern)?;
         (formula || code.get(font).copied().unwrap_or(false), formula)
     } else {
-        let keep = !small_caps && keep_font(font, code)
+        let keep = !small_caps && keep_font(font, code)?
             || (!code.contains_key(font)
                 && math_font_re().is_match(font)
                 && !prose_word_re().is_match(&text));
@@ -111,7 +112,7 @@ pub(super) fn make_span(
     };
     let ink: Vec<Rect> = chars.iter().map(|c| page_text.ink_of(c)).collect();
     let at: Vec<GlyphKey> = chars.iter().map(|c| char_at(c)).collect();
-    Span {
+    Ok(Span {
         rect: union_rects(&boxes),
         text,
         font: font.clone(),
@@ -125,15 +126,17 @@ pub(super) fn make_span(
         chars: boxes,
         ink,
         at,
-    }
+    })
 }
 
-pub(super) fn split_symbols(spans: Vec<Span>) -> Vec<Span> {
+pub(super) fn split_symbols(spans: Vec<Span>) -> Result<Vec<Span>, RuleError> {
     let custom = crate::engine::desktop::options().and_then(|o| o.formula_char.as_ref());
     split_symbols_by(spans, custom)
 }
 
-pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<Span> {
+pub(super) fn split_symbols_by(
+    spans: Vec<Span>, custom: Option<&FormulaRule>,
+) -> Result<Vec<Span>, RuleError> {
     let mut out = Vec::with_capacity(spans.len());
     let mut ranges = inline_math::in_line(&spans).into_iter().peekable();
     let mut cursor = 0usize;
@@ -156,9 +159,10 @@ pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<
             let at = base + offset;
             while ranges.next_if(|r| r.end <= at).is_some() {}
             let symbol = symbolic_char(ch) || ranges.peek().is_some_and(|r| r.contains(&at))
-                || custom.is_some_and(|re| {
-                    re.find(&span.text[offset..offset + ch.len_utf8()]).is_some_and(|m| m.start() == 0)
-                });
+                || match custom {
+                    Some(rule) => rule.matches(&span.text[offset..offset + ch.len_utf8()])?,
+                    None => false,
+                };
             if len > 0 && symbol != formula {
                 out.push(span.piece_with_text(first, len, formula, span.text[start..offset].to_owned()));
                 first = len;
@@ -174,7 +178,7 @@ pub(super) fn split_symbols_by(spans: Vec<Span>, custom: Option<&Regex>) -> Vec<
             out.push(span.piece_with_text(first, len, formula, span.text[start..].to_owned()));
         }
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn is_script(previous: &Span, span: &Span) -> bool {
@@ -1182,7 +1186,7 @@ pub(super) fn read_lines(
     code: &HashMap<String, bool>,
     cells: &[Rect],
     formulas: &[Rect],
-) -> Vec<(Rect, Vec<TextLine>)> {
+) -> Result<Vec<(Rect, Vec<TextLine>)>, RuleError> {
     let mut blocks = Vec::new();
     for block in &page_text.blocks {
         let mut lines: Vec<TextLine> = Vec::new();
@@ -1203,7 +1207,7 @@ pub(super) fn read_lines(
                         .iter()
                         .any(|c| !char::from_u32(c.c).unwrap_or('\u{FFFD}').is_whitespace())
                     {
-                        let mut span = make_span(raw_span, cell, &chars, code, page_text);
+                        let mut span = make_span(raw_span, cell, &chars, code, page_text)?;
                         if let Some((ws_cell, ws_box, ws_ink, ws_key)) = gap_ws.take()
                             && ws_cell == cell
                             && let Some(prev) = spans.last_mut()
@@ -1221,7 +1225,7 @@ pub(super) fn read_lines(
                     }
                 }
             }
-            let grouped = split_line(split_wide_gaps(glue_formulas(split_symbols(spans))));
+            let grouped = split_line(split_wide_gaps(glue_formulas(split_symbols(spans)?)));
             for mut group in grouped {
                 let mut marker = None;
                 if group.len() > 1 && is_marker(&group[0]) {
@@ -1260,7 +1264,7 @@ pub(super) fn read_lines(
         .into_iter()
         .map(|(bbox, lines)| (bbox, join_rows_with_witnesses(lines, &page_apart)))
         .collect();
-    attach_markers(coalesce_same_baseline_lines(blocks))
+    Ok(attach_markers(coalesce_same_baseline_lines(blocks)))
 }
 
 // ============================================================================
@@ -1682,7 +1686,7 @@ pub(super) fn runs_on(paragraph: &TextParagraph, line: &TextLine) -> bool {
 // Display Formula Detection, Page Reading & Underline Detection
 // ============================================================================
 
-pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String, bool>) -> bool {
+pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String, bool>) -> Result<bool, RuleError> {
     for block in blocks {
         for line in &block.lines {
             for span in &line.spans {
@@ -1695,27 +1699,27 @@ pub(super) fn has_formula_hints(blocks: &[rawdict::Block], code: &HashMap<String
                     continue;
                 }
                 let font = &span.style.font;
-                if !code.contains_key(font) && keep_font(font, code) {
-                    return true;
+                if !code.contains_key(font) && keep_font(font, code)? {
+                    return Ok(true);
                 }
                 if written.chars().any(|c| !c.is_ascii() && is_math_symbol(c)) {
-                    return true;
+                    return Ok(true);
                 }
             }
         }
     }
-    false
+    Ok(false)
 }
 
 pub(super) fn display_formulas(
     doc: &Document,
-    page_index: usize,
+    page_id: ObjectId,
     code: &HashMap<String, bool>,
     text: &PageText,
 ) -> Result<PageLayout, BridgeError> {
     if !crate::engine::desktop::options().is_some_and(|o| o.layout_rpc.is_some())
         && !decorations::needs_layout(text)
-        && !has_formula_hints(&text.blocks, code) {
+        && !has_formula_hints(&text.blocks, code)? {
         return Ok(PageLayout::default());
     }
     let page_width = text.rect[2] - text.rect[0];
@@ -1725,7 +1729,9 @@ pub(super) fn display_formulas(
     // on standard A4/Letter pages while keeping full 1024 px detail for the model.
     let max_side = page_width.max(page_height).max(1.0);
     let target_dpi = (1024.0 * 72.0 / max_side).min(shared::RENDER_DPI);
-    let (img, scale) = shared::render_for_vision_at_dpi(doc, page_index, page_width, target_dpi)?;
+    let (img, scale) = shared::render_target_for_vision(
+        doc, crate::render::PageTarget::Resolved(page_id), page_width, target_dpi,
+    )?;
     let boxes = shared::layout_boxes(&img, scale)?;
     Ok(PageLayout::from_boxes(boxes))
 }
@@ -1752,13 +1758,15 @@ pub(super) fn read_page(
     code: &HashMap<String, bool>,
     layout: &PageLayout,
     elements: &HashMap<GlyphKey, usize>,
-) -> Vec<TextParagraph> {
+) -> Result<Vec<TextParagraph>, RuleError> {
     let formulas = &layout.formulas;
     let cells = &text.table_cells;
     let mut found: Vec<TextParagraph> = Vec::new();
     let job = crate::engine::desktop::options();
 
-    for (block_rect, mut lines) in read_lines(text, code, cells, formulas) {
+    let skip_tables = job.is_some_and(|options| !options.tables);
+    let mut blocked = false;
+    for (block_rect, mut lines) in read_lines(text, code, cells, formulas)? {
         let widest = lines
             .iter()
             .map(|l| {
@@ -1834,7 +1842,17 @@ pub(super) fn read_page(
                 .is_some_and(|last| closed(last, &lines[0]) && indented(&lines[0], &lines[1], left, widest));
 
         for (index, line) in lines.into_iter().enumerate() {
-            let joined = if index > 0 {
+            // Test before joining: a short table row can otherwise disappear
+            // into the bounds of a much larger paragraph outside the table.
+            if skip_tables && line.body.iter().chain(line.marker.iter()).any(|span| {
+                span.cell >= 0 || layout.touches_table(span.rect, cells)
+            }) {
+                blocked = true;
+                continue;
+            }
+            let joined = if std::mem::take(&mut blocked) {
+                false
+            } else if index > 0 {
                 intra_join[index]
             } else if let Some(prev_para) = found.last() {
                 let last = prev_para.lines.last().unwrap();
@@ -1917,7 +1935,7 @@ pub(super) fn read_page(
     for paragraph in &mut found {
         paragraph.ensure_read();
     }
-    found
+    Ok(found)
 }
 
 /// Line-numbered manuscripts often alternate between a block of prose

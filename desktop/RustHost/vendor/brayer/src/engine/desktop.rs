@@ -1,6 +1,6 @@
 //! Read-only job options for the native pdf2zh worker. Each worker handles a
 //! single document and is then reclaimed, including all font and model caches.
-use regex::Regex;
+use super::formula_rule::FormulaRule;
 use std::sync::OnceLock;
 
 pub type Predict = fn(
@@ -17,9 +17,10 @@ pub struct Options {
     pub tables: bool,
     pub rich_text: bool,
     pub image_ocr: bool,
+    pub title_context: bool,
     pub ocr_workaround: bool,
-    pub formula_font: Option<Regex>,
-    pub formula_char: Option<Regex>,
+    pub formula_font: Option<FormulaRule>,
+    pub formula_char: Option<FormulaRule>,
     pub short_line_factor: Option<f32>,
     pub merge_line_numbers: bool,
     pub remove_lines: bool,
@@ -35,6 +36,18 @@ pub static JOB: OnceLock<Options> = OnceLock::new();
 
 pub fn options() -> Option<&'static Options> {
     JOB.get()
+}
+
+/// The raw text pass has no layout, table geometry or formula markers.
+/// When the user requests filtering, feed the terminology channel only
+/// the exact first-wave paragraphs already admitted for translation.
+pub fn terms_after_layout() -> bool {
+    options().is_some_and(|job| {
+        !job.tables
+            || job.formula_font.is_some()
+            || job.formula_char.is_some()
+            || job.layout_rpc.is_some()
+    })
 }
 
 pub fn threads(max: usize) -> usize {

@@ -226,6 +226,20 @@ async fn desktop_pending_receipts_never_submit_missing_or_expired_operations() -
         400
     );
     assert_eq!(d.app.store().state, initial_state);
+    {
+        let mut store = d.app.store();
+        store.update(id, json!({"status":"cancelled"}), true)?;
+        store.clear()?;
+    }
+    let cleared = receipt("same", None, &payload)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(cleared["task"]["history_cleared"], true);
+    assert_eq!(cleared["task"]["status"], "cancelled");
+    assert!(d.app.store().state["tasks"].get(id).is_none());
     d.app.store().state["keys"]["create:same"]["ts"] = json!(0);
     let expired_state = d.app.store().state.clone();
     let reply = receipt("same", None, &payload)
@@ -315,5 +329,88 @@ async fn replay_cancel_clear_and_reject_bad_uploads() -> Result<()> {
     );
     assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 1);
     assert!(file.is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_export_recovers_cleared_python_autosave_without_repushing_history() -> Result<()> {
+    let d = Desktop::start().await?;
+    let target = d.app.home.join("original");
+    let root = d.app.home.join("work/outputs/abc");
+    fs::create_dir_all(&root)?;
+    let pdf = root.join("dual.pdf");
+    fs::write(&pdf, b"%PDF-example")?;
+    let mut output = files::identity(&pdf)?;
+    output["path"] = json!(pdf);
+    output["output_revision"] = json!(1);
+    // 800c09e captures this state in Exports.save() before the final
+    // Store.update(). Store.clear() copies only revision and saved_paths.
+    let archived = json!({"id":"abc","filename":"论文.pdf","revision":8,
+        "status":"running","progress":99,"saving":true,"phase":"finalizing",
+        "options":{"source_directory":target,"save_mode":"source"},
+        "outputs":{"dual":output},"saved_paths":["earlier.pdf"]});
+    {
+        let mut store = d.app.store();
+        store.state["exports"]["prior"] = json!({"task":archived,"files":{}});
+        store.state["keys"]["create:expired"] = json!({
+            "ts":0,"task_id":"abc","response":{"id":"abc","status":"done"}
+        });
+        store.state["tasks"]["abc"] = archived.clone();
+        assert_eq!(store.retained("abc").unwrap()["status"], "running");
+        store.state["tasks"] = json!({});
+        assert_eq!(store.retained("abc").unwrap()["status"], "done");
+        assert_eq!(store.state["exports"]["prior"]["task"], archived);
+        store.state["exports"]["prior"]["task"]["saving"] = json!(false);
+        assert_eq!(store.retained("abc").unwrap()["status"], "running");
+        store.state["exports"]["prior"]["task"] = archived.clone();
+    }
+    let body = json!({"directory":d.app.home.join("wrong"),"save_mode":"source",
+        "kinds":["dual"],"export_id":uuid::Uuid::new_v4().to_string()});
+    let route = "/tasks/abc/export-target";
+    assert_eq!(
+        d.client
+            .post(format!("{}{route}", d.base))
+            .json(&body)
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    let before = d.app.store().state.clone();
+    let reply = d
+        .request("POST", route)
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(reply, json!({"directory":target}));
+    assert!(!target.exists());
+    assert_eq!(d.app.store().state, before);
+    let save = || d.request("POST", "/tasks/abc/export").json(&body);
+    let path = target.join("论文_双语对照.pdf");
+    for i in 0..3 {
+        if i == 2 {
+            fs::remove_file(&path)?;
+        }
+        let task = save()
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(task["history_cleared"], true);
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["saved_paths"], json!(["earlier.pdf", path]));
+        assert_eq!(fs::read(&path)?, b"%PDF-example");
+        assert_eq!(fs::read_dir(&target)?.count(), 1);
+    }
+    assert!(!d.app.home.join("wrong").exists());
+    assert_eq!(d.request("GET", "/tasks/abc").send().await?.status(), 404);
+    assert_eq!(d.app.store().tasks(), json!([]));
+    fs::write(&path, b"different document")?;
+    assert_eq!(save().send().await?.status(), 409);
+    assert_eq!(fs::read(path)?, b"different document");
     Ok(())
 }

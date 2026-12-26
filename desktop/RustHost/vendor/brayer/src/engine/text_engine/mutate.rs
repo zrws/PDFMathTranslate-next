@@ -1,5 +1,5 @@
 //! [INPUT]: depends on `super::*`, `crate::pdf::redact`, and `crate::engine::ocr_engine`
-//! [OUTPUT]: provides text redaction, formula isolation, path redrawing, sidecar JSON I/O, and targeted page revision/paragraph listing
+//! [OUTPUT]: provides text redaction, formula isolation, path redrawing, sidecar JSON I/O, and targeted indexed page revision/paragraph listing
 //! [POS]: PDF mutation and sidecar persistence stage inside `engine/text_engine/`
 //! [PROTOCOL]: Update this header on change, then check ../../../README.md
 
@@ -708,9 +708,9 @@ pub fn page_paragraphs(pdf: &Path, number: usize) -> Result<Value, BridgeError> 
     edit::remove_rotation(&mut single, page_id)?;
 
     let text = PageText::new(&single, page_id);
-    let formulas = display_formulas(&single, 0, &code, &text)?;
+    let formulas = display_formulas(&single, page_id, &code, &text)?;
     let elements = structure_elements_map(&source, source_page_id);
-    let found = pick_translatable(read_page(&text, &code, &formulas, &elements));
+    let found = pick_translatable(read_page(&text, &code, &formulas, &elements)?);
     let pictures = ocr_engine::read_pictures(&single, 0, page_id, number)?;
 
     let mut listed: Vec<Value> = Vec::with_capacity(found.len() + pictures.paragraphs.len());

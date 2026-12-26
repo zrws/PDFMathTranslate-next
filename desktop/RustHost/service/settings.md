@@ -110,6 +110,7 @@ term_openai_model = "gpt-4o-mini"
 | `--resource-tier performance` | 8 | 8 | 8 次/秒 | 16 |
 
 - 实际线程受可用 CPU 数限制。命令行未指定档位时，本地计算和页分组使用均衡档，正文与提词各自的请求速率及线程池按配置计算，原生上限为 128。正文线程池默认跟随 `qps`，提词线程池留空或设为 0 时跟随正文。`SiliconFlowFree` 保留用户设定的请求速率，旧版会强制设为 20。资源档位仍可进一步限制速率。
+- 桌面和网页的导入与预览限制为 10,000 页。命令行及 `translate-json` 按 PDF 实际页数选页，最多支持 100,000 页。不使用 `--only-include-translated-page` 时，还需保留和处理所有未选页。
 - `--max-pages-per-part` 按 PDF 原始页码分段。未指定时整份文档计为一段，CLI 和 TOML 也接受旧版的 `0` 表示不分段。界面中清空该项即可。原 Python 验证器要求正数至少为 50，Rust 也接受 1 至 49。各段在进度中权重相同，段内按需再分成小组排版。每组受档位上限约束，不能跨段。
 - `--pages` 支持单页、范围和逗号组合。只保留选中页面请加 `--only-include-translated-page`。`--no-dual` 和 `--no-mono` 不能同时启用。例如一份 101 页的文档指定 `--max-pages-per-part 50 --pages 48-50,101`，原文共分三段，所选页分别在第 1 和第 3 段。进度事件中的 `part_index` 和 `total_parts` 沿用这些段号和总数，段内的 `group_index` 从 1 开始计数。
 - `--warmup` 校验并准备排版资源，`--warmup --ocr` 额外准备识别模型。翻译时 `--ocr` 启用自动识别。自动识别优先于强制 `--ocr-workaround`，需要扫描检测。使用 `--generate-offline-assets 目录` 或 `--restore-offline-assets 文件.zip` 处理离线资源，详见[原生分发说明](../../../build/rust-distribution.md)。
@@ -117,6 +118,12 @@ term_openai_model = "gpt-4o-mini"
 - `--ignore-cache` 可绕过翻译和版面缓存。`--enhance-compatibility` 会跳过清理、关闭富文本并让双语页面译文在前。公式匹配选项沿用 `formular_font_pattern`、`formular_char_pattern` 拼写。规则使用 Rust regex，不支持 Python 正则中的环视和反向引用。
 - 语言可传入代码或旧版 GUI 的英文语言名。`zh` 会规范为 `zh-CN`。自动检测 `auto` 只用于源语言。`--ui-lang` 控制 Web 界面显示语言，与译文语言分开。
 - `--share` 必须在命令行显式给出，需配合 `--gui`、认证文件和已配置的反向代理或隧道。详见 [Web 访问与安全范围](../../../webui/README.md)。
+
+## 表格过滤和标题上下文
+
+设置 `--translate-table-text=false` 或在 TOML 中写入 `translate_table_text = false` 后，程序保留已识别的表格原文，正文翻译和自动提词均跳过相应内容。即使版面检测漏掉表格，只要一个原生文字段落的非空白字形都明确属于 PDF 结构树中的同一个 `TD` 或 `TH`，程序也会跳过该段。标签缺失、字形归属冲突或结构树校验失败时仍按版面判断。两种方法都可能漏检。处理敏感文档时请先脱敏或使用可信的本地服务。若配置了远程版面识别，版面服务仍需接收页面图像。
+
+默认批量大模型翻译可以引用已选页中的首个标题和最近标题，帮助后续段落沿用术语。标题取自参与翻译的可见文字，每条最多 160 个字符，跨分段保留到这份文档处理结束。自定义系统提示、自动提词和逐段回退不会附加这两条标题。标题上下文变化时，程序会为相同正文分别缓存译文。
 
 ## 选页与扫描件
 

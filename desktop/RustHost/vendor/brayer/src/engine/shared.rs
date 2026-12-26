@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `crate::{geom, interp, pdf, render, vision}` and `crate::engine::{assets, errors, protocol}`
-//! [OUTPUT]: exports shared engine domain types (`GlyphKey`, `GlyphOrder`, `Group`, `Revision`, `Progress`, `TranslatableItem`, `ChunkDriver`, `BoundedPrefetcher`, `OcrLine`, `OcrParagraph`, `OcrPage`, `Palette`) and shared vision/geometry helpers (`ort_dylib_path`, `layout_model`, `shutdown`, `render_for_vision`, `render_for_vision_at_dpi`, `layout_boxes`, `inside`, `round_tenth`)
-//! [POS]: shared contract layer between `own_engine`, `ocr_engine`, `text_engine`, and `document`
+//! [OUTPUT]: exports shared engine domain types (`GlyphKey`, `GlyphOrder`, `Group`, `Revision`, `Progress`, `TranslatableItem`, `ChunkDriver`, `BoundedPrefetcher`, `OcrLine`, `OcrParagraph`, `OcrPage`, `Palette`) and indexed-page vision/geometry helpers (`ort_dylib_path`, `layout_model`, `shutdown`, `render_for_vision`, `render_for_vision_at_dpi`, `layout_boxes`, `inside`, `round_tenth`)
+//! [POS]: shared contract for protected tables, titles, OCR label counts and dispatch between `own_engine`, `ocr_engine`, `text_engine`, and `document`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -92,6 +92,15 @@ pub fn inside(rect: Rect, box_rect: Rect) -> bool {
     let denom = rect_area(rect);
     let denom = if denom > 0.0 { denom } else { 1.0 };
     rect_area(rect_intersect(rect, box_rect)) / denom >= BOX_OVERLAP
+}
+
+/// Body and cell labels. Captions, footnotes and titles remain translatable.
+pub(super) fn table_layout(label: &str) -> bool {
+    matches!(
+        label,
+        "table" | "table_text" | "table_cell" | "table_cell_hybrid"
+            | "wired_table_cell" | "wireless_table_cell" | "form_or_table_hybrid"
+    )
 }
 
 /// Median of a non-empty `f32` slice (matching Python `statistics.median`).
@@ -325,6 +334,18 @@ pub enum FinishStep {
 pub trait ChunkDriver: Send {
     fn stages(&self) -> &'static [(&'static str, f64)];
     fn read_next_page(&mut self) -> Result<Vec<TranslatableItem>, BridgeError>;
+
+    /// A title must already be a permitted, visible first-wave item.
+    fn is_title(&self, _page: usize, _index: usize) -> bool {
+        false
+    }
+
+    /// Number of picture labels appended to this page's first-wave payload.
+    /// Native prose preceding this suffix is handled during glossary warmup.
+    fn picture_tail_len(&self, _page_idx: usize) -> usize {
+        0
+    }
+
     fn apply_translations(&mut self, wave: usize, translations: &[Option<String>]);
     fn finish_pass(
         &mut self,
@@ -728,7 +749,16 @@ pub fn render_for_vision_at_dpi(
     page_width_pts: f32,
     dpi: f32,
 ) -> Result<(RenderedImage, f32), BridgeError> {
-    let img = render::render_page_rgb(doc, page_index, dpi, None)?;
+    render_target_for_vision(doc, render::PageTarget::Index(page_index), page_width_pts, dpi)
+}
+
+pub(super) fn render_target_for_vision(
+    doc: &Document,
+    page: render::PageTarget,
+    page_width_pts: f32,
+    dpi: f32,
+) -> Result<(RenderedImage, f32), BridgeError> {
+    let img = render::render_target_rgb(doc, page, dpi, None)?;
     let scale = page_width_pts / (img.width.max(1) as f32);
     Ok((img, scale))
 }

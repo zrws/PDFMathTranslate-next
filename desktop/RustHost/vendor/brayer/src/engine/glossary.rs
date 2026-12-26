@@ -1,6 +1,6 @@
 //! [INPUT]: depends on `csv`, `encoding_rs`, `aho_corasick`, `std::{collections::HashSet, fs, io, path::Path}`,
 //!          and `crate::engine::errors::BridgeError`
-//! [OUTPUT]: shared streaming CSV input, row validation, glossary matching and ordered export
+//! [OUTPUT]: shared streaming CSV input, row validation, locale-aware glossary matching and ordered export
 //! [POS]: user CSV and auto-extracted term glossary matcher inside `engine/`,
 //!        mirroring `engine-bridge/pdf2zh_bridge/glossary.py`
 //! [PROTOCOL]: Update this header on change, then check ../../README.md
@@ -283,8 +283,9 @@ fn language_alias(language: &str, target: &str) -> bool {
 
 fn normalize_lang(code: &str) -> String {
     match code.trim().to_lowercase().replace('-', "_").as_str() {
-        "zh" | "zh_hans" | "zh_cn" => "zh_cn".into(),
-        "zh_hant" | "zh_tw" => "zh_tw".into(),
+        "zh" | "zh_hans" | "zh_cn" | "zh_hans_cn" => "zh_cn".into(),
+        "zh_hant" | "zh_tw" | "zh_hant_tw" => "zh_tw".into(),
+        "zh_hant_hk" => "zh_hk".into(),
         other => other.to_owned(),
     }
 }
@@ -403,6 +404,30 @@ mod tests {
             assert_eq!(index.active(query), small.get_active_entries_for_text(query), "{query:?}");
             let normalized = Glossary::normalize_source(query);
             assert_eq!(index.contains(&normalized), small.contains_key(&normalized));
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn script_region_glossary_aliases_respect_the_region_and_exact_tag() {
+        let csv = concat!(
+            "source,target,tgt_lng\n",
+            "water,mainland,zh-CN\n",
+            "water,taiwan,zh-TW\n",
+            "water,hongkong,zh-HK\n",
+            "water,exact,zh_Hant_HK\n"
+        );
+        let path = temp_csv("terms.csv", csv.as_bytes());
+        for (tag, expected) in [
+            ("zh-Hans-CN", "mainland"),
+            ("zh-Hant-TW", "taiwan"),
+            ("zh-Hant-HK", "exact"),
+            ("zh-HK", "hongkong"),
+        ] {
+            let small = Glossary::from_csv(&path, tag).unwrap();
+            let index = index::Index::load(csv.as_bytes(), tag).unwrap().unwrap();
+            assert_eq!(small.to_csv(), index.to_csv());
+            assert_eq!(small.get_active_entries_for_text("water")[0].1, expected);
         }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
