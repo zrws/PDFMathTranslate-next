@@ -996,15 +996,45 @@ pub(super) fn coalesce_same_baseline_lines(
         .collect()
 }
 
-pub(super) fn attach_markers(mut blocks: Vec<(Rect, Vec<TextLine>)>) -> Vec<(Rect, Vec<TextLine>)> {
+/// A TeX author note can start with a raised dagger in a math face.
+/// Require a separated prose run below a column's footnote rule. A dagger
+/// attached to a name or adjoint elsewhere must remain in the text stream.
+fn symbolic_note(line: &TextLine, page: Rect, rules: &[Rect]) -> bool {
+    let [mark, text, ..] = &line.body[..] else { return false };
+    let size = text.size;
+    if !matches!(mark.text.trim(), "†" | "‡")
+        || mark.cell >= 0 || text.formula || text.keep
+        || mark.size >= 0.8 * size
+        || !(0.2 * size..0.8 * size).contains(&(text.baseline - mark.baseline))
+        || prose_word_re().find_iter(&text.text).nth(1).is_none()
+    {
+        return false;
+    }
+    // A synthetic space in the body span can touch the preceding mark.
+    let spaces = text.text.chars().take_while(|c| c.is_whitespace()).count();
+    let Some(first) = text.chars.get(spaces) else { return false };
+    (0.12 * size..size).contains(&(first[0] - mark.rect[2]))
+        && rules.iter().any(|r| {
+            r[1] >= page[1] + 0.6 * (page[3] - page[1])
+                && r[2] - r[0] >= 4.0 * size
+                && r[3] - r[1] <= 0.2 * size
+                && (0.0..=3.0 * size).contains(&(mark.rect[0] - r[0]))
+                && (0.0..=16.0 * size).contains(&(mark.baseline - r[3]))
+        })
+}
+
+pub(super) fn attach_markers(
+    mut blocks: Vec<(Rect, Vec<TextLine>)>, page: Rect, rules: &[Rect],
+) -> Vec<(Rect, Vec<TextLine>)> {
     let mut removed: Vec<Vec<bool>> = blocks.iter().map(|(_, ls)| vec![false; ls.len()]).collect();
     // Leading superscripts belong to the annotation, not to its prose.
     // Leave the original glyph in place like a list bullet. Detach after
     // splicing so a wrapped overlay is treated the same as a single run.
     for (_, lines) in &mut blocks {
         for line in lines {
-            if line.marker.is_none() && footnote_mark(line)
-                && !line.body[0].formula && !line.body[1].formula
+            if line.marker.is_none()
+                && ((footnote_mark(line) && !line.body[0].formula) || symbolic_note(line, page, rules))
+                && !line.body[1].formula
                 && line.body[0].cell == line.body[1].cell
                 && line.body[0].rect[2] <= line.body[1].rect[0] + 0.2 * line.body[1].size
                 && line.body[1].text.trim_start().starts_with(char::is_alphabetic)
@@ -1340,7 +1370,7 @@ pub(super) fn read_lines(
         .map(|(bbox, lines)| (bbox, join_rows_with_witnesses(lines, &page_apart)))
         .collect();
     operands::attach_leading_operators(&mut blocks);
-    Ok(attach_markers(coalesce_same_baseline_lines(blocks)))
+    Ok(attach_markers(coalesce_same_baseline_lines(blocks), page_text.rect, &fraction_bars))
 }
 
 // ============================================================================

@@ -1312,7 +1312,7 @@ mod tests {
         let text = make_test_span("Note body", 17., 3., 80., 13., 10., 12., false, 0, false, false);
         let build = |number: Span| {
             let line = make_test_line(vec![number, text.clone()], 12.);
-            attach_markers(vec![(line.rect, vec![line])]).remove(0).1.remove(0)
+            attach_markers(vec![(line.rect, vec![line])], [0., 0., 612., 792.], &[]).remove(0).1.remove(0)
         };
         let line = build(n.clone());
         assert_eq!(line.marker.as_ref().unwrap().text, "12");
@@ -1323,6 +1323,40 @@ mod tests {
         n.formula = false;
         n.baseline = 12.;
         assert!(build(n).marker.is_none());
+    }
+
+    #[test]
+    fn raised_dagger_below_a_rule_starts_a_new_note_but_an_adjoint_stays_inline() {
+        let page = [0., 0., 612., 792.];
+        let rule = [69.95, 700.81, 129.83, 701.29];
+        let build = |spans: Vec<Span>, rules: &[Rect]| {
+            let line = make_test_line(spans, 748.2);
+            attach_markers(vec![(line.rect, vec![line])], page, rules).remove(0).1.remove(0)
+        };
+        let mut mark = make_test_span("†", 81.96, 739.25, 85.61, 746.23, 6.974, 744.6, false, 0, true, true);
+        mark.font = "CMSY7".into();
+        let text = make_test_span(" Research partially supported by the grant", 85.61, 737.13,
+            260., 750.69, 9.963, 748.2, false, 0, false, false);
+        let previous = make_test_line(vec![make_test_span("series in SU(n).", 70., 728.,
+            154., 739., 9.963, 736.1, false, 0, false, false)], 736.1);
+        let note = build(vec![mark.clone(), text.clone()], &[rule]);
+        let kept = note.marker.as_ref().unwrap();
+        assert_eq!(kept.at, mark.at);
+        assert_eq!(kept.text, "†");
+        assert_eq!(note.text(), "Research partially supported by the grant");
+        assert!(breaks(&previous, &note, 442.));
+        assert!(build(vec![mark.clone(), text.clone()], &[]).marker.is_none());
+        assert!(build(vec![mark.clone(), text.clone()], &[[70., 510., 112., 510.5]]).marker.is_none());
+
+        let a = make_test_span("A", 74., 740., 81.96, 751., 10., 748.2, false, 0, true, true);
+        let author = make_test_span("A. Author", 12., 740., 81.96, 751., 10., 748.2, false, 0, false, false);
+        assert!(build(vec![author, mark.clone()], &[rule]).marker.is_none());
+        assert!(build(vec![a, mark.clone(), text.clone()], &[rule]).marker.is_none());
+        let mut math = text.clone();
+        math.formula = true;
+        assert!(build(vec![mark.clone(), math], &[rule]).marker.is_none());
+        mark.baseline = 748.2;
+        assert!(build(vec![mark, text], &[rule]).marker.is_none());
     }
 
     #[test]
