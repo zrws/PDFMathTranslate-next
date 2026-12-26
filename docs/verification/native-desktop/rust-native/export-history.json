@@ -1,0 +1,26 @@
+{
+  "tasks": 1000,
+  "receipts": 3000,
+  "input_bytes": 5129766,
+  "input_sha256": "c137d68f218be2718cde929cc9afdb310c8bada3a6e37db15abd5ae882c74f7e",
+  "rust": {
+    "startup_rss_bytes": 24969216,
+    "after_read_rss_bytes": 26329088,
+    "peak_rss_bytes": 26329088,
+    "final_state_bytes": 2416714,
+    "binary_sha256": "d0d2e4a94a4558e4140d8f51d3e9b7a1997f16544c24884d447d7bfd3fee1ec1"
+  },
+  "prior": {
+    "startup_rss_bytes": 41525248,
+    "after_read_rss_bytes": 42688512,
+    "peak_rss_bytes": 42688512,
+    "final_state_bytes": 5130430,
+    "binary_sha256": "513eb8de0e6d4283d2f1d18859bd0756398b47eef657be8aa3e7b7f5ee5ac04d"
+  },
+  "python": {
+    "startup_rss_bytes": 66121728,
+    "after_read_rss_bytes": 74473472,
+    "peak_rss_bytes": 74473472,
+    "final_state_bytes": 5130020
+  }
+}

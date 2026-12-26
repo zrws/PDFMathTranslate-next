@@ -1,0 +1,22 @@
+{
+  "before": {
+    "worker_sha256": "a0459905b126883b72b20eeccf2cdba73ecffc9aae5b3bd6e561107bd2bbaf7e",
+    "rows": 700005,
+    "bytes": 20300152,
+    "requests": 3,
+    "seconds": 3.7,
+    "ready_bytes": 15945728,
+    "final_bytes": 182562816,
+    "peak_bytes": 230936576
+  },
+  "after": {
+    "worker_sha256": "68ccf08a8706881c603e2889c1b05e6f210038c60e7bdbf31757de63178ca550",
+    "rows": 700005,
+    "bytes": 20300152,
+    "requests": 3,
+    "seconds": 6.119,
+    "ready_bytes": 16089088,
+    "final_bytes": 60211200,
+    "peak_bytes": 60211200
+  }
+}

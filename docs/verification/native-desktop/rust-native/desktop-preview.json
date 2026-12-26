@@ -1,0 +1,18 @@
+{
+  "input_bytes": 100685278,
+  "pages": 32,
+  "python": {
+    "startup_bytes": 50929664,
+    "controller_after_import_hwm": 62627840,
+    "controller_after_preview_hwm": 62676992,
+    "sampled_tree_peak": 125362176,
+    "observations_with_children": 153
+  },
+  "rust": {
+    "startup_bytes": 11132928,
+    "controller_after_import_hwm": 13664256,
+    "controller_after_preview_hwm": 13664256,
+    "sampled_tree_peak": 38621184,
+    "observations_with_children": 176
+  }
+}

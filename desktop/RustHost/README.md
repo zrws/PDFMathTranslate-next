@@ -1,74 +1,86 @@
-# Rust 桌面版
+# Rust 引擎与 Windows 宿主
 
-## Windows x64 2.10.1 的保存与渠道
+版本见 [Cargo.toml](Cargo.toml)。请从仓库根目录阅读[构建说明](../../build/rust-distribution.md)。用户操作和离线资源使用方法见[使用说明](../../使用说明.md)。
 
-新任务按提交时选择的目录和输出类型自动保存。选「源 PDF 旁边」时直接写入原目录，选其他目录时按文章建文件夹。已存在的文件保留，新版本带编号。保存失败时可以从「文档输出」选中相应版本补存。改默认目录只影响之后的任务和另存操作，已有文件不会移动。
+## 程序边界
 
-旧版显示完成但没有保存记录时，请在「文档输出」展开文章，点「查看版本」，核对文件路径和版本号，再点「保存选中结果」。保留原有应用数据。在同一台电脑的安装版还可以查看 `%LOCALAPPDATA%\PDFMathTranslate\work\outputs`。使用 `PDF2ZH_HOME` 的用户请查看该目录下的 `work\outputs`。
+- `PDFMathTranslate.exe` 是 Win32 与 WebView2 宿主。构建脚本将 `../EasyUi.Web/dist` 快照嵌入 EXE。文件选择、导出、打开所在目录、最小化、主题及受限更新均由 Rust 管理。窗口最小化时释放预览，支持相应接口时请求 WebView2 回收内存。消息队列将连续状态更新合并，保留操作回执的顺序。首次连接和重新连接时发送完整状态。进度更新只传输有变化的任务行，不重复传输静态目录和未改动的术语表页。前端不接受序号和任务标识对不上的增量更新，会重新请求完整状态。
+- `pdf2zh.exe` 或 `pdf2zh` 是独立 Rust 服务。命令行及本机 Web 模式均可单独使用。宿主从同一程序目录启动 `serve`，在匿名管道中发送启动参数与会话令牌。内部服务仅监听回环地址。
+- `worker` 处理一份文档。它从标准输入接收选定渠道、文件位置和资源策略。私有协议使用随机标识隔离日志和事件。退出后由操作系统回收字形、页面、版面模型与 OCR 会话。Windows Job Object 和 Unix 进程组用于异常退出和取消时清理后代进程。
+- `preview` 只处理当前页或元数据，不加载翻译模型。预览缓存按帧数和字节数双重限制。用户集成应使用下方两个公开协议。
+- `engine` 以 Rust 库方式链接。它也保留早期原生辅助模块的 C ABI，便于旧版对照。发行包运行时不需要将其加载到 Python 中。
+- `vendor/brayer` 是固定版本的 [Brayer](vendor/brayer/UPSTREAM.md) 库及本地修改。Rust 负责 PDF 对象、字形与段落、版面分析、翻译调度、公式占位、OCR 识别和 PDF 重排。神经网络推理由原生 ONNX Runtime CPU 库执行。
 
-「保存渠道」只保存所编辑的渠道。星标代表当前默认模型。选择其他已保存渠道后点「切换到此渠道」，或直接在工作台选择。调用记录按文件内容归类，同一文件的多次翻译和术语请求可以一起查看。无文档的渠道测试和模型探测单列。历史任务已清理时，无法再确定内容相同的记录按任务分别显示。
+## 资源与内存
 
-## 安装与升级
+默认每次运行一个文档工作进程。节能、平衡、性能档分别将同一排版组限制在最多 2、4、8 页。逻辑分段按原始页数与 `max_pages_per_part` 计算，组不跨段。每段可以包含多个排版组。页面组在内存中排版，导入输出文档后丢弃字形追踪、中间画布和推理结果。每个组都继承同一文档的翻译会话与术语上下文。最后一次页面分析结束后，程序释放版面和识别模型。图片识别关闭时，OCR 会话可在读完最后一个扫描分组时提前释放。写出 PDF 前先关闭翻译会话，自动术语表按批写出。扫描和文字页按页分流，OCR 术语直接从已识别的文字中提取。
 
-正式安装沿用 2.9.3 的安装标识和 GitHub Releases 更新协议，使用已配置的 `PDF2ZH_HOME`，否则使用 `%LOCALAPPDATA%\PDFMathTranslate`。升级前请先退出旧版和预览版。无标题栏窗口的拖动区域需要 [Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本](https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/sdk/1-0-2420-47)。安装器在替换文件前检测运行时。新版使用 Rust 和 WebView2，不再提供 WPF 备用界面。首次安装需准备排版资源，翻译仍需要配置模型渠道。
+PDF 解析器读取不可变的文件快照。默认启用 `paged-input`。输入达到 32 MiB 时，先复制到私有临时文件，解析器按需映射，图像解码与写出使用短期映射窗口。即使原文件被其他应用替换或缩短，已打开的快照也不受影响。临时文件分配失败时回退到内存快照。多数图像和字体流通过 `StreamBytes` 共用快照区间。压缩输出先合并内容和字典都相同的资源，再按对象写出。未压缩且至少 2 MiB 的流使用间接 `/Length`，直接压缩到目标文件。`skip_clean` 或增强兼容模式会跳过合并及压缩。源文件、输出对象索引和已生成的资源仍会占用内存，超大图片解码、罕见字体、OCR 和复杂矢量图都有可能形成峰值。
 
-构建正式安装包时，在下方脚本参数后加 `-Stable`，使用干净的已提交源码、原版运行时和指定的 ISCC。版本由 `Cargo.toml` 读取，输出安装包和构建报告写入 `dist/rust-stable-*`。省略该开关只会生成独立预览。正式包不含预览数据、便携标记或个人密钥，版本清单将启用正式更新检测。三篇论文及普通文档的已知限制见[排版实测](../../docs/verification/native-desktop/rust-reading/README.md)。
+大图预览先裁去画布外的图像，按总像素数限制解码缓存。对方向、透明度、采样和色彩空间符合条件的 RGB 或灰度图，原始数据、Flate 和 JPEG 可按横条读取或转换。渐进 JPEG 仍需保留系数或分量数据。带蒙版、旋转、特殊色彩转换的图片可能使用整图解码。画布交给版面模型前原地去除透明通道。位图 OCR 会跳过内部为单一颜色且仅边缘有裁切痕迹的大图，含有正文的图块继续识别。
 
-这个目录是 Windows x64 桌面程序的另一套入口。Rust 负责 Win32 窗口、WebView2、本机文件选择、后端进程、任务事件、渠道和导出。窗口内直接加载 EasyUI 的本地 React 组件与 Framer Motion，沿用原工作台的组件和交互。运行时无需 Node、.NET 或 WPF，需要系统已有 WebView2。原有 WPF 发布脚本仍独立可用。
+本地版面缓存保存经尺寸、模型版本、类别和数值检查的检测框。远程模型请求和忽略缓存的任务不读写这套缓存。常规纯文本页可跳过神经网络。带数学字体、版面规则或图表处理需求的页会按需运行版面分析。`--debug` 将阶段数据和分组 PDF 保存在 `.cache/babeldoc/working/rust-*` 下。普通运行不会保留这些工作稿。
 
-翻译继续通过专用管道启动随包的 CPython 3.12.13 与 BabelDOC 0.6.2。本机接口使用每次启动生成的令牌。任务进程、Python 依赖、布局模型与字体仍占用磁盘和内存。桌面主进程的工作集不能代表整套软件用量。
+## 用户数据和升级
 
-Rust 动态库负责行聚类、页面字形归属、版面输入张量、版面缓存、矩阵与分数线识别、行内数学括号和占位符保护。锁定的 CPU 模型在推理时保留页面像素和缩放，缩减人工灰边，结果缓存在 `home/.cache/pdf2zh/layout-v2`。旧版缓存不混用。云端大模型仍按整段接收内容。详见[三篇旧论文的空缓存实测与限制](../../docs/verification/native-desktop/rust-first-pass/README.md)。
+Windows 预览安装默认位置是 `%LOCALAPPDATA%\Programs\PDFMathTranslate-Rust`。带 `portable.marker` 的预览和便携版默认把数据放在程序旁的 `home`。正式版使用 `%LOCALAPPDATA%\PDFMathTranslate`。显式指定 `PDF2ZH_HOME` 时优先使用该绝对路径。便携目录只读时回退到本机用户目录，预览版和正式版分开保存。仅正式安装版连接 GitHub 检查安装器更新。不要将可写的个人数据目录复制到发行物。
 
-## 2.10.0 发布后的分支
+| 相对数据根目录的位置 | 用途 |
+| --- | --- |
+| `.config/pdf2zh/config.v3.toml` | CLI 与默认模型配置 |
+| `config/legacy-backup` | 旧明文配置迁移前的加密备份 |
+| `.cache/babeldoc/fonts`、`.cache/babeldoc/models` | 清单验证过的字体与模型 |
+| `.cache/pdf2zh/layout-v3` | 本地版面预测缓存 |
+| `.cache/pdf2zh/translations.v1.db` | 按渠道、模型、设置及文本区分的请求缓存 |
+| `.cache/pdf2zh/paper-glossaries` | 可按文档、页码和配置复用的术语表 |
+| `work/uploads` | 导入文档的本机副本 |
+| `work/outputs` | 应用中各任务的暂存结果 |
+| `ui/save-locations.json` | 确认过的保存路径摘要，与电脑、当前 Windows 用户和数据目录绑定 |
+| `easyui-webview` | Windows WebView2 用户数据 |
 
-分支将版面模型的缩放尺寸、灰边填充、置信度筛选和坐标还原移入 Rust。OpenCV 直接缩放 RGB 数据，Rust 将其转换为模型所需的 BGR 平面。桌面确认框使用 EasyUI SettleModal，进度使用 Base UI Progress。详见[分阶段测量与界面检查](../../docs/verification/native-desktop/rust-layout-input/README.md)。这些后续改动未包含在已发布的 2.10.0 安装包中。
+配置项与升级流程见[配置及旧版兼容](service/settings.md)，渠道清单见[翻译服务](service/providers.md)，接口映射见[浏览器工作台](service/webui.md)。
 
-## 独立预览版使用方法
+历史文件按条读取。任务仍在队列时，重放记录可引用任务。清除队列后，保留期限内仍允许按提交标识重放。多次另存的记录各自保留文件位置、指纹或核验结果。同一任务的恢复信息可在导出与回执之间共用，已分叉的旧路径不会在读取时合并。
 
-从可写的非系统盘目录运行 `app/PDFMathTranslate.exe`。安装器使用独立应用标识，默认放在安装器所在目录下的 `PDFMathTranslate-Rust`。请先关闭现有桌面版。两个版本共享单实例锁，预览版不自动安装正式更新。预览版保留单独的数据目录，需要在模型渠道页配置自己的服务。
+渠道凭据由本机用户保护。迁移前备份全部数据并另行保管密钥。旧输出未自动导出时，进入文档输出查看具体版本，核对目录后再保存。旧版验证报告中的 CPython、BabelDOC、`pdfmath_core.dll` 加载路径与 182 文件资源清单均适用于历史工程。
 
-在没有显式设置 `PDF2ZH_HOME` 时，`portable.marker` 使用户数据位于程序旁的 `home`，包括 WebView2、文档、下载、模型与字体、翻译历史、术语和临时文件。Windows 仍可能产生系统缓存。安装器不含模型和字体，首次使用可在设置里准备资源。卸载保留用户数据。
+## 可供其他程序调用的协议
 
-在工作台的「页码与输出」中勾选「提取术语」。成功提取的有效词表保存在 `home/.cache/pdf2zh/paper-glossaries`。同一 PDF 改名不影响复用，修改内容、语种或提取配置会分别处理。全文词表支持按页重译，分段结果仅用于相同页范围。指定手动词表或忽略缓存时不走自动复用。复用记录随任务保存，仍可在文档输出单独保存术语 CSV。清除任务历史不会删除独立的词表缓存。要重置自动复用，可关闭应用后备份并移走该目录。正文另有 SQLite 缓存。
+协议使用标准输入、标准输出，UTF-8，每行一条 JSON。调用方应通过私有管道传入设置。请勿将含有模型密钥的 JSON 写入日志、URL、进程参数或测试记录。可以用[可选 Python 客户端](../../bindings/python/README.md)直接复用 `SettingsModel`。
 
-## 在非 C 盘构建
+### 文档翻译
 
-从仓库根目录的独立 PowerShell 7.4+ 进程执行。需要 Git、Python 3.12+、Node/npm、x86_64-pc-windows-gnu 的 stable Rust、Clippy、rustfmt、LLVM-MinGW 的 windres 与 dlltool。此次使用 Rust 1.100.1、LLVM-MinGW 20261202、Inno Setup 6.7.1。GNU 构建在此目录执行以加载 `.cargo/config.toml` 中的 LLD 设置。将工具链和包缓存放在非系统盘，GNU 链接器临时路径建议使用 ASCII 字符。
+运行 `pdf2zh translate-json`，输入一条对象。`file` 为本机路径。`settings` 与 Python 的 `SettingsModel.model_dump(mode="json")` 对应，包含 `translate_engine_settings`、可选 `term_extraction_engine_settings`、`translation` 和 `pdf`。下例需要本机已有可用 Ollama 服务，模型名按实际环境修改。
 
-```powershell
-$env:CARGO_HOME='D:\rust\cargo'
-$env:RUSTUP_HOME='D:\rust\rustup'
-$env:Path="$env:CARGO_HOME\bin;D:\rust\llvm-mingw\bin;$env:Path"
-./build/build-rust.ps1 -RuntimePayload D:\runtime\pdfmathtranslate-2.9.3 -CacheRoot D:\rust -Iscc D:\inno\ISCC.exe
-```
+~~~json
+{"file":"paper.pdf","resource_tier":"eco","settings":{"translate_engine_settings":{"translate_engine_type":"Ollama","ollama_model":"qwen3:8b"},"translation":{"lang_in":"en","lang_out":"zh-CN","output":"./translated","no_auto_extract_glossary":true},"pdf":{"pages":"1","only_include_translated_page":true,"no_dual":true}}}
+~~~
 
-省略 `-Iscc` 仅生成便携目录。已有与锁文件匹配的前端依赖时可指定 `-ReuseWebModules`。每次构建写入独立的 `dist/rust-preview-*` 目录，先校验原始 2.9.3 的 owned-files.tsv，再按清单校验并复制 Python 运行环境，重新应用锁定补丁，当前产品源码取自 Git 跟踪的文件。无需复制旧的配置、模型、.NET 或 WPF。初始输入须是与 `docs/verification/native-desktop/windows-2.9.3/build-report.json` 一致的已解包目录。输出报告中安装体积不含首次启动产生的数据。
+- 可选顶层参数有 `resource_tier`、`ocr`、`cancel_on_eof`。默认允许发送请求后关闭写端。长驻调用方可置 `cancel_on_eof=true`，关闭写端即取消。请求后写入额外字节也表示取消。
+- 事件类型包括 `startup`、`progress_start`、`progress_update`、`progress_end` 和模型用量等。阶段切换不受同一阶段内的刷新间隔限制。
+- 成功时读取 `finish.outputs`，其中可能有 `dual`、`mono`、`dual_no_watermark`、`mono_no_watermark`、`glossary`。路径是最终已发布的文件。失败时读取 `error.error` 并检查进程退出码。
+- `peak_rss_bytes` 是文档工作进程峰值。Linux 优先读取 `/proc/self/status` 的 `VmHWM`，Windows 读取 `PeakWorkingSetSize`，不含服务、窗口、浏览器和独立模型。`total_seconds` 是文档工作进程内的时间。`unplaced_lines`、`skipped_scans` 表示需人工检查的行数与页数。`token_usage` 按 `main` 和 `term` 分别记录。渠道未提供令牌统计时不可由这些值推算费用。
 
-如已有离线资源，打包完成且首次运行之前，可用以下命令将锁定的 182 个文件复制到本机预览目录。它会校验大小与 SHA3-256，不会复制用户数据库。
+### 文本与术语服务
 
-```powershell
-python -B build/seed-rust-assets.py --app $app --assets $babeldocCache
-```
+运行 `pdf2zh provider-json`。第一行发送 `{"settings":{…},"cancel_on_eof":true}`。`ready` 响应中的 `supports_prompt`、`term_supports_prompt` 分别表示可用能力。之后每行发送一个带独立非负整数 `id`（u64） 的对象。
 
-## 复测
+~~~json
+{"id":1,"kind":"text","text":"A boundary condition.","ignore_cache":false}
+{"id":2,"kind":"prompt","text":"Translate the following text into Chinese.","json_mode":false}
+~~~
 
-- `cargo test --locked` 验证宿主逻辑。独立集成测试由 `python -B tests/native/rust-workflow.py --payload $app --assets $babeldocCache --test-exe $rustTestBinary` 启动，参数是 cargo test 输出中列出的测试程序路径。使用本地模拟的 OpenAI 兼容服务、隔离目录及真实 Python/BabelDOC。它不访问付费服务。
-- `tests/native/rust-window.ps1 -Payload $app -Assets $babeldocCache -Sample $pdf` 用 Windows UI Automation 操作桌面窗口。选择测试用长文件名 PDF，运行前关闭其他实例。
-- 用便携目录的 Python 设置 `PYTHONPATH` 指向 `uv-tools/pdf2zh-next/Lib/site-packages`，`USERPROFILE` 和 `HOME` 指向有离线资源的测试目录，再运行 `tests/native/babeldoc-layout.py` 和 `tests/native/babeldoc-legacy-formulas.py --font <cmmi10.ttf>`。字体使用 Matplotlib 自带的测试字体。用原 2.9.3 运行环境对照时添加 `--baseline`。
+基础调用类型为 `text`、`prompt` 和 `term`。服务允许并发，必须按 `id` 对应响应。读取 `output` 或 `error`，另可检查 `cache_hit` 与累计 `token_usage`。单帧上限为 16 MiB。握手包含 `supports_term_text=true` 时，还支持 `kind="term_text"`，使用术语专用渠道执行普通翻译。`kind="term"` 直接发送提词提示。默认输入结束时排空已提交任务，显式开启 `cancel_on_eof` 时取消。协议本身不启动浏览器，也不读取 PDF 和版面模型。
 
-## Rust 排版预览与全文对比
+## 验证
 
-构建便携目录时可额外指定 `-PreviewEngineWheel <BabelDOC 0.8.2 cp311-abi3-win_amd64 的 wheel 路径>`。脚本校验哈希并从固定提交构建 Brayer。预览依赖仅供本地验证，不能与 `-Iscc` 或 `-Stable` 合用。工作台选择英语到简体中文、全部页面、仅双语对照时，可在页码与输出中试用。自动术语提取支持与正文相同的 OpenAI 兼容渠道。自定义词表、单独术语渠道、其他输出与特殊排版参数等仍需兼容引擎。引擎在请求前选定，失败后不会自动在第二个引擎重复请求。
+在本目录执行以下命令。Windows 编译前需要准备 EasyUI 和资源编译器。单独的 Brayer 测试运行在工作区依赖上。
 
-Rust 核心负责文档排队、取消和保存状态判定、术语缓存校验。Python 控制服务继续管理持久化和兼容调用。按文章复用术语时会匹配论文摘要、语言、模型与排版参数。忽略缓存或使用外部词表时跳过复用。
+~~~bash
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --locked -p brayer --lib
+~~~
 
-用预览目录的 Python 和上文的 PYTHONPATH，另备 psutil、SentencePiece、ONNX Runtime 和 PyMuPDF。将 `PDFMATH_BENCH_ROOT` 指向含 `papers` 和 `models` 的测试目录，使用 legacy-mt 的 OPUS-MT 英中量化模型与三篇公开论文。`$testHome` 为含 `.cache/babeldoc` 离线资源的隔离目录，`$results` 为新目录。
-
-```powershell
-$env:PDF2ZH_ORT_DYLIB="$app/uv-tools/pdf2zh-next/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"
-& $python -B tests/native/legacy-mt/brayer.py $results --home $testHome
-& $python -B tests/native/dual-engine-audit.py "$env:PDFMATH_BENCH_ROOT/papers" $results --render "$results/render" --check
-```
-
-逐篇清空译文缓存，计时含工作进程启动，不含模型预加载。峰值数组依次为工作进程、工作进程与本地模型服务的合计工作集字节数，每 100 毫秒采样。全文测量关闭自动提词，词表另用工作流测试验证。审查脚本检查译文侧的数学字体字形、公式截图、已知漏译标题和占位符。连续六个相同拉丁单词只提示复核，可能来自参考文献。上述检查不能判定译文语义是否准确。
+[验证记录](../../docs/verification/native-desktop/rust-native/README.md) 包含实际平台、样本、命令及限制。`tests/native/rust-window.ps1` 需要有真实 WebView2 的交互式 Windows 桌面。Wine 下的控制器测试与 Chromium 的布局测试覆盖不同部分。

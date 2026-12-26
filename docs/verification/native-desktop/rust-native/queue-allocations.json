@@ -1,0 +1,124 @@
+{
+  "before_commit": "cb24705947d999e3a2e5978f11f9cf715673ab47",
+  "measurement": "Requested heap bytes tracked around the System allocator, not process RSS",
+  "scope": [
+    "Rust desktop task table, pending frames and JSON patches with a fixed date string",
+    "One running task, other active tasks queued, 50 terminal tasks and 25 displayed terms",
+    "After the initial frame, before restoration, 40 updates to the same running task",
+    "Excludes the Windows UI, WebView2, network, controller and PDF worker",
+    "requested_bytes sums requests and reallocations, heap_peak measures simultaneous live bytes"
+  ],
+  "files": {
+    "queue-memory.rs": "7c4ddbe0b4580e68f6bb9e0fee8fdec5863b0674e7ec5275522fe50055004639",
+    "before/tasks.rs": "a46a9627a10fd09290e3f92be2e92ac44337f0135d129243857507ef7440d26b",
+    "before/frames.rs": "8d8f0f969bbbb2fc95a0483efa82ab2ab54cf0f1b1a08a1bc939c4a576cf4816",
+    "after/tasks.rs": "acd2cb5af66f90605f9dcab8f0efb409167762a24d0a0ddee9888c94ce8f57f3",
+    "after/frames.rs": "f8d511fa4efce954118aadf453277f9ee107e95cb37cfbd11cde6837faa48d77"
+  },
+  "cases": [
+    {
+      "active": 50,
+      "completed": 50,
+      "updates": 40,
+      "visible": false,
+      "after": {
+        "allocation_calls": 5198,
+        "heap_after": 930801,
+        "heap_before": 930789,
+        "heap_extra_peak": 4817,
+        "heap_peak": 935606,
+        "requested_bytes": 336213,
+        "wire_bytes": 0
+      },
+      "before": {
+        "allocation_calls": 600120,
+        "heap_after": 1453591,
+        "heap_before": 899712,
+        "heap_extra_peak": 1107746,
+        "heap_peak": 2007458,
+        "requested_bytes": 50378684,
+        "wire_bytes": 0
+      },
+      "heap_peak_reduction_pct": 53.39,
+      "requested_bytes_reduction_pct": 99.33
+    },
+    {
+      "active": 50,
+      "completed": 50,
+      "updates": 40,
+      "visible": true,
+      "after": {
+        "allocation_calls": 7600,
+        "heap_after": 931825,
+        "heap_before": 931813,
+        "heap_extra_peak": 9191,
+        "heap_peak": 941004,
+        "requested_bytes": 596644,
+        "wire_bytes": 29614
+      },
+      "before": {
+        "allocation_calls": 604600,
+        "heap_after": 900748,
+        "heap_before": 900736,
+        "heap_extra_peak": 558273,
+        "heap_peak": 1459009,
+        "requested_bytes": 50722964,
+        "wire_bytes": 54854
+      },
+      "heap_peak_reduction_pct": 35.5,
+      "requested_bytes_reduction_pct": 98.82
+    },
+    {
+      "active": 500,
+      "completed": 50,
+      "updates": 40,
+      "visible": false,
+      "after": {
+        "allocation_calls": 5198,
+        "heap_after": 4019903,
+        "heap_before": 4019891,
+        "heap_extra_peak": 8419,
+        "heap_peak": 4028310,
+        "requested_bytes": 476733,
+        "wire_bytes": 0
+      },
+      "before": {
+        "allocation_calls": 2364280,
+        "heap_after": 6174943,
+        "heap_before": 3946461,
+        "heap_extra_peak": 4456952,
+        "heap_peak": 8403413,
+        "requested_bytes": 187129644,
+        "wire_bytes": 0
+      },
+      "heap_peak_reduction_pct": 52.06,
+      "requested_bytes_reduction_pct": 99.75
+    },
+    {
+      "active": 500,
+      "completed": 50,
+      "updates": 40,
+      "visible": true,
+      "after": {
+        "allocation_calls": 7600,
+        "heap_after": 4019903,
+        "heap_before": 4019891,
+        "heap_extra_peak": 12791,
+        "heap_peak": 4032682,
+        "requested_bytes": 740764,
+        "wire_bytes": 29614
+      },
+      "before": {
+        "allocation_calls": 2386760,
+        "heap_after": 3946473,
+        "heap_before": 3946461,
+        "heap_extra_peak": 2253126,
+        "heap_peak": 6199587,
+        "requested_bytes": 188283924,
+        "wire_bytes": 54974
+      },
+      "heap_peak_reduction_pct": 34.95,
+      "requested_bytes_reduction_pct": 99.61
+    }
+  ]
+}

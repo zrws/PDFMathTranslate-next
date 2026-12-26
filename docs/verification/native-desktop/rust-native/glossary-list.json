@@ -1,0 +1,32 @@
+{
+  "rows": 700000,
+  "csv_bytes": 19600000,
+  "native_pages": {
+    "page_size": 33,
+    "reply_bytes": 2368,
+    "rss_before": 12226560,
+    "rss_after": 12357632,
+    "peak_before": 12226560,
+    "peak_after": 12357632,
+    "search": {
+      "queries": 4,
+      "rss_before": 12357632,
+      "rss_after": 13549568,
+      "peak_before": 12357632,
+      "peak_after": 13549568
+    },
+    "legacy_stream": {
+      "reply_bytes": 49700001,
+      "rss_before": 13549568,
+      "rss_after": 13705216,
+      "peak_before": 13549568,
+      "peak_after": 13889536
+    }
+  },
+  "python_full_list": {
+    "rss_before": 49438720,
+    "rss_after": 279777280,
+    "peak_before": 49438720,
+    "peak_after": 377442304
+  }
+}
