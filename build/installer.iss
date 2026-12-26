@@ -26,12 +26,25 @@
   #define AppGroup "PDFMathTranslate"
 #endif
 
+#ifdef RustStable
+  #define RustNative 1
+#endif
+#ifdef RustPreview
+  #define RustNative 1
+#endif
+
 [Setup]
+#ifdef RustNative
+  #if Ver >= EncodeVer(7, 0, 0)
+SetupArchitecture=x64
+  #endif
+#endif
 AppId={#AppGuid}
 #ifdef RustPreview
 AppName=PDFMathTranslate Rust 预览版
 AppVerName=PDFMathTranslate Rust 预览版 {#AppVersion}
-DefaultDirName={src}\PDFMathTranslate-Rust
+DefaultDirName={localappdata}\Programs\PDFMathTranslate-Rust
+UsePreviousAppDir=yes
 UninstallDisplayName=PDFMathTranslate Rust 预览版 {#AppVersion}
 ArchitecturesAllowed=x64compatible
 #else
@@ -122,7 +135,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startmenu"; Description: "创建开始菜单快捷方式"; GroupDescription: "快捷方式："
 
 [Files]
-; 精简便携运行环境（新界面、单套 Python、运行依赖和 version.json）
+; 只接收由相应版本构建器生成、按哈希登记的程序文件。
 ; PrepareToInstall reads this file before extraction, so keep it at the front of the stream.
 Source: "{#PayloadRoot}\owned-files.tsv"; Flags: dontcopy
 Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall sortfilesbyextension
@@ -271,7 +284,7 @@ begin
   end;
 end;
 
-#ifdef RustStable
+#ifdef RustNative
 // The frameless host needs ICoreWebView2Settings9. Check before replacing the installed app.
 function SupportedWebView(Root: Integer): Boolean;
 var Version: String; Installed, Minimum: Int64;
@@ -288,10 +301,20 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Lines: TArrayOfString; I, P: Integer;
 begin
   Result:='';
-#ifdef RustStable
+#ifdef RustNative
   if not (SupportedWebView(HKLM32) or SupportedWebView(HKCU) or SupportedWebView(HKLM64)) then begin
     Result:='请先安装或更新 Microsoft Edge WebView2 运行时（123.0.2420.47 或更新版本），再重新运行安装程序。现有版本已保留。';exit;
   end;
+#ifndef RustLocalCRT
+  if not (FileExists(ExpandConstant('{sys}\msvcp140.dll')) and
+          FileExists(ExpandConstant('{sys}\msvcp140_1.dll')) and
+          FileExists(ExpandConstant('{sys}\vcruntime140.dll')) and
+          FileExists(ExpandConstant('{sys}\vcruntime140_1.dll'))) then begin
+    Result:='请先安装 Microsoft Visual C++ x64 运行库（https://aka.ms/vs/17/release/vc_redist.x64.exe），再重新运行安装程序。';exit;
+  end;
+#endif
+#endif
+#ifdef RustStable
   if FileExists(ExpandConstant('{app}\rust-preview.marker')) then begin
     Result:='该目录含独立的 Rust 预览版，请选择正式版的安装目录。';exit;
   end;

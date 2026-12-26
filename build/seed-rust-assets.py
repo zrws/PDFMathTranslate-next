@@ -1,45 +1,69 @@
-"""Optional local-only bootstrap of verified offline assets after packaging."""
+"""Add the verified fonts and models to an unused staged native distribution.
+
+Prefer stage-rust.py --assets during creation. This compatibility command
+updates the ownership manifest, release report and optional archive together.
+"""
 import argparse
-import hashlib
+import importlib
 import json
+import tempfile
 from pathlib import Path
-import shutil
-import uuid
+
+stage = importlib.import_module("stage-rust")
 
 
-def sha3(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha3_256").hexdigest()
+def seed(app, assets, ocr):
+    app = app.resolve()
+    out = app.parent
+    report_file = out / "build-report.json"
+    report = json.loads(stage.runtime.regular(report_file).read_text(encoding="utf-8-sig"))
+    if not report.get("portable") or "installer_sha256" in report or (app / "resources/babeldoc").exists():
+        raise ValueError("Expected an unused portable staging directory without a compiled installer")
+    ownership = app / "owned-files.tsv"
+    original = stage.verify_manifest(app, report)
+    old_archive = report.get("archive")
+    if old_archive:
+        name = old_archive["file"]
+        if Path(name).name != name:
+            raise ValueError("Invalid archive name")
+        stage.runtime.verify(out / name, old_archive["sha256"])
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        pending = Path(tmp)
+        report["resources"] = stage.stage_assets(pending, assets, ocr)
+        (app / "resources").mkdir(exist_ok=True)
+        (pending / "resources/babeldoc").rename(app / "resources/babeldoc")
+        replaced = None
+        try:
+            report.update(stage.manifest(app, report["target"]))
+            if old_archive:
+                updated = stage.bundle(app, pending, report)
+                if updated["file"] != old_archive["file"]:
+                    raise ValueError("Archive name and build information disagree")
+                report["archive"] = updated
+                path = out / old_archive["file"]
+                path.rename(pending / "before")
+                replaced = path
+                (pending / updated["file"]).rename(path)
+            stage.write_report(pending / "report", report)
+            (pending / "report").replace(report_file)
+        except BaseException:
+            if replaced:
+                (pending / "before").replace(replaced)
+            (app / "resources/babeldoc").rename(pending / "resources/babeldoc")
+            ownership.write_bytes(original)
+            raise
+    return report["resources"]
 
 
 def main():
-    cli = argparse.ArgumentParser()
-    cli.add_argument("--app", required=True, type=Path)
-    cli.add_argument("--assets", required=True, type=Path)
-    args = cli.parse_args()
-    root = args.app.resolve()
-    if root.drive.upper() == "C:" or not (root / "rust-preview.marker").is_file():
-        raise ValueError("expected isolated, non-C Rust preview")
-    lock = Path(__file__).resolve().parents[1] / "source/pdf2zh_next/desktop/assets.lock.json"
-    rows = json.loads(lock.read_text(encoding="utf8"))
-    target = root / "home/.cache/babeldoc"
-    if target.exists() or (root / "home").exists():
-        raise ValueError("seed only before first launch, never change existing user data")
-    temporary = root / f".assets-{uuid.uuid4().hex}"
-    temporary.mkdir()
-    for row in rows:
-        rel = Path(row["path"])
-        if rel.anchor or ".." in rel.parts:
-            raise ValueError(rel)
-        source = args.assets / rel
-        dest = temporary / rel
-        dest.parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(source, dest)
-        if dest.stat().st_size != row["bytes"] or sha3(dest) != row["sha3_256"].lower():
-            raise ValueError(f"asset verification failed: {rel}")
-    target.parent.mkdir(parents=True)
-    temporary.rename(target)
-    print(f"Verified {len(rows)} assets, {sum(row['bytes'] for row in rows)} bytes")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", required=True, type=Path)
+    parser.add_argument("--assets", required=True, type=Path)
+    parser.add_argument("--ocr", type=Path)
+    args = parser.parse_args()
+    stats = seed(args.app, args.assets, args.ocr)
+    print(f"Verified {stats['files']} assets, {stats['bytes']} bytes")
 
 
 if __name__ == "__main__":

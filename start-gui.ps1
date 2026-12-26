@@ -1,17 +1,3 @@
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Python = Join-Path $Root "uv-tools\pdf2zh-next\Scripts\python.exe"
-
-$HasPortArg = $false
-foreach ($Arg in $args) {
-    if ($Arg -eq "--server-port") {
-        $HasPortArg = $true
-        break
-    }
-}
-
-if ($HasPortArg) {
-    & $Python -u (Join-Path $Root "start-gui-direct.py") @args
-} else {
-    & $Python -u (Join-Path $Root "start-gui-direct.py") --server-port 7860 @args
-}
+# Start the native local web server with the same settings as the CLI.
+& (Join-Path $PSScriptRoot 'pdf2zh-portable.ps1') --gui @args
 exit $LASTEXITCODE

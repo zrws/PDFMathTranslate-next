@@ -1,19 +1,18 @@
-# Build the full Windows distribution of PDFMathTranslate:
-#   1) publish the WebView2 launcher (self-contained single-file exe)
-#   2) assemble a slim release payload (single Python runtime + launcher + version.json)
-#   3) compile the Inno Setup installer
-#   4) emit latest.json for the in-app auto-updater
-#
-# Usage:
-#   powershell -ExecutionPolicy Bypass -File build\build-release.ps1 [-Version 2.9.0] [-SkipInstaller] [-IncludeLegacyGui]
-# Requires: .NET 8 SDK (or ..\.dotnet-sdk\dotnet.exe), Inno Setup 6 (unless -SkipInstaller)
-
+# Default product: Rust desktop and service. The WPF and .NET WebView2
+# release pipelines are retained only for reproducible historical comparisons.
+# For all Windows Rust options see build-rust.ps1 and rust-distribution.md.
 param(
     [string]$Version = "",
     [switch]$SkipInstaller,
     [switch]$CleanDist,
     [switch]$IncludeLegacyGui,
     [switch]$LegacyWebView,
+    [switch]$LegacyWpf,
+    [string]$CacheRoot,
+    [string]$RuntimeRoot,
+    [string]$Assets,
+    [string]$Ocr,
+    [switch]$AppLocalCrt,
     [string]$DotnetExe,
     [string]$UvExe,
     [string]$PythonRoot,
@@ -24,7 +23,51 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (!$LegacyWebView) {
+if ($LegacyWebView -and $LegacyWpf) { throw 'Select a single legacy target.' }
+if (!$LegacyWebView -and !$LegacyWpf) {
+    if ($CleanDist) { throw 'Rust builds use separate output folders. Remove -CleanDist to preserve earlier builds.' }
+    if ($IncludeLegacyGui) { throw '-IncludeLegacyGui is supported only by -LegacyWebView.' }
+    foreach ($key in 'DotnetExe','UvExe','PythonRoot','LegacyRuntimeRoot') {
+        if ($PSBoundParameters.ContainsKey($key) -and ![string]::IsNullOrWhiteSpace($PSBoundParameters[$key])) {
+            throw "-$key is a legacy option. Remove it for native Rust builds."
+        }
+    }
+    if ($Version) {
+        $manifest = Join-Path $PSScriptRoot '../desktop/RustHost/Cargo.toml'
+        $line = (Select-String -LiteralPath $manifest -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1)
+        if (!$line -or $Version -ne $line.Matches[0].Groups[1].Value) {
+            throw 'Rust product version must match desktop/RustHost/Cargo.toml.'
+        }
+    }
+    $native = @{ CacheRoot=$CacheRoot; RuntimeRoot=$RuntimeRoot; Assets=$Assets; Ocr=$Ocr
+                 AppLocalCrt=$AppLocalCrt; Offline=$Offline; Stable=($Channel -eq 'stable') }
+    if (!$SkipInstaller) {
+        if (!$IsccExe) {
+            $iscc = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+            if ($iscc) { $IsccExe = $iscc.Source }
+        }
+        if (!$IsccExe) {
+            # Inno Setup's installer does not normally add the compiler to PATH.
+            $roots = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})
+            if ($env:LOCALAPPDATA) { $roots += Join-Path $env:LOCALAPPDATA 'Programs' }
+            :findCompiler foreach ($major in 7,6) {
+                foreach ($root in $roots) {
+                    if (!$root) { continue }
+                    $candidate = Join-Path $root "Inno Setup $major/ISCC.exe"
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                        $IsccExe = $candidate
+                        break findCompiler
+                    }
+                }
+            }
+        }
+        if (!$IsccExe) { throw 'Specify -IsccExe or use -SkipInstaller to build a ZIP.' }
+        $native.Iscc = $IsccExe
+    }
+    & (Join-Path $PSScriptRoot 'build-rust.ps1') @native
+    return
+}
+if ($LegacyWpf) {
     $native=@{DotnetExe=$DotnetExe;UvExe=$UvExe;PythonRoot=$PythonRoot;IsccExe=$IsccExe;SkipInstaller=$SkipInstaller;Offline=$Offline;Channel=$Channel}
     if($Version){$native.Version=$Version}
     & (Join-Path $PSScriptRoot 'build-native.ps1') @native
@@ -106,9 +149,9 @@ if (-not (Test-Path -LiteralPath $RuntimeRoot)) {
     throw "Packaged Python runtime not found: $RuntimeRoot"
 }
 Copy-Item $exe $Payload
-Copy-Item (Join-Path $ProjectRoot 'start-webui.py') $Payload
+Copy-Item (Join-Path $ScriptDir 'legacy/start-webui.py') $Payload
 if ($IncludeLegacyGui) {
-    Copy-Item (Join-Path $ProjectRoot 'start-gui-direct.py') $Payload
+    Copy-Item (Join-Path $ScriptDir 'legacy/start-gui-direct.py') $Payload
 }
 robocopy (Join-Path $ProjectRoot 'webui') (Join-Path $Payload 'webui') /MIR /NFL /NDL /NJH /NJS /NP /XD design-export | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy webui failed ($LASTEXITCODE)" }
