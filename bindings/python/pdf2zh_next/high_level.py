@@ -298,7 +298,7 @@ async def do_translate_file_async(
     if not settings.basic.input_files:
         raise ValueError("At least one input file is required.")
     failures = 0
-    for path in sorted(settings.basic.input_files):
+    for path in sorted(settings.basic.input_files, key=os.fspath):
         try:
             async with aclosing(do_translate_async_stream(settings, path)) as events:
                 async for _ in events:

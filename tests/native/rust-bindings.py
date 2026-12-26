@@ -338,6 +338,19 @@ def exercise(server, tmp, legacy):
             value = native.translate("json-mode-sample", rate_limit_params=flags)
             assert json.loads(value) == {"value": "译文"}
         assert len(server.calls) == 20
+        # Same channel and prompt, but with an additional client cache scope.
+        # The parameter and its digest should neither reach the model nor
+        # modify the unscoped key in a second connection.
+        for version in [1, 1, 2, 1]:
+            native.add_cache_impact_parameters("private-setting", {"version": version})
+            assert native.translate("batch-number-1") == "译文1"
+        assert len(server.calls) == 22
+        assert server.calls[-1] == server.calls[-2]
+        assert "private-setting" not in server.calls[-1][1]
+        with api.NativeTranslator(settings) as fresh:
+            assert fresh.translate("batch-number-1") == "译文1"
+            assert fresh.translate_cache_call_count == 1
+            assert len(server.calls) == 22
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(native.translate, "trigger-slow")
             try:

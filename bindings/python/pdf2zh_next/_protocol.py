@@ -4,7 +4,11 @@ import json
 import os
 from urllib.parse import urlsplit
 
-from .config.translate_engine_model import DeepSeekSettings, OpenAISettings
+from .config.translate_engine_model import (
+    AzureOpenAISettings,
+    DeepSeekSettings,
+    OpenAISettings,
+)
 
 MAX_FRAME = 16 * 1024 * 1024
 
@@ -16,9 +20,9 @@ def encoded(value):
     return data + b"\n"
 
 
-def _openai_endpoint():
+def _sdk_endpoint(variable):
     """Resolve the old SDK default before Rust selects a cache namespace."""
-    value = os.environ.get("OPENAI_BASE_URL")
+    value = os.environ.get(variable)
     if value is None:
         return None
     try:
@@ -37,7 +41,7 @@ def _openai_endpoint():
         pass
     # Never log a rejected URL or silently send a proxy key to the default host.
     raise ValueError(
-        "Invalid OPENAI_BASE_URL. Use an HTTP(S) endpoint without credentials."
+        f"Invalid {variable}. Use an HTTP(S) endpoint without credentials."
     )
 
 
@@ -58,10 +62,17 @@ def native_settings(settings):
         engine = getattr(settings, key)
         extra = getattr(engine, "_openai_extra_body", None)
         if not extra:
-            # Like openai.OpenAI(base_url=None), only for a native OpenAI
-            # profile. Never override an explicit gateway or another provider.
+            # Each SDK has its own fallback. Never redirect an explicit
+            # gateway or pass another provider's key to an environment URL.
             if isinstance(engine, OpenAISettings) and engine.openai_base_url is None:
-                model[key]["openai_base_url"] = _openai_endpoint()
+                model[key]["openai_base_url"] = _sdk_endpoint("OPENAI_BASE_URL")
+            elif (
+                isinstance(engine, AzureOpenAISettings)
+                and engine.azure_openai_base_url is None
+            ):
+                model[key]["azure_openai_base_url"] = _sdk_endpoint(
+                    "AZURE_OPENAI_ENDPOINT"
+                )
             continue
         # SettingsModel.validate_settings transforms DeepSeek into OpenAI,
         # whose Pydantic private thinking flags disappear from model_dump.

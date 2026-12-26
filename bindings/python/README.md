@@ -15,6 +15,8 @@ wheel 提供 `pdf2zh2` 和 `pdf2zh_next` 两个入口，使用标准库将参数
 
 两个入口均使用相同的 `PDF2ZH_HOME`、`PDF2ZH_*` 变量和 `config.v3.toml`。例如运行 `pdf2zh2 --config-file ./paper.toml --pages 1 --no-dual paper.pdf`。配置和凭据迁移请参阅[兼容说明](../../desktop/RustHost/service/settings.md)。
 
+使用 Python 的 `ConfigManager` 读取已有工作区时，请在导入 `pdf2zh_next` 前把 `PDF2ZH_HOME` 设为该工作区数据根目录的绝对路径，默认配置位于其下的 `.config/pdf2zh/config.v3.toml`。便携版通常使用程序旁的 `home`。使用安装版或只读便携版时，请按[数据目录规则](../../desktop/RustHost/service/settings.md)确认实际路径，区分预览版与正式版。未指定环境变量时，Python 配置管理器沿用系统用户主目录，不自动查找桌面程序。
+
 ## 启动本机 Web 服务
 
 旧脚本可继续调用 `python -m pdf2zh_next.http_api --server-port 7860`，也可在 Python 中调用以下函数。服务由 Rust 版 `pdf2zh --gui` 提供，函数阻塞到服务退出。
@@ -57,7 +59,7 @@ Uvicorn 启动时在空闲回环端口拉起一个 Rust 子进程，退出时回
 
 直接传入原始配置或先调用 `settings.validate_settings()` 均可。DeepSeek v4 的思考模式和推理强度会一并传递给正文和术语渠道。如果在校验后修改了带私有思考选项的 OpenAI 代理地址，绑定会明确报错，防止将凭据转发到其他地址。自定义代理请使用对应的公开配置字段。
 
-使用 `OpenAISettings` 时，若 `openai_base_url` 为 `None`，绑定沿用旧 SDK 的 `OPENAI_BASE_URL` 环境变量。两者都未设置时才采用官方默认地址。正文和术语渠道分别判断，显式地址优先。其他渠道不会读取此变量。地址无效时会报错，设置对象保持原样。
+使用 `OpenAISettings` 时，若 `openai_base_url` 为 `None`，绑定沿用旧 SDK 的 `OPENAI_BASE_URL` 环境变量。两者都未设置时才采用官方默认地址。`AzureOpenAISettings` 的 `azure_openai_base_url` 为 `None` 时使用 `AZURE_OPENAI_ENDPOINT`，仍需配置 Azure API 密钥。正文和术语渠道分别判断，显式地址优先。其他渠道不会读取这两个变量。地址无效时会报错，设置对象保持原样。
 
 ## 直接翻译文本
 
@@ -107,7 +109,7 @@ Uvicorn 启动时在空闲回环端口拉起一个 Rust 子进程，退出时回
 - `do_translate_async_stream` 每次只处理传入的文件，批量接口使用 `settings.basic.input_files`。即使启用调试也运行原生工作进程。`finish` 中的 `translate_result` 是绑定提供的只读对象，保留原有路径、时长、字符和 token 统计字段，峰值内存单位为 MiB。遇到翻译错误，生成器会先返回 `error` 事件，再抛出 `TranslationError` 的子类。
 - `ConfigManager` 沿用原 Python 配置模块的路径和行为。需要将设置明确传给 Python 翻译接口。原生进程只接收这次调用的配置，渠道凭据经匿名管道传入。请避免记录配置对象和请求正文。
 - 单个 JSON 请求和文本响应各限 16 MiB，PDF 进度事件每行限 1 MiB。文本服务启动以及 PDF 请求写入的等待上限各为 60 秒。上游翻译时限由渠道控制。关闭时先给原生进程 6 秒回收任务，超时后强制终止。异步调用方提前退出时建议使用 `contextlib.aclosing`。
-- `BaseTranslator` 支持自定义实现常用的 `prompt`、占位符、限流和调用计数。通过工厂创建的内置翻译器是 `NativeTranslator`，无法通过 Python 直接改写其 Rust 缓存或注入任意 Python 排版回调。
+- `BaseTranslator` 支持自定义实现常用的 `prompt`、占位符、限流和调用计数。通过工厂创建的内置翻译器是 `NativeTranslator`。调用 `translator.add_cache_impact_parameters("version", 2)` 后，相同请求按参数组合分别缓存。键应为字符串，值须能序列化为 JSON。只将摘要交给本机 Rust 程序，参数和摘要都不会发往模型。若旧可执行文件不支持该功能，调用会提示更新。仍无法通过 Python 直接改写 Rust 的数据库或注入任意 Python 排版回调。
 
 ## 本地验证
 

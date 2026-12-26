@@ -1,5 +1,8 @@
 """Optional bindings for existing pdf2zh_next API consumers."""
 
+__version__ = "2.11.0"
+__license__ = "AGPL-3.0-only"
+
 from . import config
 from .high_level import (
     TranslateResult,
@@ -12,8 +15,6 @@ from .high_level import (
 )
 from .native_translator import NativeTranslator
 
-__version__ = "2.11.0"
-__license__ = "AGPL-3.0-only"
 # The legacy config initializer exposes only a subset of the registered
 # settings classes. Keep both import paths backed by the same Pydantic types.
 for _entry in config.TRANSLATION_ENGINE_METADATA:

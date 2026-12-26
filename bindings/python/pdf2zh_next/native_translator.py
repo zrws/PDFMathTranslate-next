@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -104,9 +105,10 @@ def _receive(process, pending, state, write, stop, ready, startup):
             return
         prompt, terms = hello["supports_prompt"], hello["term_supports_prompt"]
         term_text = hello.get("supports_term_text", False)
-        if not all(isinstance(flag, bool) for flag in (prompt, terms, term_text)):
+        features = (prompt, terms, term_text, hello.get("supports_cache_scope", False))
+        if not all(isinstance(flag, bool) for flag in features):
             raise TypeError
-        ready.set_result((prompt, terms, term_text))
+        ready.set_result(features)
         del hello
         while True:
             # Neither the raw line nor the completed future may be retained
@@ -177,7 +179,7 @@ class _Connection:
         )
         try:
             self._reader.start()
-            self.prompt, self.terms, self.term_text = ready.result(
+            self.prompt, self.terms, self.term_text, self.cache_scope = ready.result(
                 timeout=_STARTUP_TIMEOUT
             )
         except FutureTimeout:
@@ -189,7 +191,7 @@ class _Connection:
                 self._reader.join(timeout=_SHUTDOWN_TIMEOUT + 1)
             raise
 
-    def request(self, kind, text, ignore, as_json):
+    def request(self, kind, text, ignore, as_json, scope=None):
         if len(text) >= MAX_FRAME:
             raise ValueError("The native request exceeds 16 MiB")
         with self._capacity:
@@ -205,6 +207,7 @@ class _Connection:
                         "text": text,
                         "ignore_cache": bool(ignore),
                         "json_mode": bool(as_json),
+                        **({"cache_scope": scope} if scope else {}),
                     }
                 )
                 future = Future()
@@ -245,6 +248,8 @@ class NativeTranslator:
             self.name,
         )
         self.ignore_cache = settings.translation.ignore_cache
+        self._impact = {}
+        self._scope = None
         self.translate_call_count = 0
         self.translate_cache_call_count = 0
         self.translate_coalesced_call_count = 0
@@ -265,6 +270,20 @@ class NativeTranslator:
     def close(self):
         self._connection.close()
 
+    def add_cache_impact_parameters(self, k: str, v):
+        """Partition Rust cache hits without changing model input or exposing parameters."""
+        if not self._connection.cache_scope:
+            raise SubprocessError(
+                "Update the Rust pdf2zh executable to add cache parameters."
+            )
+        if not isinstance(k, str):
+            raise TypeError("Expected a cache parameter name")
+        with self._lock:
+            params = {**self._impact, k: v}
+            data = json.dumps(params, sort_keys=True).encode("ascii")
+            self._scope = hashlib.sha256(data).hexdigest()
+            self._impact = params
+
     def _call(self, kind, text, ignore_cache, params):
         if kind != "text":
             if not (self._connection.terms if self._terms else self._connection.prompt):
@@ -282,12 +301,15 @@ class NativeTranslator:
                     "through the terminology provider."
                 )
             kind = "term_text" if kind == "text" else "term"
+        with self._lock:
+            scope = self._scope
         try:
             reply = self._connection.request(
                 kind,
                 text,
                 ignore_cache or self.ignore_cache,
                 (params or {}).get("request_json_mode", False),
+                scope,
             )
         except (KeyboardInterrupt, SystemExit):
             self.close()

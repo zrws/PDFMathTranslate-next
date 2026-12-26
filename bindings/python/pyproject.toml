@@ -32,7 +32,6 @@ packages = ["pdf2zh_next"]
 "../../source/pdf2zh_next/config/cli_env_model.py" = "pdf2zh_next/config/cli_env_model.py"
 "../../source/pdf2zh_next/config/model.py" = "pdf2zh_next/config/model.py"
 "../../source/pdf2zh_next/config/translate_engine_model.py" = "pdf2zh_next/config/translate_engine_model.py"
-"../../source/pdf2zh_next/const.py" = "pdf2zh_next/const.py"
 # Optional extension hooks only. No Python worker or desktop server.
 "../../source/pdf2zh_next/desktop/__init__.py" = "pdf2zh_next/desktop/__init__.py"
 "../../source/pdf2zh_next/desktop/call_history.py" = "pdf2zh_next/desktop/call_history.py"

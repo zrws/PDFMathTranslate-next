@@ -8,6 +8,8 @@ import asyncio
 import gc
 import os
 import pickle
+import runpy
+import subprocess
 import sys
 import tempfile
 import time
@@ -103,6 +105,85 @@ def wait_for(predicate):
         if time.monotonic() > deadline:
             raise AssertionError("Timed out waiting for local test process")
         time.sleep(0.01)
+
+
+class ConfigurationHome(unittest.TestCase):
+    def test_original_paths_and_schema(self):
+        # Keep the v3 paths compatible without modifying the old package or
+        # making the new client's generated defaults overwrite the old ones.
+        from pdf2zh_next import const
+
+        original = Path(__file__).resolve().parents[2] / "source/pdf2zh_next/const.py"
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict(os.environ, HOME=home, USERPROFILE=home, PDF2ZH_HOME=""),
+        ):
+            old = runpy.run_path(str(original))
+            new = runpy.run_path(const.__file__, run_name=const.__name__)
+            for name in (
+                "__config_file_version__",
+                "__major_version__",
+                "DEFAULT_CONFIG_DIR",
+                "DEFAULT_CONFIG_FILE",
+                "WRITE_TEMP_CONFIG_FILE",
+                "VERSION_DEFAULT_CONFIG_DIR",
+            ):
+                self.assertEqual(new[name], old[name], name)
+            self.assertEqual(
+                new["VERSION_DEFAULT_CONFIG_FILE"],
+                old["VERSION_DEFAULT_CONFIG_DIR"] / f"{api.__version__}.toml",
+            )
+            os.environ["PDF2ZH_HOME"] = "relative"
+            with self.assertRaisesRegex(ValueError, "PDF2ZH_HOME"):
+                runpy.run_path(const.__file__, run_name=const.__name__)
+
+    def test_config_manager_reads_and_writes_only_selected_home(self):
+        # Import afresh. The singleton's default path is fixed at import time.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            profile, active = root / "profile", root / "active"
+            config = Path(".config/pdf2zh/config.v3.toml")
+            for home, lang in ((profile, "es"), (active, "ja")):
+                (home / config).parent.mkdir(parents=True)
+                (home / config).write_text(
+                    f'google=true\n[translation]\nlang_out="{lang}"\n',
+                    encoding="utf-8",
+                )
+            before = (profile / config).read_bytes()
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.upper().startswith("PDF2ZH_")
+            }
+            env.update(
+                HOME=str(profile), USERPROFILE=str(profile), PDF2ZH_HOME=str(active)
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    """
+import sys
+sys.path.insert(0, sys.argv.pop())
+from pdf2zh_next import ConfigManager
+manager = ConfigManager()
+assert manager.initialize_config().translation.lang_out == "ja"
+cli = manager.config_cli_settings
+cli.translation.lang_out = "ko"
+manager.write_user_default_config_file(cli)
+assert manager.initialize_config().translation.lang_out == "ko"
+""",
+                    str(Path(api.__file__).resolve().parents[1]),
+                ],
+                cwd=root,
+                env=env,
+                timeout=60,
+                check=True,
+            )
+            self.assertEqual((profile / config).read_bytes(), before)
+            self.assertFalse((profile / config.parent / "default").exists())
+            self.assertTrue((active / config.parent / "default").is_dir())
 
 
 class Contracts(unittest.TestCase):
@@ -203,6 +284,51 @@ class Contracts(unittest.TestCase):
                     endpoints(other, default)
                 self.assertNotIn("secret", str(caught.exception))
 
+    def test_azure_sdk_endpoint_applies_only_to_unconfigured_azure_openai(self):
+        azure = api.AzureOpenAISettings(azure_openai_api_key="fixture-azure")
+        standard = api.OpenAISettings(openai_api_key="fixture-ordinary")
+        explicit = api.AzureOpenAISettings(
+            azure_openai_api_key="fixture-custom",
+            azure_openai_base_url="https://explicit.invalid",
+        )
+        azure_url = "http://127.0.0.1:9876/azure"
+        ordinary_url = "http://127.0.0.1:9876/ordinary/v1"
+
+        def endpoints(main, terms, *, disabled=False):
+            cfg = api.SettingsModel(
+                translate_engine_settings=main,
+                term_extraction_engine_settings=terms,
+            )
+            cfg.translation.no_auto_extract_glossary = disabled
+            result = api.create_native_request(cfg, self.file)["settings"]
+            return result["translate_engine_settings"], result[
+                "term_extraction_engine_settings"
+            ]
+
+        with patch.dict(
+            os.environ,
+            AZURE_OPENAI_ENDPOINT=azure_url,
+            OPENAI_BASE_URL=ordinary_url,
+        ):
+            body, terms = endpoints(azure, standard)
+            self.assertEqual(body["azure_openai_base_url"], azure_url)
+            self.assertEqual(terms["openai_base_url"], ordinary_url)
+            body, terms = endpoints(explicit, azure)
+            self.assertEqual(body["azure_openai_base_url"], "https://explicit.invalid")
+            self.assertEqual(terms["azure_openai_base_url"], azure_url)
+            self.assertIsNone(azure.azure_openai_base_url)
+            del os.environ["AZURE_OPENAI_ENDPOINT"]
+            self.assertIsNone(endpoints(azure, standard)[0]["azure_openai_base_url"])
+        with patch.dict(
+            os.environ, AZURE_OPENAI_ENDPOINT="https://bad.invalid/?key=secret"
+        ):
+            body, terms = endpoints(explicit, azure, disabled=True)
+            self.assertEqual(body["azure_openai_base_url"], "https://explicit.invalid")
+            self.assertIsNone(terms)
+            with self.assertRaisesRegex(ValueError, "AZURE_OPENAI_ENDPOINT") as caught:
+                endpoints(explicit, azure)
+            self.assertNotIn("secret", str(caught.exception))
+
     def test_disabled_document_terms_do_not_require_or_forward_unused_credentials(self):
         self.settings.translation.no_auto_extract_glossary = True
         terms = self.settings.term_extraction_engine_settings
@@ -247,6 +373,8 @@ class Contracts(unittest.TestCase):
             self.assertEqual(tr.llm_translate("x"), "term")
             with self.assertRaisesRegex(pdf.SubprocessError, "Update"):
                 tr.translate("x")
+            with self.assertRaisesRegex(pdf.SubprocessError, "Update"):
+                tr.add_cache_impact_parameters("key", "must-not-be-transmitted")
 
     def test_public_legacy_helpers(self):
         from pdf2zh_next.high_level import get_term_translator, get_translator
@@ -326,6 +454,23 @@ class Contracts(unittest.TestCase):
             values.set("will not persist", "answer")
             self.assertIsNone(values.get("will not persist"))
         self.assertEqual(values.get("1"), "answer1")
+
+    def test_imported_cli_exits_without_replacing_its_caller(self):
+        from pdf2zh_next.main import cli
+
+        with (
+            patch.object(sys, "argv", ["embedded", "--version"]),
+            patch("_pdf2zh_native_cli.subprocess.Popen") as start,
+            patch("_pdf2zh_native_cli.os.execve") as replace,
+        ):
+            wait = start.return_value.__enter__.return_value.wait
+            for status in (0, 13):
+                wait.return_value = status
+                with self.assertRaises(SystemExit) as stopped:
+                    cli()
+                self.assertEqual(stopped.exception.code, status)
+                self.assertEqual(start.call_args.args[0][1:], ["--version"])
+            replace.assert_not_called()
 
     def test_http_api_launches_only_the_local_rust_server_and_returns(self):
         from pdf2zh_next import http_api
@@ -467,7 +612,7 @@ class Contracts(unittest.TestCase):
             self.assertEqual(result.total_valid_text_token_count, 13)
             self.assertTrue(Path("closed").exists())
             Path("bad.pdf").touch()
-            self.settings.basic.input_files.add("bad.pdf")
+            self.settings.basic.input_files.add(Path("bad.pdf"))
             self.assertEqual(await api.do_translate_file_async(self.settings, True), 1)
 
         asyncio.run(run())
