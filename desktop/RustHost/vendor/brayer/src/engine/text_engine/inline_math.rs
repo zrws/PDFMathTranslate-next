@@ -121,6 +121,22 @@ enum Kind {
     Connector,
 }
 
+// A compact reference such as NIST SP 800-63B or an ISO date can
+// contain short operands on both sides of a hyphen. Keep it in the
+// surrounding prose. An operator, decimal or variable elsewhere in the
+// expression still supplies independent evidence for a formula.
+fn reference_number(s: &str) -> bool {
+    let body = s.trim_end_matches(|c: char| c.is_ascii_uppercase());
+    let mut fields = 0;
+    for field in body.split('-') {
+        if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        fields += 1;
+    }
+    fields >= 3 || (fields == 2 && body.len() < s.len())
+}
+
 fn scan(text: &str, offset: usize, greek_prose: bool, ranges: &mut Vec<Range<usize>>) {
     use Kind::*;
     if !candidate(text) {
@@ -238,7 +254,7 @@ fn scan(text: &str, offset: usize, greek_prose: bool, ranges: &mut Vec<Range<usi
             && matches!(prev, Atom | Close)
             && matches!(kind, Atom | Function | Open);
         if separate || kind == Word {
-            if strong {
+            if strong && !reference_number(&text[run.clone()]) {
                 ranges.push(offset + run.start..offset + run.end);
             }
             prev = Word;
@@ -266,7 +282,7 @@ fn scan(text: &str, offset: usize, greek_prose: bool, ranges: &mut Vec<Range<usi
         }
         prev = kind;
     }
-    if strong {
+    if strong && !reference_number(&text[run.clone()]) {
         ranges.push(offset + run.start..offset + run.end);
     }
 }
@@ -288,6 +304,9 @@ mod tests {
             "x ≥ -0.2",
             "x=-b",
             "10^-3",
+            "y=800-63B",
+            "p = 5-3-1",
+            "n-1",
             "∫_0^1",
             "n=1e-5",
             "F = ma",
@@ -335,6 +354,9 @@ mod tests {
             "See also https://example.org/~ann/?x=1+y and x+y@example.org.",
             "Use the definition in (3.14) or [1, 2].",
             "A p-value and/or a t-test.",
+            "NIST SP 800-63B",
+            "Report 02-15A on 2026-12-25.",
+            "ISBN 978-3-16-148410-0",
             "L'état de l’art à l’échelle d'un produit.",
             "第１章 使用方法。",
             "التحقق من الفرضية",
