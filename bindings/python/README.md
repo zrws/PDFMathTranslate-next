@@ -7,7 +7,9 @@
     uv build --wheel --out-dir bindings/python/dist bindings/python
     python -m pip install bindings/python/dist/pdf2zh_next_native-2.11.0-py3-none-any.whl
 
-设置环境变量 `PDF2ZH_NATIVE_EXE` 指向 Rust 版 `pdf2zh` 的绝对路径，或将原生程序所在目录加入 PATH。Windows 请使用 `pdf2zh.exe`，自动查找仅检查 PATH 中的绝对目录。保持软件包里的字体、模型和运行库目录结构不变。
+建议把 `PDF2ZH_NATIVE_EXE` 设为可信 Rust 版 `pdf2zh` 的绝对路径。Windows 请指向 `pdf2zh.exe`，Linux 也支持显式指定自己信任的可执行包装脚本。请保留软件包里的字体、模型和运行库目录结构。
+
+未指定时，客户端只自动查找 PATH 中的绝对目录，跳过旧版 Python 命令入口和普通脚本，支持 Linux 下指向 Rust 程序的符号链接。查找时仅读取程序格式和 Rust 版本标识，不会逐个启动候选程序。此检查只帮助识别版本，无法验证发布者身份。使用包含凭据或文档的请求前，请核对下载来源和校验值，避免把不受信任的目录加入 PATH。直接在终端运行 `pdf2zh` 仍遵循系统的命令搜索顺序。用解压目录内的 `./pdf2zh --version` 或 `.\pdf2zh.exe --version` 可确认实际的原生版本。
 
 ## 保留旧版命令
 

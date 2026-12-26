@@ -7,6 +7,7 @@ The test uses no PDF or external service.
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -52,13 +53,54 @@ def check(binary, scripts, root):
     explicit = dict(env, PDF2ZH_NATIVE_EXE=str(binary))
     invalid = run(binary, root, env, *args)
     assert invalid[0] != 0, invalid
+    # The previous Python distribution also installed "pdf2zh". Never
+    # probe a shadowing launcher by running it, even just for --version.
+    old = root / "old python"
+    old.mkdir()
+    shadow = old / binary.name
+    marker = root / "old-started"
+    if os.name == "nt":
+        # An actual PE Python entry point named pdf2zh.exe.
+        shutil.copyfile(aliases[0], shadow)
+    else:
+        shadow.write_text(
+            "#!/bin/sh\n# pdf2zh-next 2.11.0 (Rust)\necho old >old-started\nexit 71\n",
+            encoding="ascii",
+        )
+        shadow.chmod(0o755)
+    early = dict(env, PATH=str(old) + os.pathsep + env["PATH"])
     for alias in aliases:
         assert alias.is_file(), alias
         assert run(alias, root, env, "--version") == version
+        assert run(alias, root, early, "--version") == version
+        assert not marker.exists()
+        only = dict(env, PATH=str(old))
+        code, _, message = run(alias, root, only, "--version")
+        assert code == 1 and b"PDF2ZH_NATIVE_EXE" in message, message
+        assert not marker.exists()
         assert run(alias, root, explicit, *args) == invalid
         for recursive in (*aliases, Path(binary.name)):
             blocked = dict(env, PDF2ZH_NATIVE_EXE=str(recursive))
             code, _, message = run(alias, root, blocked, "--version")
+            assert code == 1 and b"PDF2ZH_NATIVE_EXE" in message, message
+    if os.name != "nt":
+        # A shell wrapper must be selected explicitly. A symlink to the
+        # actual Rust binary is fine. An unrelated ELF is not.
+        code, _, _ = run(
+            aliases[0], root, dict(env, PDF2ZH_NATIVE_EXE=str(shadow)), "--version"
+        )
+        assert code == 71 and marker.is_file()
+        shadow.unlink()
+        shadow.symlink_to(sys.executable)
+        assert run(aliases[0], root, early, "--version") == version
+        shadow.unlink()
+        shadow.symlink_to(binary)
+        assert run(aliases[0], root, dict(env, PATH=str(old)), "--version") == version
+        for relative in (old.name, ".", ""):
+            where = old if relative != old.name else root
+            code, _, message = run(
+                aliases[0], where, dict(env, PATH=relative), "--version"
+            )
             assert code == 1 and b"PDF2ZH_NATIVE_EXE" in message, message
     repo = Path(__file__).resolve().parents[2]
     for script in ("start-webui.py", "start-gui-direct.py"):
