@@ -157,8 +157,8 @@
     {
       "sha256": "E1700253468444393BF2DC2CF5CA72121FBE36D224174D14958F34668A2C74FA",
       "path": "src/components/ui/AdvancedDataTable.tsx",
-      "patched_sha256": "6D29427BA40DD14D04D09F925322CC1895B2478AFB157F6DF408CDC75E76FD65",
-      "adaptation": "Chinese controls and pagination. Default to cards below 900px, preserve explicit view until the breakpoint changes and hide selection when bulk actions are unavailable."
+      "patched_sha256": "1187F4BFEB02873EF88717007270EE1443C96CDC6ADE25E3A862AB7EA8131542",
+      "adaptation": "Chinese controls and pagination. Default to cards below 900px, preserve explicit view until the breakpoint changes and hide selection when bulk actions are unavailable. Reset pagination on search and clamp the page when the result set shrinks."
     },
     {
       "sha256": "A77CD155D44D75D6062BF43160D1BAA355C665045E094C2B61FBDA705B89B2F6",
@@ -167,8 +167,8 @@
     {
       "sha256": "6B2EB039D27C962F54727DF63579CD9C21EF7E3E3D2B4BF5C06A12EBB0536514",
       "path": "src/components/ui/AnimatedFileUpload.tsx",
-      "patched_sha256": "9E941E57EAA7D25DCB365AE57F19A0D873BA1465E4E381FC934AE7A744C55E95",
-      "adaptation": "Desktop file bridge, Chinese labels and compact dropzone; release completed file objects and let the host own the batch list. Use the desktop document icon and size its upload affordance for the glass workbench."
+      "patched_sha256": "F9639D17F613091F0285F5C6BCF5A7FFA7C5B8F83A7D420607E71D37EB465640",
+      "adaptation": "Desktop file bridge, Chinese labels and compact dropzone; release completed file objects and let the host own the batch list. Use the desktop document icon and size its upload affordance for the glass workbench. Pass complete Windows file selections to the host for batch validation and progress tracking."
     },
     {
       "sha256": "3541DBC67CB5F592346DA57D46AB70A3DCFCA66EEEB79E14D168C7CB8BF06FE8",
@@ -245,8 +245,8 @@
     {
       "path": "src/components/ui/GlassNavbar.tsx",
       "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766",
-      "patched_sha256": "4B7410B688ACD39997745A475EF201414077B9798BE556BCD57AAC3F89E93DBF",
-      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration and theme-aware floating material. Retain the active page when navigation is cancelled. Below 980px use a scrollable menu with a single set of window controls and close the menu on widening."
+      "patched_sha256": "F0897BBA5C9E8D1D58D49A268F27809A574CF3B06FFD9E856BE5E38AED34F076",
+      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration and theme-aware floating material. Retain the active page when navigation is cancelled. Below 980px use a scrollable menu with a single set of window controls and close the menu on widening. Lock the workspace scroll area while the compact menu is open and dismiss on outside click."
     },
     {
       "path": "src/components/ui/SpotlightCard.tsx",
