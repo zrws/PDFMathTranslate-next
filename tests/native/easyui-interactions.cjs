@@ -69,6 +69,39 @@ module.exports = async function checkInteractions(p, goto, button) {
   await img(3).waitFor();
   assert.equal(await previews(),count+4,'service recovery should read the visible page once');
 
+  // Mixing mouse and keyboard must still work when an edge button disables
+  // itself or when a retry unmounts. Check both the inline and modal readers.
+  const pageNumber = p.getByLabel('预览页码');
+  for (const expanded of [false, true]) {
+    if (expanded) {
+      await button('专注预览').click();
+      await dialog.waitFor();
+    }
+    await pageNumber.fill('22');
+    await pageNumber.press('Enter');
+    await img(22).waitFor();
+    await button('下一页').click();
+    await img(23).waitFor();
+    assert(await button('下一页').isDisabled());
+    await p.keyboard.press('ArrowLeft');
+    await img(22).waitFor();
+    await pageNumber.fill('2');
+    await pageNumber.press('Enter');
+    await button('重试预览').waitFor();
+    await button('上一页').click();
+    await img(1).waitFor();
+    assert(await button('上一页').isDisabled());
+    await p.keyboard.press('ArrowRight');
+    await button('重试预览').click();
+    await button('重试预览').waitFor();
+    await p.keyboard.press('ArrowRight');
+    await img(3).waitFor();
+    if (expanded) {
+      await p.keyboard.press('Escape');
+      await dialog.waitFor({state:'hidden'});
+    }
+  }
+
   await patchTask({status:'running',terminal:false,statusLabel:'翻译中',progress:36,phase:'running'});
   await button('取消任务').click();
   assert.equal(await p.evaluate(()=>window.cancelledTask),'a');

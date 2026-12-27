@@ -77,13 +77,13 @@ export function CallHistory({taskId,filename,running,onClear}:{taskId:string;fil
   const data=page.rows.map(row=>({...row,action:kinds[row.kind],outcome:statuses[row.status]}));
   return <section className="grid min-w-0 grid-cols-1 gap-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-0"><h2 className="truncate text-base font-semibold" title={heading}>{heading}</h2><p className="mt-1 text-sm text-text-secondary">本机保留最近 2,000 条。{page.groups?'同一文件的翻译与术语提取合并统计。':'展开一行可查看用量或失败原因。'}</p></div>
+      <div className="min-w-0"><h2 className="truncate text-base font-semibold" title={heading}>{heading}</h2><p className="mt-1 text-sm text-text-secondary">本机保留最近 2,000 条。{page.groups?'同一文件的翻译与术语提取合并统计。':'展开一行可查看用量或失败原因。'}{page.next!=null&&'搜索仅覆盖已载入的记录。'}</p></div>
       <div className="flex flex-wrap items-center gap-3">{group&&<Button size="sm" variant="ghost" onClick={()=>openGroup(null)}>返回文件列表</Button>}{taskId&&<Button size="sm" variant="ghost" onClick={onClear}>查看全部记录</Button>}
         <StretchSwitch label="只看失败" checked={failures} onChange={v=>{setPage({rows:[],next:null});setBefore(0);setFailures(v);}}/>
         <Button size="sm" variant="secondary" leftIcon={<RefreshCw size={14}/>} disabled={loading} onClick={reload}>刷新记录</Button></div>
     </div>
     {error&&<Alert tone="danger">{error}</Alert>}
-    {!error && page.groups?.length?<AdvancedDataTable key="documents" title="文件汇总" searchPlaceholder="搜索文件名或最近渠道" data={page.groups} columns={groupColumns} getRowId={row=>row.id}/>:!error && (loading || data.length>0)?<AdvancedDataTable key="entries" title="请求明细" searchPlaceholder="在已载入记录中搜索文档、模型或渠道" data={data} columns={columns} getRowId={row=>String(row.id)} isLoading={loading && !data.length}
+    {!error && page.groups?.length?<AdvancedDataTable key="documents" title="文件汇总" searchPlaceholder="搜索文件名或最近渠道" data={page.groups} columns={groupColumns} getRowId={row=>row.id}/>:!error && (loading || data.length>0)?<AdvancedDataTable key="entries" title="请求明细" searchPlaceholder="搜索文档、模型或渠道" data={data} columns={columns} getRowId={row=>String(row.id)} isLoading={loading && !data.length}
       renderSubComponent={row=><div className="grid min-w-0 grid-cols-1 gap-2 break-all p-2 text-sm">
         <p>{row.action} · {row.model || row.channel}{row.filename && ' · '+row.filename}</p>
         {row.status==='error'&&<Alert tone="danger">{diagnostic(row.code)}</Alert>}

@@ -70,6 +70,8 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
   const [pageInput, setPageInput] = useState(String(page));
   const [expanded, setExpanded] = useState(false);
   const expandButton = useRef<HTMLButtonElement>(null);
+  const previousButton = useRef<HTMLButtonElement>(null);
+  const nextButton = useRef<HTMLButtonElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const visible = useWindowVisible();
   const reduced = useMotionReduced();
@@ -111,8 +113,19 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
     onFocused();
   }, [requested, onFocused, reduced]);
 
+  function focusPage() {
+    viewport.current?.focus({ preventScroll: true });
+  }
   function go(next: number) {
     if (next === current || next < 1 || (pages && next > pages)) return;
+    // Chromium moves focus to <body> if a focused button becomes disabled.
+    // Hand it back to the page before a boundary or a retry removes the control.
+    const active = document.activeElement;
+    if ((next === 1 && active === previousButton.current) ||
+        (next === pages && active === nextButton.current) ||
+        (failed && viewport.current?.contains(active))) {
+      focusPage();
+    }
     setFrame(null);
     setFailed(false);
     setPage(next);
@@ -166,7 +179,10 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
         ? <img key={version + current} src={frame.image} alt={'PDF 第 ' + current + ' 页'}
             draggable={false} onError={() => {setFrame(null); setFailed(true);}}/>
         : failed
-          ? <Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={() => setRetry(value => value+1)}>重试预览</Button>}>
+          ? <Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={() => {
+              focusPage();
+              setRetry(value => value + 1);
+            }}>重试预览</Button>}>
               第 {current} 页暂时无法预览。{pages && pages > 1 ? '可以重试或切换页码。' : ''}
             </Alert>
           : <p role="status" className={'text-sm text-text-secondary ' + (loading ? 'reading-delay' : '')}>
@@ -174,7 +190,7 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
                 : state.ready ? '正在读取预览…' : '等待翻译服务就绪…'}
             </p>}
     </div>
-    {failed && !pages && page > 1 && <Button variant="secondary" onClick={() => go(1)}>返回首页</Button>}
+    {failed && !pages && page > 1 && <Button variant="secondary" onClick={() => { focusPage(); go(1); }}>返回首页</Button>}
     {valid && !!pages && <form className="reader-controls" onSubmit={event => {
       event.preventDefault();
       const requested = /^\d+$/.test(pageInput) ? Number(pageInput) : current;
@@ -183,7 +199,7 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
       go(next);
     }}>
       <ActionHint label="上一页" shortcut="←">
-        <Button size="icon" variant="ghost" className="size-9" aria-label="上一页" disabled={current<=1}
+        <Button ref={previousButton} size="icon" variant="ghost" className="size-9" aria-label="上一页" disabled={current<=1}
           onClick={() => go(current-1)}><ChevronLeft size={16}/></Button>
       </ActionHint>
       <div className="w-16 shrink-0">
@@ -194,7 +210,7 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
       <span className="whitespace-nowrap text-sm tabular-nums text-text-secondary">/ {pages}</span>
       <Button type="submit" size="sm" variant="secondary">跳转</Button>
       <ActionHint label="下一页" shortcut="→">
-        <Button size="icon" variant="ghost" className="size-9" aria-label="下一页" disabled={current>=pages}
+        <Button ref={nextButton} size="icon" variant="ghost" className="size-9" aria-label="下一页" disabled={current>=pages}
           onClick={() => go(current+1)}><ChevronRight size={16}/></Button>
       </ActionHint>
       <span role="status" className="sr-only">{translated?'译文':'原文'}第 {current} 页，共 {pages} 页</span>
