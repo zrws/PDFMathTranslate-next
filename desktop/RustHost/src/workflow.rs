@@ -6,7 +6,7 @@ fn req(action: &str, data: Value) -> Request {
         id: 1,
         action: action.to_owned(),
         data,
-        file: None,
+        files: Vec::new(),
         preview_stop: None,
     }
 }
@@ -37,6 +37,42 @@ impl App {
         .await??;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn restart_and_update_preserve_unsaved_edits_when_not_confirmed() -> Result<()> {
+    let root = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let (tx, _) = tokio::sync::mpsc::channel(1);
+    let mut app = App::new(root.clone(), root, tx, Output::new(0));
+    app.saved_options = state::SavedJobOptions::capture(&app.state);
+    assert!(!app.unsaved_edits());
+    app.dispatch(req("advancedDirty", json!({"dirty":true})))
+        .await?;
+    assert!(
+        app.test_command("restart")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("保留")
+    );
+    app.dispatch(req("advancedDirty", json!({"dirty":false})))
+        .await?;
+    assert!(!app.unsaved_edits());
+    for (name, value) in [
+        ("customPrompt", json!("draft")),
+        ("autoCheckUpdates", json!(false)),
+        ("defaultToSource", json!(true)),
+        ("saveDirectory", json!("draft")),
+        ("baseUrl", json!("https://example.test")),
+    ] {
+        let before = app.state.clone();
+        app.state[name] = value;
+        assert!(app.unsaved_edits(), "{name}");
+        app.state = before;
+    }
+    app.key = "temporary".into();
+    assert!(app.unsaved_edits());
+    Ok(())
 }
 
 #[tokio::test]
@@ -215,8 +251,11 @@ async fn batch() -> Result<()> {
     let inputs: Vec<PathBuf> = serde_json::from_slice(&fs::read(sandbox.join("inputs.json"))?)?;
     for path in &inputs[..2] {
         let mut request = req("import", Value::Null);
-        request.file = Some(path.clone());
+        request.files.push(path.clone());
         app.dispatch(request).await?;
+        app.wait_for(&mut rx, |a| a.state["importBusy"] != true)
+            .await?;
+        assert_eq!(app.state["importErrors"], json!([]));
         let id = app.state["selectedFile"].clone();
         assert_eq!(
             app.state["files"].as_array().unwrap().last().unwrap()["filename"],
@@ -342,8 +381,11 @@ async fn batch() -> Result<()> {
         app.set("autoTerms", json!(true)).await?;
         app.set("useSourceDirectory", json!(false)).await?;
         let mut request = req("import", Value::Null);
-        request.file = Some(inputs[2].clone());
+        request.files.push(inputs[2].clone());
         app.dispatch(request).await?;
+        app.wait_for(&mut rx, |a| a.state["importBusy"] != true)
+            .await?;
+        assert_eq!(app.state["importErrors"], json!([]));
         state::derived(&mut app.state);
         let start = std::time::Instant::now();
         app.test_command("submit").await?;
@@ -408,8 +450,11 @@ async fn batch() -> Result<()> {
     for dual in [false, true] {
         app.set("dual", json!(dual)).await?;
         let mut request = req("import", Value::Null);
-        request.file = Some(inputs[1].clone());
+        request.files.push(inputs[1].clone());
         app.dispatch(request).await?;
+        app.wait_for(&mut rx, |a| a.state["importBusy"] != true)
+            .await?;
+        assert_eq!(app.state["importErrors"], json!([]));
         state::derived(&mut app.state);
         app.test_command("submit").await?;
         app.wait_for(&mut rx, |a| !a.tasks.active()).await?;
@@ -433,8 +478,11 @@ async fn batch() -> Result<()> {
         app.set("watermarkMode", json!("both")).await?;
         app.set("mono", json!(false)).await?;
         let mut request = req("import", Value::Null);
-        request.file = Some(inputs[1].clone());
+        request.files.push(inputs[1].clone());
         app.dispatch(request).await?;
+        app.wait_for(&mut rx, |a| a.state["importBusy"] != true)
+            .await?;
+        assert_eq!(app.state["importErrors"], json!([]));
         state::derived(&mut app.state);
         app.test_command("submit").await?;
         app.wait_for(&mut rx, |a| !a.tasks.active()).await?;

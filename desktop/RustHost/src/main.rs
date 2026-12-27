@@ -3,6 +3,7 @@ mod advanced;
 mod backend;
 mod data_dir;
 mod frames;
+mod imports;
 mod locations;
 mod state;
 mod storage;
@@ -50,7 +51,7 @@ struct Request {
     id: u64,
     action: String,
     data: Value,
-    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
     preview_stop: Option<oneshot::Receiver<()>>,
 }
 enum Message {
@@ -63,7 +64,9 @@ enum Message {
     AutoCheck,
     Checked(u64, Result<Option<Package>>),
     Progress(u64),
-    Downloaded(u64, Result<PathBuf>),
+    Downloaded(Result<PathBuf>),
+    ImportProgress(usize),
+    Imported(imports::Batch),
     Flush,
 }
 struct Pending {
@@ -132,11 +135,17 @@ impl App {
         ensure!(self.state["ready"] == true, "请等待翻译服务就绪。");
         Ok(self.server.as_ref().context("翻译服务未启动")?.api.clone())
     }
+    fn unsaved_edits(&self) -> bool {
+        state::channel_dirty(&self.state, &self.key)
+            || self.saved_options.unsaved(&self.state)
+            || self.state["advancedDirty"] == true
+    }
     fn publish(&mut self) {
         if self.connected {
             state::derived(&mut self.state);
             self.state["optionsDirty"] = json!(self.saved_options.changed(&self.state));
             self.state["channelDirty"] = json!(state::channel_dirty(&self.state, &self.key));
+            self.state["unsavedEdits"] = json!(self.unsaved_edits());
             self.tasks.selection(&mut self.state);
             self.output.state(&self.state, &self.tasks.table);
         }
@@ -231,6 +240,7 @@ impl App {
             return Ok(());
         };
         let version = version.clone();
+        ensure!(self.download.is_none(), "更新已下载，请直接安装。");
         self.updating = true;
         self.package = None;
         self.download = None;
@@ -253,11 +263,10 @@ impl App {
                 let id = req.id;
                 let action = req.action.clone();
                 let result = self.dispatch(req).await;
-                if let Err(ref e) = result {
-                    self.state["notice"] = json!(e.to_string());
-                    if action == "import" {
-                        self.state["importBusy"] = json!(false);
-                    }
+                if result.is_err() {
+                    // The request's reply is delivered to its own form or error alert.
+                    // Do not also publish it as a second, long-lived success notice.
+                    self.state["notice"] = json!("");
                     self.state["submitting"] = json!(false);
                 }
                 if !matches!(action.as_str(), "preview" | "modelCalls" | "readAdvanced") {
@@ -367,10 +376,12 @@ impl App {
                 };
                 self.reply(id, Ok(Value::Null));
             }
+            Message::ImportProgress(done) => self.state["importDone"] = json!(done),
+            Message::Imported(batch) => self.finish_import(batch),
             Message::Progress(percent) => {
                 self.state["updateState"] = json!(format!("正在下载更新 {percent}%"))
             }
-            Message::Downloaded(id, result) => {
+            Message::Downloaded(result) => {
                 self.updating = false;
                 self.download = result.ok();
                 self.state["canInstallUpdate"] = json!(self.download.is_some());
@@ -380,7 +391,6 @@ impl App {
                 } else {
                     "更新下载或校验失败，请重试。"
                 });
-                self.reply(id, Ok(json!({"success":self.download.is_some()})));
             }
             _ => return,
         }

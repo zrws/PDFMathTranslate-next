@@ -14,7 +14,7 @@ const readline = require("node:readline");
 const { spawn, execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { chromium } = require("playwright-core");
-const { serve, exercise } = require("./rust-easyui-scenario.cjs");
+const { serve, exercise, sourcePdf } = require("./rust-easyui-scenario.cjs");
 const entry = "https://pdfmathtranslate.local/index.html";
 const [exe, payload, directory, wine] = process.argv.slice(2);
 assert(exe && payload && directory, "Need test executable, preview payload and a fresh directory");
@@ -22,29 +22,6 @@ const root = path.resolve(directory);
 const app = path.resolve(payload);
 const native = file => wine ? "Z:" + file.replaceAll("/", "\\") : file;
 const name = "讲义.pdf";
-
-function sourcePdf() {
-  const paragraph = "This study provides a numerical experiment for spectral imaging.";
-  const body = "BT /F1 12 Tf 54 700 Td (" + paragraph + ") Tj ET\n";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /MediaBox [0 0 612 792] /Parent 2 0 R /Contents 4 0 R " +
-      "/Resources << /Font << /F1 5 0 R >> >> >>",
-    "<< /Length " + body.length + " >>\nstream\n" + body + "endstream",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-  const offsets = [];
-  let pdf = "%PDF-1.7\n";
-  for (const object of objects) {
-    offsets.push(pdf.length);
-    pdf += offsets.length + " 0 obj\n" + object + "\nendobj\n";
-  }
-  const xref = pdf.length;
-  pdf += "xref\n0 6\n0000000000 65535 f \n";
-  for (const n of offsets) pdf += String(n).padStart(10, "0") + " 00000 n \n";
-  return Buffer.from(pdf + "trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n" + xref + "\n%%EOF\n");
-}
 
 function verifyOutput() {
   const home = path.join(root, "home");
@@ -170,7 +147,7 @@ async function run(model, browser, fixture) {
     await page.goto(entry, { waitUntil: "load" });
     const result = await exercise(page, model, {...fixture, guardDraft: true});
     await delivery;
-    assert.equal(stats.imports, 1);
+    assert.equal(stats.imports, 2);
     for (const k of ["state", "patch", "reply", "assets", "previews"]) assert(stats[k] > 0, k);
     ending = true;
     child.stdin.end(JSON.stringify({ kind: "end" }) + "\n");

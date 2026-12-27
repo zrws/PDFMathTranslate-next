@@ -105,14 +105,7 @@ async function exercise(page, model, fixture) {
   await button('保存渠道').click();
   await button(channel).waitFor();
   assert.equal(await label('API 密钥').inputValue(), '');
-  await button('切换到此渠道').click();
-  await button(channel).locator('[aria-label="默认渠道"]').waitFor();
-  await main.getByText('当前使用', {exact: true}).waitFor();
-  await shot('channel');
-
   if (fixture.guardDraft) {
-    const before = {...model.calls};
-    const draft = label('手动输入模型 ID');
     const clear = page.getByRole('switch',{name:'清除此渠道已存密钥'});
     await label('API 密钥').fill(key);
     await clear.click();
@@ -121,6 +114,17 @@ async function exercise(page, model, fixture) {
     await clear.click();
     await main.locator('input[aria-label="API 密钥"]:enabled').waitFor();
     assert.equal(await label('API 密钥').inputValue(), '');
+  }
+  await button('切换到此渠道').click();
+  await button(channel).locator('[aria-label="默认渠道"]').waitFor();
+  await main.getByText('当前使用', {exact: true}).waitFor();
+  await shot('channel');
+
+  if (fixture.guardDraft) {
+    const before = {...model.calls};
+    const draft = label('手动输入模型 ID');
+    assert(await page.getByRole('switch',{name:'清除此渠道已存密钥'}).isDisabled());
+    await main.getByText(/请先切换到其他可用渠道/).waitFor();
     await draft.fill('unsaved-model');
     await button(channel).click();
     assert.equal(await draft.inputValue(), 'unsaved-model');
@@ -170,10 +174,23 @@ async function exercise(page, model, fixture) {
   await terms.waitFor();
   if (!(await terms.isChecked())) await terms.click();
   await options.locator('[aria-label="提取术语"][aria-checked=true]').waitFor();
-  await label('导入 PDF').setInputFiles({ name: fixture.name, mimeType: 'application/pdf', buffer: fixture.data });
+  await label('导入 PDF').setInputFiles(fixture.filePath || { name: fixture.name, mimeType: 'application/pdf', buffer: fixture.data });
   await button('预览 ' + fixture.name).waitFor(long);
   const source = await preview();
   await shot('source');
+  const dual=options.getByRole('switch',{name:'双语对照',exact:true});
+  const mono=options.getByRole('switch',{name:'仅译文',exact:true});
+  for(const sw of [dual,mono]){
+    if(await sw.isChecked())await sw.click();
+    await options.locator('[aria-label="'+await sw.getAttribute('aria-label')+'"][aria-checked=false]').waitFor();
+  }
+  await button('恢复双语对照').waitFor();
+  assert(await button('开始翻译').isDisabled());
+  await shot('output-required');
+  await button('恢复双语对照').click();
+  await options.locator('[aria-label="双语对照"][aria-checked=true]').waitFor();
+  await mono.click();
+  await options.locator('[aria-label="仅译文"][aria-checked=true]').waitFor();
   await button('开始翻译').click(long);
   await button('任务队列').click(long);
   await main.getByText(fixture.name, {exact: true}).waitFor(long);
@@ -222,8 +239,36 @@ async function exercise(page, model, fixture) {
   assert.deepEqual({pdf, csv}, {pdf: 2, csv: 1});
   assert.equal(await result.getByText(/未能提取|无法放入原位置/).count(), 0);
   await shot('output');
+  await go('翻译工作台');
+  await label('导入 PDF').setInputFiles(fixture.secondPath || { name: fixture.name, mimeType: 'application/pdf', buffer: fixture.data });
+  const pendingName = fixture.secondPath?'另一份.pdf':fixture.name;
+  await button('预览 ' + pendingName).waitFor(long);
+  await go('任务队列');
+  await button('展开详情').click();
+  await button('预览文档').click();
+  await button('返回待译文档').waitFor();
+  assert.equal(await button('开始翻译').count(),0);
+  await shot('history-safe');
+  await button('返回待译文档').click();
+  await button('开始翻译').waitFor();
+  assert.equal(await button('预览 '+pendingName).getAttribute('aria-pressed'),'true');
+  assert(await button('开始翻译').isEnabled());
+  if(fixture.filePath){
+    await go('设置');
+    const qps=label('每秒请求上限');
+    await qps.fill('0');
+    await button('保存设置').click();
+    await page.locator('#issue-qps').waitFor();
+    assert.equal(await page.getByText(/QPS 需为/).count(),1);
+    await page.waitForFunction(()=>document.activeElement.id==='field-qps');
+    await qps.fill('2');
+    await button('保存设置').click();
+    await main.getByText('设置已保存。',{exact:true}).waitFor();
+    assert.equal(await page.getByText(/QPS 需为/).count(),0);
+    await shot('settings-saved');
+  }
   if (fixture.guardDraft) {
-    await page.setViewportSize({width:640,height:480});
+    if(!fixture.filePath)await page.setViewportSize({width:640,height:480});
     await go('术语表');
     await label('搜索术语').waitFor();
     await shot('glossary-small');
@@ -256,4 +301,27 @@ async function exercise(page, model, fixture) {
     pdf, csv, calls: {...model.calls}, mainTokens: 28, termTokens: 28, peakMiB };
 }
 
-module.exports = {serve, exercise};
+function sourcePdf() {
+  const paragraph = "This study provides a numerical experiment for spectral imaging.";
+  const body = "BT /F1 12 Tf 54 700 Td (" + paragraph + ") Tj ET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /MediaBox [0 0 612 792] /Parent 2 0 R /Contents 4 0 R " +
+      "/Resources << /Font << /F1 5 0 R >> >> >>",
+    "<< /Length " + body.length + " >>\nstream\n" + body + "endstream",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  const offsets = [];
+  let pdf = "%PDF-1.7\n";
+  for (const object of objects) {
+    offsets.push(pdf.length);
+    pdf += offsets.length + " 0 obj\n" + object + "\nendobj\n";
+  }
+  const xref = pdf.length;
+  pdf += "xref\n0 6\n0000000000 65535 f \n";
+  for (const n of offsets) pdf += String(n).padStart(10, "0") + " 00000 n \n";
+  return Buffer.from(pdf + "trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n" + xref + "\n%%EOF\n");
+}
+
+module.exports = {serve, exercise, sourcePdf};

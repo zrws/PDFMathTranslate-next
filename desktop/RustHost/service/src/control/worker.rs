@@ -147,7 +147,7 @@ pub(super) fn submit(
     key: &str,
     parent: Option<&str>,
 ) -> ApiResult<Value> {
-    submit_checked(app, payload, key, parent, |_| Ok(()))
+    submit_inner(app, payload, key, parent, true, |_| Ok(()))
 }
 
 fn namespace(key: &str, parent: Option<&str>) -> String {
@@ -194,6 +194,17 @@ pub(super) fn submit_checked(
     parent: Option<&str>,
     check: impl FnOnce(&mut Value) -> ApiResult<()>,
 ) -> ApiResult<Value> {
+    submit_inner(app, payload, key, parent, false, check)
+}
+
+fn submit_inner(
+    app: &App,
+    payload: &Value,
+    key: &str,
+    parent: Option<&str>,
+    desktop: bool,
+    check: impl FnOnce(&mut Value) -> ApiResult<()>,
+) -> ApiResult<Value> {
     let mut store = app.store();
     if let Some(task) = task_receipt(&store, payload, key, parent)? {
         return Ok(task);
@@ -214,6 +225,13 @@ pub(super) fn submit_checked(
             Ok(row)
         })
         .transpose()?;
+    if desktop && let (Some(id), Some(row)) = (parent, original) {
+        let hash = request_hash(payload, &row["file_sha256"], parent);
+        if let Some(task) = store.reuse_retry(&namespace(key, parent), id, hash)? {
+            return Ok(task);
+        }
+    }
+    let original = parent.and_then(|id| store.state["tasks"].get(id));
     if app.assets.status()["state"] != "ready" {
         return Err(ApiError::conflict(
             "排版资源尚未就绪，请先在「资源与设置」中完成准备。",

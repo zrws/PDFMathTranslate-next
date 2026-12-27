@@ -32,3 +32,13 @@ node tests/native/rust-easyui.cjs "$exe" dist/windows-preview/app .local/easyui-
 - 输出目录有 `result.json` 和各步骤截图。任务峰值取自工作进程，浏览器、宿主和系统 WebView2 的内存另计。
 
 浏览器替代了 WebView2 的 JavaScript 桥和文件对象传递。实际窗口创建、文件选择器、系统缩放与 WebView2 运行库需另用 [rust-window.ps1](rust-window.ps1) 在 Windows 上检查。
+
+## Windows 发行包实机自动化
+
+在独立的 Windows 测试账户或一次性 Windows 运行器上，用上述 Node.js 依赖运行以下命令。将第一个路径换为解压后的便携目录或安装目录，第二个路径必须尚不存在。
+
+~~~powershell
+node tests/native/rust-webview.cjs C:\Test\PDFMathTranslate C:\Test\ui-evidence
+~~~
+
+测试启动发行包里的 EXE，经回环调试端口控制该进程的 WebView2 窗口。使用独立配置目录、合成文档和本地模拟渠道。安装版会在测试账户的下载目录写入译文。测试覆盖窗口最大化与还原、渠道密钥与草稿保护、无输出时的恢复、保存与预览、历史任务与待译文档切换、错误输入修正、深浅色切换和关闭窗口。请勿在已有生产配置的账户上运行。

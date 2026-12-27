@@ -54,6 +54,8 @@ export interface AnimatedFileUploadProps {
   initialFiles?: UploadFileItem[];
   /** Callback fired when files are dropped or selected */
   onFilesSelected?: (files: File[]) => void;
+  /** Native hosts can validate a whole batch and own its progress and errors. */
+  onBatch?: (files: File[]) => void;
   onRemove?: (id: string) => void;
   renderFileDetail?: (item: UploadFileItem) => React.ReactNode;
   /** Display completed imports in the document list supplied by the host. */
@@ -112,6 +114,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   disabled = false,
   initialFiles,
   onFilesSelected,
+  onBatch,
   onRemove,
   renderFileDetail,
   externalCompletedList = false,
@@ -167,6 +170,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   const processIncomingFiles = useCallback(
     (incoming: File[]) => {
       if (disabled) return;
+      if (onBatch) return onBatch(incoming);
       const validFiles: UploadFileItem[] = [];
 
       incoming.forEach((file) => {
@@ -245,7 +249,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
         }
       });
     },
-    [disabled, maxSize, multiple, maxFiles, onFilesSelected, onUploadComplete, uploadHandler, simulateUpload, externalCompletedList]
+    [disabled, maxSize, multiple, maxFiles, onBatch, onFilesSelected, onUploadComplete, uploadHandler, simulateUpload, externalCompletedList]
   );
 
   const handleDragOver = (e: React.DragEvent) => {

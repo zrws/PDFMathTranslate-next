@@ -231,7 +231,7 @@ fn native_plaintext_redaction_and_authentication() -> Result<()> {
 
 #[test]
 fn channels_drafts_origins_and_revision() -> Result<()> {
-    let (_tmp, mut store) = fresh()?;
+    let (tmp, mut store) = fresh()?;
     let old = channels(&store)["active_id"].clone();
     let draft = json!({"name":"demo","service":"OpenAICompatible","base_url":"https://Gateway.invalid/v1/chat/completions/",
         "model":"old-model","api_key":KEY,"activate":false});
@@ -290,7 +290,16 @@ fn channels_drafts_origins_and_revision() -> Result<()> {
         assert!(draft_probe(&store, &edit).is_err(), "{address}");
     }
     assert!(delete_channel(&mut store, id).is_err());
+    let mut clear = channels(&store)["profiles"][1].clone();
+    clear["activate"] = json!(false);
+    clear["api_key"] = json!("");
+    assert!(save_channel(&mut store, &clear).is_err());
+    assert_eq!(channels(&store)["profiles"][1]["api_key_set"], true);
     activate(&mut store, old.as_str().unwrap())?;
+    save_channel(&mut store, &clear)?;
+    let mut store = start(&tmp)?;
+    assert_eq!(channels(&store)["profiles"][1]["api_key_set"], false);
+    assert!(activate(&mut store, id).is_err());
     store.state["tasks"]["test"] = json!({"id":"test","status":"queued","options":options});
     assert!(delete_channel(&mut store, id).unwrap_err().is::<Conflict>());
     store.state["tasks"]["test"]["status"] = json!("done");
@@ -834,6 +843,7 @@ async fn discovery_and_model_test_use_vendor_protocols_and_bounded_responses() -
         let payload=match parts.uri.path() {
             "/ok/models" if parts.method=="GET" && auth && bytes.is_empty()=>json!({"data":[{"id":"b"},{"id":"a"},{"id":"a"},{"id":KEY},{"id":"\ninvalid"}]}),
             "/ollama/api/tags" if parts.method=="GET"=>json!({"models":[{"name":"llama"}]}),
+            "/qwen/models"=>json!({"data":[{"id":"qwen-plus"},{"id":"qwen-mt-plus"}]}),
             "/ok/chat/completions" if auth && parts.method=="POST" && data["max_completion_tokens"]==256 && data.get("max_tokens").is_none() && data["model"]=="selected" && data["stream"]==false=>json!({"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
             "/ollama/api/chat" if parts.method=="POST" && data["options"]["num_predict"]==16 && data.get("max_tokens").is_none()=>json!({"message":{"content":"OK"},"prompt_eval_count":7,"eval_count":1}),
             "/qwen/chat/completions" if data["messages"][0]["content"]=="Hello" && data["translation_options"]["target_lang"]=="Chinese"=>json!({"choices":[{"message":{"content":"你好"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
@@ -852,11 +862,20 @@ async fn discovery_and_model_test_use_vendor_protocols_and_bounded_responses() -
     for (service, route, ids) in [
         ("OpenAICompatible", "ok", json!(["a", "b"])),
         ("Ollama", "ollama", json!(["llama"])),
+        ("QwenMt", "qwen", json!(["qwen-mt-plus"])),
     ] {
         let (result, event) = probe(&draft(service, route), true).await;
         assert_eq!(result?["models"], ids);
         assert_eq!(event["status"], "ok");
     }
+    let (empty, event) = probe(&draft("QwenMt", "ok"), true).await;
+    assert!(
+        empty
+            .unwrap_err()
+            .to_string()
+            .contains("未返回 Qwen-MT 模型")
+    );
+    assert_eq!(event["status"], "error");
     for (service, route) in [
         ("OpenAICompatible", "ok"),
         ("Ollama", "ollama"),
@@ -1377,6 +1396,10 @@ fn dedicated_term_profile_is_bound_to_its_origin_and_uses_safe_options() -> Resu
     let automatic = put(&mut store, &json!({"term_service":"","term_api_key":""}))?;
     assert_eq!(automatic["term_service"], "");
     assert_eq!(automatic["term_api_key_set"], false);
+    let mut store = start(&tmp)?;
+    assert_eq!(get(&store)?["term_service"], "");
+    // Returning to the same provider must not silently revive the deleted key.
+    assert!(put(&mut store, &json!({"term_service":"OpenAICompatible"})).is_err());
     assert!(
         task(&store, &file(), &json!({}), None)?.1["term_extraction_engine_settings"].is_null()
     );

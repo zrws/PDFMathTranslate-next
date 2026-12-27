@@ -253,6 +253,49 @@ mod tests {
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
+    #[tokio::test]
+    async fn scheduling_replies_once_before_download_progress() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let output = crate::Output::new(0);
+        let mut app = crate::App::new(root.clone(), root, tx, output.clone());
+        app.package = Some(Package {
+            name: "2.12.0".to_owned(),
+            url: Url::parse("about:blank")?,
+            sha: String::new(),
+            size: 0,
+        });
+        // On this single-threaded runtime the spawned job cannot run until
+        // we yield. Supply its events directly, without a network request.
+        for id in [1, 2] {
+            app.handle(Message::Request(crate::Request {
+                id,
+                action: "command".to_owned(),
+                data: json!({"name":"downloadUpdate"}),
+                files: Vec::new(),
+                preview_stop: None,
+            }))
+            .await;
+            let Some(crate::frames::Frame::Message(reply)) = output.take().pop_front() else {
+                panic!("the download did not acknowledge scheduling");
+            };
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["ok"], true);
+            app.handle(Message::Progress(41)).await;
+            assert!(text(&app.state["updateState"]).contains("41%"));
+            app.handle(Message::Downloaded(if id == 1 {
+                Err(anyhow::anyhow!("offline"))
+            } else {
+                Ok(PathBuf::from("verified.exe"))
+            }))
+            .await;
+            assert!(output.take().is_empty());
+            assert_eq!(app.state["canDownloadUpdate"], id == 1);
+            assert_eq!(app.state["canInstallUpdate"], id == 2);
+        }
+        Ok(())
+    }
+
     #[test]
     fn checks_host_and_version() {
         assert!(trusted(&Url::parse(FEED).unwrap()));

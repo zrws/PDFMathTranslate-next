@@ -20,7 +20,7 @@ import { Badge } from './components/ui/badge';
 import { Alert } from './components/ui/alert';
 import { Input, Select } from './components/ui/Form';
 import { StretchSwitch } from './components/ui/StretchSwitch';
-import { call, connect, upload, type State, type Task, type Choice } from './bridge';
+import { call, connect, importBatch, upload, type State, type Task, type Choice } from './bridge';
 import './styles/entry.css';
 
 const edges={
@@ -133,13 +133,13 @@ function AsyncAction({name,label,busy,success,disabled,icon,primary=false,onSucc
   }}/>;
 }
 
-function TextField({name,label,value,placeholder,type='text'}:{name:string;label:string;value:string;placeholder?:string;type?:'text'|'password'}) {
+function TextField({name,label,value,placeholder,type='text',problem}:{problem?:string;name:string;label:string;value:string;placeholder?:string;type?:'text'|'password'}) {
   const [text,setText]=useState(value);
   const [editing,setEditing]=useState(false);
   useEffect(()=>{if(!editing)setText(value);},[value,editing]);
-  return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{label}<Input aria-label={label} type={type} value={text} placeholder={placeholder} onFocus={()=>setEditing(true)} onBlur={()=>setEditing(false)} onChange={event=>{
+  return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{label}<Input aria-label={label} id={'field-'+name} error={problem} aria-invalid={!!problem} aria-describedby={problem?'issue-'+name:undefined} type={type} value={text} placeholder={placeholder} onFocus={()=>setEditing(true)} onBlur={()=>setEditing(false)} onChange={event=>{
     setText(event.target.value);invoke('field',{field:name,value:event.target.value});
-  }}/></label>;
+  }}/>{problem&&<span id={'issue-'+name} role="alert" className="text-xs text-rose-700 dark:text-rose-300">{problem}</span>}</label>;
 }
 
 function Pick({name,label,value,options}:{name:string;label:string;value:string|null;options:Choice[]}) {
@@ -151,7 +151,7 @@ function Toggle({name,label,value,disabled}:{name:string;label:string;value:bool
 }
 
 function Status({task}:{task:Task}) {
-  return <Badge tone={task.status==='done'?(task.saveError||!task.savedFiles.length?'warning':'success'):task.status==='failed'?'danger':task.status==='cancelled'?'warning':'neutral'}>{task.statusLabel}</Badge>;
+  return <Badge tone={task.status==='done'?(task.saveError||!task.savedFiles.length||!!task.unsavedKinds?.length?'warning':'success'):task.status==='failed'?'danger':task.status==='cancelled'?'warning':'neutral'}>{task.statusLabel}</Badge>;
 }
 
 function WorkerStats({task}:{task:Task}) {
@@ -189,7 +189,7 @@ function TaskProgress({task}:{task:Task}) {
   </div>;
 }
 
-type PreviewSelection={identity:string;page:number;output:boolean;fitWidth:boolean};
+type PreviewSelection={identity:string;page:number;output:boolean;fitWidth:boolean;pages?:number};
 type PreviewMemory=RefObject<PreviewSelection|null>;
 function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemory}) {
   // Remember just the last selection across navigation, never its PNG.
@@ -211,6 +211,9 @@ function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemor
       window.removeEventListener('host-minimized',hostVisibility);
     };
   },[]);
+  // Retain only a page count across failures, not the last decoded bitmap.
+  const [known,setKnown]=useState<{output:boolean;pages:number}|null>(
+    remembered?.pages?{output:remembered.output,pages:remembered.pages}:null);
   const [failed,setFailed]=useState(false);
   const [retry,setRetry]=useState(0);
   const [pageInput,setPageInput]=useState('1');
@@ -218,10 +221,12 @@ function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemor
   const missingOriginal=!file && task?.legacyWeb && !task.hasSource;
   const translated=(output || !!missingOriginal) && !file && task?.status==='done';
   const identity=file?.id || task?.id;
+  const pages=known?.output===translated?known.pages:(!translated?file?.pages:undefined);
+  const current=frame?.page??page;
   const valid=Boolean(identity) && (!missingOriginal || translated);
   useEffect(()=>{
-    if(identity)memory.current={identity,page,output,fitWidth};
-  },[identity,page,output,fitWidth,memory]);
+    if(identity)memory.current={identity,page,output:translated,fitWidth,pages};
+  },[identity,page,translated,fitWidth,pages,memory]);
   useEffect(()=>{setPageInput(String(frame?.page??page));},[page,frame?.page]);
   useEffect(()=>{
     setFrame(null);
@@ -232,7 +237,10 @@ function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemor
     const stop=state.host==='rust'?new AbortController():undefined;
     void call<{image:string;page:number;pages:number}|null>('preview',{page,output:translated,identity},undefined,stop?.signal).then(value=>{
       if(cancelled)return;
-      if(value)setFrame(value);
+      if(value){
+        setKnown({output:translated,pages:value.pages});
+        setFrame(value);
+      }
       else setFailed(true);
     }).catch(()=>{if(!cancelled)setFailed(true);});
     return()=>{cancelled=true;stop?.abort();};
@@ -248,20 +256,21 @@ function Preview({state,task,memory}:{state:State;task?:Task;memory:PreviewMemor
     </div>
     <div className={"min-w-0 h-[clamp(20rem,56vh,48rem)] overflow-auto rounded-lg bg-surface-raised p-4 " + (fitWidth && frame && !failed ? "" : "flex items-center justify-center")}>
       {frame && !failed?<img className={fitWidth ? "mx-auto block h-auto w-full shadow-sm" : "block max-h-full max-w-full object-contain shadow-sm"} src={frame.image} alt={`PDF 第 ${frame.page} 页`} onError={()=>setFailed(true)}/>
-        :failed?<Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={()=>setRetry(value=>value+1)}>重试预览</Button>}>暂时无法预览这一页。</Alert>
+        :failed?<Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={()=>setRetry(value=>value+1)}>重试预览</Button>}>第 {current} 页暂时无法预览。{pages&&pages>1?'可以重试或切换页码。':''}</Alert>
         :<p role="status" className="text-sm text-text-secondary">{valid?'正在读取预览…':missingOriginal?'原文不可用，请重新导入 PDF。':'请选择要预览的文档。'}</p>}
     </div>
-    {frame && !failed && <form className="flex items-center justify-center gap-2" onSubmit={event=>{
+    {failed&&!pages&&page>1&&<Button variant="secondary" onClick={()=>setPage(1)}>返回首页</Button>}
+    {valid && !!pages && <form className="flex flex-wrap items-center justify-center gap-2" onSubmit={event=>{
       event.preventDefault();
-      const requested=/^\d+$/.test(pageInput)?Number(pageInput):frame.page;
-      const next=Math.max(1,Math.min(requested,frame.pages));
+      const requested=/^\d+$/.test(pageInput)?Number(pageInput):current;
+      const next=Math.max(1,Math.min(requested,pages));
       setPageInput(String(next));setPage(next);
     }}>
-      <Button type="button" size="icon" variant="secondary" aria-label="上一页" disabled={frame.page<=1} onClick={()=>setPage(frame.page-1)}><ChevronLeft size={16}/></Button>
+      <Button type="button" size="icon" variant="secondary" aria-label="上一页" disabled={current<=1} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></Button>
       <div className="w-16 shrink-0"><Input className="text-center tabular-nums" aria-label="预览页码" inputMode="numeric" maxLength={6} value={pageInput} onChange={event=>setPageInput(event.target.value)}/></div>
-      <span className="whitespace-nowrap text-sm tabular-nums">/ {frame.pages}</span>
+      <span className="whitespace-nowrap text-sm tabular-nums">/ {pages}</span>
       <Button className="whitespace-nowrap" type="submit" size="sm" variant="secondary">跳转</Button>
-      <Button type="button" size="icon" variant="secondary" aria-label="下一页" disabled={frame.page>=frame.pages} onClick={()=>setPage(frame.page+1)}><ChevronRight size={16}/></Button>
+      <Button type="button" size="icon" variant="secondary" aria-label="下一页" disabled={current>=pages} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></Button>
     </form>}
   </section>;
 }
@@ -270,7 +279,9 @@ function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:strin
   const hasDocument=Boolean(state.files.length || task);
   const systemReduced=useReducedMotion();
   const destination=state.workSaveDestination || state.taskDirectory || state.defaultDirectory || state.saveDirectory;
-  const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && '术语表'].filter(Boolean).join('、');
+  const [termSettings,setTermSettings]=useState(false);
+  const canExtract=state.canExtractTerms!==false;
+  const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && (canExtract?'术语表':'提词需独立引擎')].filter(Boolean).join('、');
   const options=[
     {id:'format', title:'页码与输出', subtitle:[state.allPages?'全部页面':state.pages || '指定页码', formats].filter(Boolean).join(' · '),
      content:<div className="grid min-w-0 grid-cols-1 gap-3">
@@ -278,18 +289,25 @@ function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:strin
        {!state.allPages&&<TextField name="pages" label="页码范围" value={state.pages} placeholder="例如 1,3,6-8"/>}
        <Toggle name="dual" label="双语对照" value={state.dual}/>
        <Toggle name="mono" label="仅译文" value={state.mono}/>
-       <Toggle name="autoTerms" label="提取术语" value={state.autoTerms}/>
+       {!state.dual&&!state.mono&&<p className="text-sm text-amber-800 dark:text-amber-200">请开启上方任意一种 PDF 输出。</p>}
+       <Toggle name="autoTerms" label="提取术语" value={canExtract&&state.autoTerms} disabled={!canExtract}/>
+       {state.ready&&!canExtract&&<div className="grid gap-1.5">
+         <p className={quiet}>当前正文引擎不支持提词，本次不会提取术语。可在高级设置中指定独立提词引擎。</p>
+         <Button size="sm" variant="secondary" onClick={()=>setTermSettings(true)}>配置提词引擎</Button>
+       </div>}
+       {termSettings&&<Suspense fallback={null}><AdvancedSettings guides={state.channelGuides} onClose={()=>setTermSettings(false)}/></Suspense>}
        {state.host==='rust'&&<>
          {!state.allPages&&<Toggle name="selectedPagesOnly" label="只输出所选页面" value={!!state.selectedPagesOnly}/>}
          {state.dual&&<>
            <Toggle name="alternatePages" label="原文与译文交替分页" value={!!state.alternatePages}/>
-           <Toggle name="translationFirst" label="译文在前" value={!!state.translationFirst}/>
+           <Toggle name="translationFirst" label="译文在前" value={!!state.enhanceCompatibility||!!state.translationFirst} disabled={state.enhanceCompatibility}/>
+           {state.enhanceCompatibility&&<p className={quiet}>高级设置已启用增强兼容性，双语输出固定为译文在前。</p>}
          </>}
          <Pick name="watermarkMode" label="水印" value={state.watermarkMode??'watermarked'} options={[
            {code:'watermarked',label:'添加水印'},{code:'no_watermark',label:'不加水印'},{code:'both',label:'同时生成两种版本'}
          ]}/>
        </>}
-       {state.autoTerms&&!state.ignoreCache&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
+       {canExtract&&state.autoTerms&&!state.ignoreCache&&state.host==='rust'&&<p className={quiet}>术语表按论文保存在本机。同一文件和翻译设置再次使用时会自动复用。</p>}
      </div>},
     {id:'directory',title:'保存位置',subtitle:state.useSourceDirectory?'源文件旁':destination,
      content:<div className="grid min-w-0 grid-cols-1 gap-3">
@@ -308,13 +326,20 @@ function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:strin
         <div data-component="AnimatedFileUpload"><AnimatedFileUpload className={hasDocument?undefined:"[&_[role=button]]:min-h-44 min-[900px]:[&_[role=button]]:min-h-72 [&_[role=button]]:rounded-2xl [&_[role=button]]:border-sky-200 [&_[role=button]]:bg-linear-to-br [&_[role=button]]:from-sky-50 [&_[role=button]]:via-white [&_[role=button]]:to-blue-50 dark:[&_[role=button]]:border-slate-700 dark:[&_[role=button]]:from-slate-900 dark:[&_[role=button]]:via-slate-900 dark:[&_[role=button]]:to-slate-800"} accept=".pdf" multiple maxFiles={500} maxSize={0}
           variant={hasDocument?'compact':'standard'} disabled={!state.ready || state.importBusy} externalCompletedList
           dropIcon={hasDocument?undefined:<Files aria-hidden className="size-8 text-blue-600 dark:text-blue-300" strokeWidth={1.5}/>} dropTitle={hasDocument?'添加 PDF':'拖入要翻译的 PDF'} dropSubtitle={hasDocument?'':'或点击选择文件，支持多份'}
+          onBatch={state.host==='rust'?files=>void importBatch(files,state.files.length).catch(report):undefined}
           uploadHandler={async item=>{if(!item.rawFile)throw new Error('文件不可用');await upload(item.rawFile);}}/></div></SpotlightCard>
+        {state.importBusy&&<p role="status" className={quiet}>正在导入文档　{state.importDone??0} / {state.importTotal??'…'}</p>}
+        {!!state.importErrors?.length&&<label className="grid gap-2 text-sm">
+          未导入 {state.importErrors.length} 份，可复制下列文件名和原因，修正后重新选择。
+          <textarea aria-label="未导入的文件与原因" className="w-full rounded-xl border border-border bg-surface p-2" readOnly
+            rows={Math.min(6,state.importErrors.length+1)} value={state.importErrors.join('\n')}/>
+        </label>}
       </section>
       {task?.status==='done'&&!state.selectedFile&&<section className={sectionClass+' grid gap-3'} aria-label="翻译结果">
         <div className="flex flex-wrap items-center justify-between gap-2"><Status task={task}/><Button variant="secondary" size="sm" onClick={()=>go('results')}>查看全部结果</Button></div>
         <FileActions key={task.id} task={task} compact/>
       </section>}
-      {task&&<section className="grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">翻译进度</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
+      {task&&<section className="grid min-w-0 grid-cols-1 gap-3 border-t border-border pt-4"><div className="flex items-center justify-between"><h2 className="text-sm font-semibold">{state.selectedFile?(task.terminal?'最近任务':'后台翻译进度'):'翻译进度'}</h2><Button variant="ghost" size="sm" onClick={()=>go('tasks')}>任务队列</Button></div><TaskProgress task={task}/>{state.batchSummary.startsWith('本批 ')&&<p className={quiet}>{state.batchSummary}</p>}</section>}
       {hasDocument&&<div className="order-last min-w-0 min-[900px]:order-none"><Preview key={state.selectedFile || task?.id} state={state} task={task} memory={memory}/></div>}
       {!state.assetsReady&&<Alert action={<Action name="prepareAssets">准备资源</Action>}>{state.assetsState}</Alert>}
     </div>
@@ -360,6 +385,17 @@ const taskColumns:ColumnDef<Task>[]=[
 ];
 
 function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCalls:(task:Task)=>void}) {
+  const retrying=useRef(new Set<string>());
+  const [pending,setPending]=useState(new Set<string>());
+  const retried=new Set(state.tasks.map(row=>row.parentTaskId).filter(Boolean));
+  async function retry(id:string) {
+    if(retrying.current.has(id)||retried.has(id))return;
+    retrying.current.add(id);
+    setPending(new Set(retrying.current));
+    try{await call('taskAction',{id,name:'retry'});}
+    catch(e){report(e);}
+    finally{retrying.current.delete(id);setPending(new Set(retrying.current));}
+  }
   const showTask=(id:string,page:string)=>void call(page==='workbench'?'previewTask':'selectTask',{id}).then(()=>go(page)).catch(report);
   return <div className="grid min-w-0 grid-cols-1 gap-4">
     <div data-component="AdvancedDataTable"><AdvancedDataTable title="翻译任务" searchPlaceholder="搜索文档、语言或状态" data={state.tasks} columns={taskColumns} renderSubComponent={task=><div className="grid gap-4 p-2" data-task-id={task.id}>
@@ -373,11 +409,13 @@ function Tasks({state,go,showCalls}:{state:State;go:(page:string)=>void;showCall
         <Button variant="secondary" onClick={()=>showCalls(task)}>查看调用记录</Button>
         {task.status==='done'&&<Button variant="secondary" onClick={()=>showTask(task.id,'results')}>查看结果与另存</Button>}
         {!task.terminal&&!task.saving&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'cancel'})}>取消任务</Button>}
-        {!task.legacyWeb&&['failed','cancelled'].includes(task.status)&&<Button variant="secondary" onClick={()=>invoke('taskAction',{id:task.id,name:'retry'})}>按原配置重试</Button>}
+        {!task.legacyWeb&&['failed','cancelled'].includes(task.status)&&(retried.has(task.id)?
+          <span className={quiet}>已重试，请查看新任务。若仍失败，请在新任务中重试。</span>:
+          <Button variant="secondary" disabled={pending.has(task.id)} onClick={()=>void retry(task.id)}>{pending.has(task.id)?'正在加入队列…':'按原配置重试'}</Button>)}
         {task.status==='done'&&<div className="w-full"><FileActions task={task} compact/></div>}
       </div>
     </div>}/></div>
-    <div className="flex flex-wrap gap-2"><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action><ConfirmAction name="clearHistory" label="清除终态历史" description="将清除已完成、已取消和失败的任务记录。已保存的文件会保留。"/></div>
+    <div className="flex flex-wrap gap-2"><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action><ConfirmAction name="clearHistory" label="清除终态历史" description="将清除全部已保存、已取消和失败的任务记录，包括未加载的历史。待保存、部分保存和正在处理的任务以及已保存的文件都会保留。"/></div>
   </div>;
 }
 
@@ -387,7 +425,9 @@ function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
   const saved=task.savedFiles.map((file,index)=>({...file,index,staged:undefined as string|undefined})).reverse()
     .sort((a,b)=>Number(b.filename.toLowerCase().endsWith('.pdf'))-Number(a.filename.toLowerCase().endsWith('.pdf')));
   const staged=(task.stagedFiles??[]).map(file=>({...file,staged:file.kind,index:undefined}));
-  const available=saved.length&&!task.saveError?saved:[...saved,...staged];
+  const pending=task.unsavedKinds??[];
+  const available=!saved.length||task.saveError?[...saved,...staged]:
+    [...saved,...staged.filter(file=>pending.includes(file.staged))];
   const latest=available.find(file=>file.filename.toLowerCase().endsWith('.pdf'))??available[0];
   const files=compact?(latest?[latest]:[]):available;
   async function open(file:typeof available[number],folder:boolean){
@@ -399,6 +439,7 @@ function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
     {!compact&&<><WorkerStats task={task}/><WorkerWarnings task={task}/></>}
     {!!task.unplacedLines&&<Alert tone="warning">有 {task.unplacedLines} 行无法放入原位置，已保留原文。请核对译文。</Alert>}
     {task.saveError&&<Alert tone="warning">{task.saveError}</Alert>}
+    {!!saved.length&&!!pending.length&&<Alert tone="warning">{pending.map(kind=>kindLabel[kind]??kind).join('、')}尚未保存。{compact?'请在文档输出中另存。':'请在下方选择要保存的文件和目录。'}</Alert>}
     {!saved.length&&<Alert tone="warning">{staged.length?'译文仍在应用暂存目录，请保存到自己的文件夹。':'此版本没有保存记录，请检查可用的输出。'}</Alert>}
     {problem&&<Alert tone="danger">{problem}</Alert>}
     {files.map(file=><div key={file.fullPath} className="grid min-w-0 grid-cols-1 gap-2 rounded-xl bg-surface-raised p-3">
@@ -436,7 +477,7 @@ function Results({state,task}:{state:State;task?:Task}) {
   }
   const items:DataRowItem[]=Array.from(groups,([id,tasks])=>{
     const latest=tasks[0];
-    const pending=tasks.some(t=>t.status==='done'&&(!t.savedFiles.length||t.saveError));
+    const pending=tasks.some(t=>t.status==='done'&&(!t.savedFiles.length||t.saveError||t.unsavedKinds?.length));
     return {id,user:{name:latest.articleTitle,email:latest.channelName},status:pending?'pending':latest.status==='done'?'active':latest.status==='failed'?'churned':'paused',revenue:`${tasks.length} 次`,date:latest.createdLabel};
   });
   return <div className="grid min-w-0 grid-cols-1 gap-4">
@@ -448,7 +489,7 @@ function Results({state,task}:{state:State;task?:Task}) {
       {task.error&&<Alert tone="danger">{task.error}</Alert>}
       {task.status==='done'&&<>
         <FileActions task={task}/>
-        <SaveOptions saved={Boolean(task.savedFiles.length)}>
+        <SaveOptions saved={Boolean(task.savedFiles.length&&!task.unsavedKinds?.length&&!task.saveError)}>
         <div className="flex flex-wrap gap-4">
           <Toggle name="exportDual" label="双语对照" value={state.exportDual} disabled={!state.hasDualOutput}/>
           <Toggle name="exportMono" label="仅译文" value={state.exportMono} disabled={!state.hasMonoOutput}/>
@@ -495,6 +536,19 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
   const failed=(error:unknown)=>setProbeError(error instanceof Error?error.message:String(error));
   const profile=state.channels.find(item=>item.id===state.selectedChannel);
   const active=!!profile && profile.id===state.activeChannelId;
+  const needsKey=active&&guide?.key===true&&state.host==='rust';
+  const removingRequiredKey=guide?.key&&state.clearChannelKey;
+  const [nextService,setNextService]=useState<string>();
+  const [switchBusy,setSwitchBusy]=useState(false);
+  const changeService=async(value:string,confirmed=false)=>{
+    if(switchBusy)return;
+    setSwitchBusy(true);
+    try{
+      const result=await call<{confirmSwitch?:boolean}|null>('field',{field:'service',value,confirmed});
+      setNextService(result?.confirmSwitch?value:undefined);
+    }catch(e){setNextService(undefined);report(e);}
+    finally{setSwitchBusy(false);}
+  };
   const labels:Record<string,string>={OpenAICompatible:'OpenAI 兼容服务 / 自定义网关',AliyunDashScope:'阿里云百炼',Ollama:'Ollama（本地服务）',
     TencentMechineTranslation:'腾讯云机器翻译',AzureOpenAI:'Azure OpenAI',Azure:'Azure 文本翻译',
     Zhipu:'智谱 AI',QwenMt:'通义千问翻译（Qwen-MT）',SiliconFlowFree:'硅基流动（免费）'};
@@ -511,6 +565,15 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
   const [endpoint,hint]=endpointHelp[state.service]??[guide?.defaultUrl||'https://你的服务地址/v1',
     guide?.defaultUrl?'留空使用 '+guide.defaultUrl:'填写服务商提供的基础地址，可粘贴完整的模型列表或对话接口地址。'];
   return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-5 md:grid-cols-[12rem_minmax(0,1fr)] md:gap-8`}>
+    {nextService&&<Suspense fallback={null}>
+      <SettleModal open title="切换翻译引擎？" size="sm" hideCloseButton closeOnBackdrop={false}
+        description={`切换到「${labels[nextService]||nextService}」会重置地址、模型和本次密钥修改。已保存的渠道在再次保存前保持不变。`}
+        onClose={()=>{if(!switchBusy)setNextService(undefined);}}
+        footer={<>
+          <Button variant="secondary" disabled={switchBusy} onClick={()=>setNextService(undefined)}>继续编辑</Button>
+          <Button variant="destructive" disabled={switchBusy} onClick={()=>void changeService(nextService,true)}>重置并切换</Button>
+        </>}/>
+    </Suspense>}
     <aside className="grid min-w-0 grid-cols-1 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5">
       <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Button type="button" variant="ghost" onClick={()=>choose(null)}>新建</Button></div>
       {state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'}
@@ -530,7 +593,7 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
         <h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>
         <div className="flex flex-wrap items-center gap-2">
           {state.host==='rust'&&<AsyncAction name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={!state.ready||invalidModel}/>}
-          {profile&&!active&&<AsyncAction primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={!state.ready||invalidModel}/>}
+          {profile&&!active&&<AsyncAction primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={!state.ready||invalidModel||removingRequiredKey}/>}
           {(!profile||state.host!=='rust')&&<AsyncAction primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={!state.ready||invalidModel}/>}
           {state.channelDirty?<Badge tone="warning">修改未保存</Badge>:active&&<Badge tone="success">当前使用</Badge>}
         </div>
@@ -540,16 +603,29 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
         <span className="shrink-0">默认模型</span><span className="truncate">{state.activeChannelName} · {state.activeModel||'引擎默认'}</span>
       </div>
       {!state.channelProbeResult&&state.channelState!==state.notice&&<p role="status" className={quiet}>{state.channelState}</p>}
-      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"><TextField name="channelName" label="渠道名称" value={state.channelName}/><Pick name="service" label="翻译引擎" value={state.service} options={state.services.map(code=>({code,label:labels[code]||code}))}/></div>
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        <TextField name="channelName" label="渠道名称" value={state.channelName}/>
+        <label className="grid min-w-0 gap-1.5 text-sm font-medium">翻译引擎
+          <Select aria-label="翻译引擎" value={state.service} disabled={switchBusy}
+            options={state.services.map(value=>({value,label:labels[value]||value}))}
+            onChange={e=>void changeService(e.target.value)}/>
+        </label>
+      </div>
       <section className="grid min-w-0 grid-cols-1 gap-3" aria-label="服务连接">
         {guide?.endpoint?<div className="grid gap-1.5"><TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder={endpoint}/><p className={quiet}>{hint}</p></div>:guide?.defaultUrl&&<p className={quiet}>服务地址　{guide.defaultUrl}</p>}
-        {(guide?.key || profile?.apiKeySet) && <div className="grid gap-1.5"><Password key={state.keyReset} saved={!!profile?.apiKeySet} clearing={state.clearChannelKey}/><p className={quiet}>{state.apiKeyState}</p>{state.service==='TencentMechineTranslation'&&<p className={quiet}>按 SecretId:SecretKey 格式填写，两项之间用英文冒号分隔。</p>}{profile?.apiKeySet&&<Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey}/>}</div>}
+        {(guide?.key || profile?.apiKeySet) && <div className="grid gap-1.5">
+          {guide?.key&&<Password key={state.keyReset} saved={!!profile?.apiKeySet} clearing={state.clearChannelKey}/>}
+          <p className={quiet}>{removingRequiredKey?'点击“保存渠道”后将清除密钥。重新填写密钥后才能测试或启用此渠道。':state.apiKeyState}</p>
+          {state.service==='TencentMechineTranslation'&&<p className={quiet}>按 SecretId:SecretKey 格式填写，两项之间用英文冒号分隔。</p>}
+          {profile?.apiKeySet&&<Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey} disabled={needsKey}/>}
+          {profile?.apiKeySet&&needsKey&&<p className={quiet}>当前使用的渠道需要密钥。要清除密钥，请先切换到其他可用渠道，再回来清除并点击“保存渠道”。</p>}
+        </div>}
       </section>
       {guide?.probe && models.length>0 && <div className="min-w-0" data-component="ModelPicker"><Suspense fallback={<span className={quiet}>正在加载模型列表…</span>}><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={models.map(id=>({id,name:id,provider:state.service}))} onChange={id=>{setConnectionVersion(n=>n+1);void field('model',id).catch(report);}}/></Suspense></div>}
       {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID"/>}
       {isQwenMt&&<p role="status" className={invalidModel?'text-sm font-medium text-red-700 dark:text-red-300':quiet}>请选择模型 ID 中包含 qwen-mt 的翻译模型，例如 qwen-mt-plus。</p>}
       {state.service==='CLITranslator'&&<p className={quiet}>请先在本机配置文件中设置翻译命令 clitranslator_command。</p>}
-      <div className="flex flex-wrap gap-2" key={connectionVersion}>{guide?.probe&&<><AsyncAction onError={failed} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction onError={failed} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||invalidModel||!state.model.trim()}/></>}</div>
+      <div className="flex flex-wrap gap-2" key={connectionVersion}>{guide?.probe&&<><AsyncAction onError={failed} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction onError={failed} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||invalidModel||removingRequiredKey||!state.model.trim()}/></>}</div>
       {(state.channelProbeResult||probeError)&&<p role="status" className={quiet}>{probeError||state.channelState}</p>}
       {!guide?.probe&&<p className={quiet}>此引擎沿用自身的翻译接口，完成翻译后可查看调用记录。</p>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><span className={quiet}>星标渠道用于新任务，已提交的任务沿用原配置。</span><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
@@ -579,7 +655,8 @@ function TranslationOptions({state}:{state:State}) {
           {code:'auto',label:'跟随原文'},{code:'sans-serif',label:'无衬线体'},{code:'serif',label:'衬线体'},{code:'script',label:'手写体或斜体'}
         ]}/>
         <Toggle name="translateTables" label="翻译表格文字" value={state.translateTables!==false}/>
-        <Toggle name="plainText" label="关闭富文本样式" value={!!state.plainText}/>
+        <Toggle name="plainText" label="关闭富文本样式" value={!!state.enhanceCompatibility||!!state.plainText} disabled={state.enhanceCompatibility}/>
+        {state.enhanceCompatibility&&<p className={quiet}>高级设置已启用增强兼容性，富文本样式已关闭。停用后恢复原选项。</p>}
         <Toggle name="splitShortLines" label="将短行拆为独立段落" value={!!state.splitShortLines}/>
         <Toggle name="ignoreCache" label="跳过翻译和术语缓存" value={!!state.ignoreCache}/>
       </div>
@@ -600,13 +677,28 @@ function TranslationOptions({state}:{state:State}) {
 
 function Settings({state}:{state:State}) {
   const [details,setDetails]=useState(false);
+  const [issue,setIssue]=useState<{name:string;value:string;message:string}>();
+  function saveFailed(error:unknown){
+    const message=error instanceof Error?error.message:String(error);
+    const name=message.startsWith('QPS')?'qps':message.startsWith('并发数')?'poolSize':'';
+    setIssue({name,value:name?state[name]??'':'',message});
+    if(name)requestAnimationFrame(()=>{
+      const input=document.getElementById('field-'+name);
+      input?.focus({preventScroll:true});
+      input?.scrollIntoView({block:'center'});
+    });
+  }
+  useEffect(()=>{
+    if((issue?.name==='qps'&&issue.value!==state.qps)||(issue?.name==='poolSize'&&issue.value!==state.poolSize))setIssue(undefined);
+  },[issue,state.qps,state.poolSize]);
   const resources=<><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></>;
   return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Button variant="ghost" onClick={()=>setDetails(true)}>数据与维护</Button></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}</section>
-  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField name="qps" label="每秒请求上限" value={state.qps}/>{state.host==='rust'&&<TextField name="poolSize" label="翻译并发上限" value={state.poolSize??''} placeholder="由运行档位决定"/>}</div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
-  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/>{state.supportsUpdates!==false&&<Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/>}<p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2">{state.supportsUpdates!==false&&<Action name="checkUpdate">检查更新</Action>}{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate">安装更新</Action>}</div></section></div>
+  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField problem={issue?.name==='qps'?issue.message:undefined} name="qps" label="每秒请求上限" value={state.qps}/>{state.host==='rust'&&<TextField problem={issue?.name==='poolSize'?issue.message:undefined} name="poolSize" label="翻译并发上限" value={state.poolSize??''} placeholder="由运行档位决定"/>}</div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
+  <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/>{state.supportsUpdates!==false&&<Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/>}<p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2">{state.supportsUpdates!==false&&<Action name="checkUpdate" disabled={state.canInstallUpdate}>检查更新</Action>}{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate" disabled={state.importBusy}>退出并安装更新</Action>}</div></section></div>
   {state.host==='rust'&&<TranslationOptions state={state}/>}
   <div className="flex flex-wrap items-center justify-between gap-3">
-    <AsyncAction name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
+    {issue&&!issue.name&&<div className="w-full"><Alert tone="danger">{issue.message}</Alert></div>}
+    <AsyncAction onError={saveFailed} onSuccess={()=>setIssue(undefined)} name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
     {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
   </div>
   {state.host==='rust'&&<section className={sectionClass+' grid gap-2'}>
@@ -702,11 +794,12 @@ function App() {
   const [callTask,setCallTask]=useState<Task>();
   const [error,setError]=useState('');
   useEffect(()=>{connect(setState);const listener=(event:Event)=>setError((event as CustomEvent<string>).detail);window.addEventListener('desktop-error',listener);return()=>window.removeEventListener('desktop-error',listener);},[]);
+  useEffect(()=>{if(state?.importBusy)setError('');},[state?.importBusy]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',Boolean(state?.dark));},[state?.dark]);
   useEffect(()=>{
-    const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();if(state?.ready)invoke('browsePdf');}};
+    const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();if(state?.ready&&!state.importBusy&&!event.repeat)invoke('browsePdf');}};
     window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
-  },[page,state?.ready]);
+  },[page,state?.ready,state?.importBusy]);
   const [leavePage,setLeavePage]=useState<ChannelExit|null>(null);
   const leaving=useRef(false);
   const [discardBusy,setDiscardBusy]=useState(false);
@@ -750,6 +843,9 @@ function App() {
     if(page==='results'&&!task?.terminal&&firstResult)invoke('selectTask',{id:firstResult});
   },[page,task?.terminal,firstResult]);
   if(!state)return <main className="grid h-dvh place-items-center bg-background text-text-primary"><Alert>正在连接本机翻译工作区…</Alert></main>;
+  const pending=state.files[0];
+  const historyPreview=!!pending&&!state.files.some(f=>f.id===state.selectedFile);
+  const missingFormat=!state.dual&&!state.mono;
   const title=navigation.find(item=>item.id===page)?.label;
   const showNotice=state.notice && !(task?.terminal && /^已加入 \d+ 份任务/.test(state.notice)) && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
   const reduced=state.reduceMotion||Boolean(systemReducedMotion);
@@ -773,18 +869,27 @@ function App() {
         {state.host==='rust'&&<WindowControls maximized={maximized}/>}
       </div>}/>
     <main key={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
-      <header className="flex items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
-        <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
+      <header className="flex flex-wrap items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
+        <h1 className="shrink-0 text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
         {page==='workbench'&&<div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" className="min-[900px]:hidden" leftIcon={<SettingsIcon size={16}/>} aria-controls="translation-options" onClick={()=>{
             const options=document.getElementById('translation-options');
             options?.focus({preventScroll:true});
             options?.scrollIntoView({behavior:reduced?'instant':'smooth',block:'start'});
           }}>翻译设置</Button>
-          <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={state.optionsDirty||!state.canSubmit}/>
+          {historyPreview?
+            <Button disabled={state.importBusy} onClick={()=>invoke('selectFile',{id:pending.id})}>返回待译文档</Button>:
+            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+              {state.files.length===1&&<span className="max-w-[min(28vw,18rem)] truncate text-xs text-text-secondary" title={pending.filename}>待译 · {pending.filename}</span>}
+              <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={missingFormat||state.optionsDirty||!state.canSubmit}/>
+            </div>}
         </div>}
       </header>
       <motion.div initial={reduced?false:{opacity:0,y:5}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:motionTransitions.springSmooth} className="grid min-w-0 grid-cols-1 gap-4 wrap-anywhere">
+        {page==='workbench'&&historyPreview&&<Alert>正在查看历史记录。待译列表中还有 {state.files.length} 份文档，请返回待译文档后再提交。</Alert>}
+        {page==='workbench'&&missingFormat&&<Alert tone="warning" action={
+          <Button size="sm" variant="secondary" onClick={()=>invoke('field',{field:'dual',value:true})}>恢复双语对照</Button>
+        }>至少选择一种 PDF 输出。请在“页码与输出”中开启“双语对照”或“仅译文”。</Alert>}
         {error&&<Alert tone="danger" key={error} dismissible onDismiss={()=>setError('')}>{error}</Alert>}
         {(!state.ready||state.syncState!=='进度实时同步')&&<Alert>{state.serviceState} · {state.ready&&state.syncState==='等待服务'?'正在连接进度通知…':state.syncState}</Alert>}
         {state.ready&&state.optionsDirty&&(page==='workbench'||page==='settings')&&

@@ -152,6 +152,125 @@ async fn auth_settings_and_sse_reconnect() -> Result<()> {
 }
 
 #[tokio::test]
+async fn duplicate_desktop_retry_has_one_child_and_both_receipts() -> Result<()> {
+    let d = Desktop::start().await?;
+    let file = json!({"filename":"paper.pdf","sha256":"abc","page_count":2});
+    let id = {
+        let mut store = d.app.store();
+        let parent = store.create("create:p", &file, json!({}), None, "unused".into())?;
+        let id = text(&parent["id"]);
+        store.update(id, json!({"status":"failed"}), true)?;
+        id.to_owned()
+    };
+    // First request already reached the queue before the second click.
+    let child = d.app.store().create(
+        &format!("retry:{id}:first"),
+        &file,
+        json!({}),
+        Some(&id),
+        "unused".into(),
+    )?;
+    for key in ["second", "third", "second"] {
+        let endpoint = format!("/tasks/{id}/retry");
+        let reply: Value = d
+            .request("POST", &endpoint)
+            .header("Idempotency-Key", key)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(reply["id"], child["id"]);
+        let receipt: Value = d
+            .request("POST", "/task-receipts")
+            .header("Idempotency-Key", key)
+            .json(&json!({"parent_task_id":id,"payload":{}}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(receipt["task"]["id"], child["id"]);
+    }
+    assert_eq!(d.app.store().state["tasks"].as_object().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_clear_keeps_unsaved_and_partial_outputs_across_restarts() -> Result<()> {
+    let d = Desktop::start().await?;
+    let folder = d.app.home.join("work/outputs/paper");
+    fs::create_dir_all(&folder)?;
+    let mut outputs = json!({});
+    for (kind, name) in [("dual", "dual.pdf"), ("glossary", "terms.csv")] {
+        let path = folder.join(name);
+        fs::write(&path, name)?;
+        let mut output = files::identity(&path)?;
+        output["path"] = json!(path);
+        output["output_revision"] = json!(1);
+        outputs[kind] = output;
+    }
+    let task = json!({"id":"paper","filename":"paper.pdf","status":"done","revision":1,
+        "outputs":outputs,"saved_paths":[],"export_error":"自动保存失败"});
+    {
+        let mut store = d.app.store();
+        store.state["tasks"]["paper"] = task.clone();
+        store.state["tasks"]["failed"] = json!({"id":"failed","status":"failed"});
+        for i in 0..55 {
+            let id = format!("old{i}");
+            let mut old = task.clone();
+            old["id"] = json!(id);
+            store.state["tasks"][&id] = old;
+        }
+    }
+    let clear = || d.request("DELETE", "/tasks");
+    let result: Value = clear().send().await?.error_for_status()?.json().await?;
+    assert_eq!(result["kept_unsaved"], 56);
+    assert!(d.app.store().state["tasks"].get("failed").is_none());
+    let save = |kind: &str| {
+        d.request("POST", "/tasks/paper/export").json(
+            &json!({"directory":d.app.home.join("downloads"),"save_mode":"custom",
+            "kinds":[kind],"export_id":uuid::Uuid::new_v4().to_string()}),
+        )
+    };
+    let partial: Value = save("glossary")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(partial["unsaved_kinds"], json!(["dual"]));
+    assert_eq!(partial["stage"], "部分保存");
+    let result: Value = clear().send().await?.error_for_status()?.json().await?;
+    assert_eq!(result["kept_unsaved"], 56);
+    {
+        // Simulate an older desktop-state.json where only the receipts
+        // carried the mapping from a saved path to the generated file.
+        let mut store = d.app.store();
+        store.state["tasks"]["paper"]
+            .as_object_mut()
+            .unwrap()
+            .remove("saved_kinds");
+        store.persist()?;
+        let restored = Store::open(&d.app.home, &d.app.home)?;
+        let public = Store::public(&restored.state["tasks"]["paper"]);
+        assert_eq!(public["unsaved_kinds"], json!(["dual"]));
+        store.state = restored.state;
+    }
+    let saved: Value = save("dual")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved["unsaved_kinds"], json!([]));
+    let result: Value = clear().send().await?.error_for_status()?.json().await?;
+    assert_eq!(result["kept_unsaved"], 55);
+    assert!(d.app.store().state["tasks"].get("paper").is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn desktop_pending_receipts_never_submit_missing_or_expired_operations() -> Result<()> {
     let d = Desktop::start().await?;
     assert_eq!(

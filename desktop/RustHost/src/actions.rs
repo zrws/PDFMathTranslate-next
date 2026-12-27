@@ -180,6 +180,11 @@ impl App {
             "资源、字体或提示词有未保存的修改。请先到设置中保存或还原这些选项。"
         );
         ensure!(
+            self.state["selectedFile"].is_string()
+                && by_id(rows(&self.state["files"]), &self.state["selectedFile"]).is_some(),
+            "请先返回待译文档，确认要提交的文件。"
+        );
+        ensure!(
             self.state["canSubmit"] == true,
             "请确认文件、语言、资源和输出选项。"
         );
@@ -201,7 +206,7 @@ impl App {
             range
         };
         let mut payload = json!({"lang_in":s["source"],"lang_out":s["target"],"pages":pages,"no_dual":s["dual"]!=true,
-            "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"],"export_dir":destination(s),
+            "no_mono":s["mono"]!=true,"auto_term_extraction":s["autoTerms"] == true && state::can_extract_terms(s),"export_dir":destination(s),
             "auto_export":true,"save_mode":mode(&s["useSourceDirectory"]),"channel_id":s["activeChannelId"],"channel_revision":self.revision});
         state::layout(s, &mut payload);
         ensure!(
@@ -439,6 +444,21 @@ impl App {
         }
         self.set_glossary(page, offset, &q)
     }
+    fn confirm_discard(&self, operation: &str) -> Result<()> {
+        ensure!(
+            self.state["importBusy"] != true,
+            "正在导入文档，请等导入结束后再试。"
+        );
+        if self.unsaved_edits() {
+            let question =
+                format!("渠道或设置尚未保存。是否放弃修改并{operation}？选择“否”可继续编辑。");
+            ensure!(
+                self.output.id != 0 && window::confirm(self.output.id, &question),
+                "操作已取消，未保存的修改已保留。"
+            );
+        }
+        Ok(())
+    }
     async fn command(&mut self, id: u64, name: &str) -> Result<Option<Value>> {
         match name {
             "toggleTheme" => {
@@ -460,6 +480,7 @@ impl App {
                     !self.tasks.active() || self.state["ready"] != true,
                     "请先完成或取消正在翻译的任务。"
                 );
+                self.confirm_discard("重启翻译服务")?;
                 self.initialize().await;
             }
             "checkUpdate" => {
@@ -470,6 +491,7 @@ impl App {
             }
             "downloadUpdate" => {
                 ensure!(!self.updating, "已有更新正在下载。");
+                ensure!(self.download.is_none(), "更新已下载，请直接安装。");
                 let pkg = self.package.clone().context("请先检查更新。")?;
                 let tx = self.tx.clone();
                 let home = self.home.clone();
@@ -478,9 +500,9 @@ impl App {
                 self.state["updateState"] = json!("正在下载更新…");
                 tokio::spawn(async move {
                     let result = pkg.download(&home, &tx).await;
-                    let _ = tx.send(Message::Downloaded(id, result)).await;
+                    let _ = tx.send(Message::Downloaded(result)).await;
                 });
-                return Ok(None);
+                // Acknowledge scheduling now. Progress and completion use state events.
             }
             "installUpdate" => {
                 ensure!(
@@ -491,6 +513,7 @@ impl App {
                 );
                 let pkg = self.package.as_ref().context("未发现更新。")?;
                 let path = self.download.as_ref().context("请先下载更新。")?;
+                self.confirm_discard("退出并安装更新")?;
                 match pkg.prepare_install(path).await {
                     Ok(update) => self.pending_update = Some(update),
                     Err(e) => {
@@ -534,6 +557,7 @@ impl App {
                         return Ok(None);
                     }
                     "clearFiles" => {
+                        self.ensure_import_idle()?;
                         self.cancel(false);
                         self.state["files"] = json!([]);
                         self.state["selectedFile"] = Value::Null;
@@ -570,10 +594,17 @@ impl App {
                         self.tasks.refresh(&mut self.state);
                     }
                     "clearHistory" => {
-                        api.send(Method::DELETE, "api/tasks", &json!({}), None)
+                        let result = api
+                            .send(Method::DELETE, "api/tasks", &json!({}), None)
                             .await?;
-                        self.state["notice"] =
-                            json!("已清除终态历史，正在翻译的任务和已保存文件仍保留。");
+                        let kept = result["kept_unsaved"].as_u64().unwrap_or(0);
+                        self.state["notice"] = if kept > 0 {
+                            json!(format!(
+                                "已清理历史，保留了 {kept} 份待保存或部分保存的任务，请在文档输出中另存。"
+                            ))
+                        } else {
+                            json!("已清除终态历史，正在翻译的任务和已保存文件仍保留。")
+                        };
                     }
                     "resume" => self.resume(true).await,
                     "dismissPending" => {
@@ -603,14 +634,24 @@ impl App {
             id,
             action,
             data,
-            file,
+            files,
             mut preview_stop,
         } = req;
         let ident = &data["id"];
         match action.as_str() {
             "command" => return self.command(id, text(&data["name"])).await,
+            "advancedDirty" => {
+                ensure!(data["dirty"].is_boolean(), "高级设置状态无效。");
+                self.state["advancedDirty"] = data["dirty"].clone();
+            }
             "field" => {
                 let name = text(&data["field"]);
+                if name == "service"
+                    && data["confirmed"] != true
+                    && state::changing_engine_discards(&self.state, &self.key, &data["value"])
+                {
+                    return Ok(Some(json!({"confirmSwitch":true})));
+                }
                 if matches!(
                     name,
                     "service" | "apiKey" | "clearChannelKey" | "channelName" | "baseUrl" | "model"
@@ -663,6 +704,7 @@ impl App {
                     "此文件已移除。"
                 );
                 if action == "removeFile" {
+                    self.ensure_import_idle()?;
                     self.remove(ident);
                 } else {
                     self.cancel(false);
@@ -670,6 +712,7 @@ impl App {
                 }
             }
             "loadTaskSource" => {
+                self.ensure_import_idle()?;
                 let task = by_id(&self.tasks.entries, ident).context("此任务已移除。")?;
                 ensure!(tasks::legacy_web(task), "请选择旧 Web 任务。");
                 let row = self
@@ -864,45 +907,17 @@ impl App {
                 }
             }
             "import" | "browsePdf" => {
+                self.ensure_import_idle()?;
                 let api = self.api()?;
                 let paths = if action == "import" {
-                    vec![file.context("请通过本地选择器或拖放导入 PDF。")?]
+                    ensure!(!files.is_empty(), "请通过本地选择器或拖放导入 PDF。");
+                    files
                 } else {
                     window::pick(self.output.id, action).await?
                 };
-                if paths.is_empty() {
-                    return Ok(Some(Value::Null));
+                if !paths.is_empty() {
+                    self.begin_import(api, paths)?;
                 }
-                ensure!(
-                    paths.len() + rows(&self.state["files"]).len() <= 500,
-                    "每批最多导入 500 份文档。"
-                );
-                self.state["importBusy"] = json!(true);
-                self.publish();
-                let mut first_error = None;
-                let mut count = 0;
-                for path in paths {
-                    match api.upload(&path, false).await {
-                        Ok(row) => {
-                            self.cancel(false);
-                            self.state["files"].as_array_mut().unwrap().push(json!({"id":row["file_id"],"filename":row["filename"],"pages":row["page_count"],"bytes":row["size_bytes"]}));
-                            self.state["selectedFile"] = row["file_id"].clone();
-                            count += 1;
-                        }
-                        Err(e) => {
-                            first_error.get_or_insert(e);
-                        }
-                    }
-                }
-                self.state["importBusy"] = json!(false);
-                if let Some(e) = first_error {
-                    bail!("本次成功导入 {count} 份，部分文件导入失败。{e}");
-                }
-                self.state["notice"] = json!(format!(
-                    "本次导入 {count} 份，失败 0 份；待翻译共 {} 份。",
-                    rows(&self.state["files"]).len()
-                ));
-                return Ok(Some(json!({"id":self.state["selectedFile"]})));
             }
             _ => bail!("未知的界面操作。"),
         }

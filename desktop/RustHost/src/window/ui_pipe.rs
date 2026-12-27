@@ -70,7 +70,8 @@ fn allowed(action: &str, data: &Value, url: &str) -> bool {
                 | "submit"
         ),
         "ready" | "cancelPreview" | "preview" | "previewTask" | "selectTask" | "selectFile"
-        | "loadGlossary" | "selectChannel" | "import" | "discardCredential" | "modelCalls" => true,
+        | "advancedDirty" | "loadGlossary" | "selectChannel" | "import" | "discardCredential"
+        | "modelCalls" => true,
         "window" => data["op"] == "query",
         _ => false,
     }
@@ -146,7 +147,7 @@ async fn bridge(
             id,
             action,
             data,
-            file,
+            files: file.into_iter().collect(),
             preview_stop,
         }))
         .map_err(|_| anyhow::anyhow!("test request channel did not accept the message"))?;

@@ -170,6 +170,10 @@ const data = {
       window.confirmed = [];
       const send = (data) => clients.forEach((f) => f({ data }));
       const refresh = () => send({ type: 'state', data: structuredClone(state) });
+      window.review = state;
+      window.replace = patch=>{Object.assign(state,patch);refresh()};
+      window.retries = 0;
+      window.settingsPatch = data => send({type:'patch',data});
       window.changeUpdates = (supportsUpdates) =>
         send({type:'patch',data:{supportsUpdates},changedTasks:[]});
       window.changeProgress = (id,progress) =>
@@ -180,6 +184,23 @@ const data = {
         postMessage({ id, action, data }) {
           if (action === 'ready') return refresh();
           let value = { success: true };
+          if(action==='taskAction'&&data.name==='retry'){
+            window.retries++;
+            return setTimeout(()=>send({type:'reply',id,ok:true,data:value}),420);
+          }
+          if(action==='previewTask')window.replace({selectedFile:null,selectedTask:data.id});
+          if(action==='selectFile')window.replace({selectedFile:data.id});
+          if(action==='preview'&&data.page===2)return send({type:'reply',id,ok:false,data:'本页读取失败'});
+          if(action==='field'&&data.field==='qps')window.replace({qps:data.value});
+          if(action==='command'&&data.name==='saveSettings'){
+            if(state.qps==='0')return send({type:'reply',id,ok:false,data:'QPS 需为 1–1000 的整数。'});
+            window.replace({notice:'设置已保存。'});
+          }
+          if (action === 'advancedDirty') window.advancedDirty = data.dirty;
+          if (action === 'field' && data.field === 'service') {
+            if (data.confirmed) window.switchedService = data.value;
+            else value = {confirmSwitch:true};
+          }
           if (action === 'command' && ['deleteChannel', 'clearHistory'].includes(data.name)) {
             window.confirmed.push(data.name);
             return setTimeout(() => send({ type: 'reply', id, ok: true, data: value }), 320);
@@ -214,7 +235,7 @@ const data = {
             value = {
               image:
                 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDv0AAAAAElFTkSuQmCC',
-              page: 1,
+              page: data.page,
               pages: 23,
             };
           if (action === 'modelCalls')
@@ -271,6 +292,56 @@ const data = {
     };
     const button = (name) => p.getByRole('button', { name, exact: true });
     const results = [];
+    // Guard unsaved credentials and advanced edits. Reload after this scenario
+    // so no simulated capabilities or draft state leak into the viewport tests.
+    {
+      const toggle = name => p.getByRole('switch',{name,exact:true});
+      await goto('模型渠道');
+      assert(await toggle('清除此渠道已存密钥').isDisabled());
+      await p.evaluate(()=>window.settingsPatch({services:['OpenAICompatible','Google']}));
+      const engine = p.getByLabel('翻译引擎',{exact:true});
+      await engine.selectOption('Google');
+      await button('继续编辑').click();
+      assert.equal(await engine.inputValue(),'OpenAICompatible');
+      assert.equal(await p.evaluate(()=>window.switchedService),undefined);
+      await engine.selectOption('Google');
+      await button('重置并切换').click();
+      await p.waitForFunction(()=>window.switchedService==='Google');
+      await goto('翻译工作台');
+      await p.evaluate(()=>window.settingsPatch({canExtractTerms:false,enhanceCompatibility:true}));
+      await p.getByRole('button',{name:/页码与输出/}).click();
+      assert(await toggle('提取术语').isDisabled());
+      assert.equal(await toggle('提取术语').getAttribute('aria-checked'),'false');
+      assert(await toggle('译文在前').isDisabled());
+      assert.equal(await toggle('译文在前').getAttribute('aria-checked'),'true');
+      await button('配置提词引擎').click();
+      const advanced = p.getByRole('dialog',{name:'高级翻译设置',exact:true});
+      const termModel = advanced.locator('[name="term_model"]');
+      await termModel.fill('draft-model');
+      await p.waitForFunction(()=>window.advancedDirty===true);
+      await advanced.locator('[name="term_service"]').selectOption('');
+      await button('继续编辑').click();
+      assert.equal(await termModel.inputValue(),'draft-model');
+      await p.keyboard.press('Escape');
+      await button('继续编辑').click();
+      assert.equal(await termModel.inputValue(),'draft-model');
+      await advanced.getByText('停用独立提词引擎并清除已保存的提词密钥').click();
+      assert(await termModel.isDisabled());
+      await button('保存高级设置').click();
+      await advanced.waitFor({state:'hidden'});
+      await p.waitForFunction(()=>window.advancedDirty===false);
+      const saved = await p.evaluate(()=>window.advanced.settings);
+      assert.equal(saved.term_service,'');
+      assert.equal(saved.term_api_key,'');
+      assert(!('term_model' in saved));
+      await goto('设置');
+      assert(await toggle('关闭富文本样式').isDisabled());
+      assert.equal(await toggle('关闭富文本样式').getAttribute('aria-checked'),'true');
+      await p.evaluate(()=>window.settingsPatch({enhanceCompatibility:false}));
+      await p.locator('[aria-label="关闭富文本样式"][aria-checked=false]:enabled').waitFor();
+      await p.reload();
+      await p.locator('h1').waitFor();
+    }
     await p.setViewportSize({ width: 768, height: 700 });
     await goto('模型渠道');
     // Simulate a field edit that the host received before a batched state update.
@@ -513,6 +584,70 @@ const data = {
         await button('渠道管理').click();
       }
     }
+    // Exercise real page components with deterministic desktop responses.
+    await p.reload();
+    await p.locator('h1').waitFor();
+    await p.setViewportSize({width:1100,height:780});
+    await p.evaluate(()=>{
+      const base=window.review;
+      const rows=Array.from({length:15},(_,i)=>({...base.tasks[0],id:'t'+i,filename:i?'Doc'+i+'.pdf':'Unique.pdf',
+        status:'failed',statusLabel:'失败',error:'测试服务暂时不可用',progress:20,savedFiles:[]}));
+      window.replace({tasks:rows,selectedTask:'t0',files:[{id:'A',filename:'待译资料.pdf',pages:23}],selectedFile:'A'});
+    });
+    await goto('任务队列');
+    await button('下一页').click();
+    const filter=p.getByPlaceholder('搜索文档、语言或状态');
+    await filter.fill('Unique');
+    await p.getByText('Unique.pdf',{exact:true}).first().waitFor();
+    assert.match(await p.locator('main').innerText(),/1\/1/);
+    await p.screenshot({path:path.join(dest,'filtered.png')});
+    await filter.fill('');
+    await button('下一页').click();
+    await p.evaluate(()=>window.replace({tasks:window.review.tasks.slice(0,1)}));
+    await p.getByText('Unique.pdf',{exact:true}).first().waitFor();
+    await button('展开详情').first().click();
+    await button('按原配置重试').dblclick();
+    await p.waitForTimeout(550);
+    assert.equal(await p.evaluate(()=>window.retries),1);
+    await button('预览文档').click();
+    await button('返回待译文档').waitFor();
+    assert.equal(await button('开始翻译').count(),0);
+    await p.screenshot({path:path.join(dest,'history.png')});
+    await button('返回待译文档').click();
+    await button('开始翻译').waitFor();
+    assert(await button('开始翻译').isEnabled());
+    await button('下一页').click();
+    await button('重试预览').waitFor();
+    await goto('任务队列');
+    await goto('翻译工作台');
+    await button('重试预览').waitFor();
+    await button('下一页').click();
+    await p.getByRole('img',{name:'PDF 第 3 页'}).waitFor();
+    await p.getByLabel('预览页码').fill('1');
+    await p.getByLabel('预览页码').press('Enter');
+    await p.getByRole('img',{name:'PDF 第 1 页'}).waitFor();
+    await p.evaluate(()=>window.replace({tasks:[{...window.review.tasks[0],status:'done',statusLabel:'部分保存',error:'',progress:100,
+      unsavedKinds:['dual'],stagedFiles:[{kind:'dual',fullPath:'D:\\测试\\双语.pdf',filename:'双语.pdf'}],
+      savedFiles:[{filename:'术语.csv',fullPath:'D:\\测试\\术语.csv',format:'术语文件'}]}]}));
+    await goto('文档输出');
+    const selected=p.locator('#selected-result');
+    await selected.getByText('部分保存',{exact:true}).waitFor();
+    await selected.getByText('暂存 · 双语对照',{exact:true}).waitFor();
+    await selected.getByText('已保存 · 术语.csv',{exact:true}).waitFor();
+    await p.screenshot({path:path.join(dest,'partial.png')});
+    await goto('设置');
+    const qps=p.getByLabel('每秒请求上限');
+    await qps.fill('0');
+    await button('保存设置').click();
+    await p.locator('#issue-qps').waitFor();
+    await p.waitForFunction(()=>document.activeElement.id==='field-qps');
+    assert.equal(await p.getByText(/QPS 需为/).count(),1);
+    await p.screenshot({path:path.join(dest,'field-feedback.png')});
+    await qps.fill('2');
+    await button('保存设置').click();
+    await p.getByText('设置已保存。',{exact:true}).waitFor();
+    assert.equal(await p.getByText(/QPS 需为/).count(),0);
+    console.log('Search, history, preview recovery, retry, partial save and validation passed.');
     console.log(
       'grids',
       results.filter((r) => r.title === '翻译工作台'),

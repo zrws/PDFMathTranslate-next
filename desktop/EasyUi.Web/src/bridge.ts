@@ -1,6 +1,7 @@
 export type Choice = {code: string; label: string};
 export type SavedFile = {filename: string; fullPath: string; format: string};
 export type Task = {
+  parentTaskId?:string|null; unsavedKinds?:string[];
   legacyWeb?:boolean; hasSource?:boolean;
   peakRssBytes?:number|null; totalSeconds?:number|null; layoutCacheHits?:number|null;
   skippedScans?:number|null; extractionComplete?:boolean|null; mainTokens?:number|null; termTokens?:number|null;
@@ -14,6 +15,7 @@ export type ChannelGuide = {
 export type State = {
   host?:'rust'; channelDirty?:boolean; optionsDirty?:boolean;
   ready:boolean; assetsReady:boolean; serviceState:string; syncState:string; notice:string; assetsState:string; assetsProgress:number; effectivePolicy:string; versionDescription:string;
+  importDone?:number; importTotal?:number; importErrors?:string[];
   canSubmit:boolean; importBusy:boolean; submitLabel:string; batchSummary:string; languageSummary:string; workSaveDestination:string;
   pages:string; allPages:boolean; dual:boolean; mono:boolean; autoTerms:boolean; watermarkMode?:string; translationFirst?:boolean; alternatePages?:boolean; selectedPagesOnly?:boolean;
   ignoreCache?:boolean; ocrReady?:boolean; imageOcr?:boolean; plainText?:boolean; splitShortLines?:boolean; translateTables?:boolean;
@@ -22,6 +24,7 @@ export type State = {
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
   activeChannelId:string; channelGuides:Record<string,ChannelGuide>;
   layoutMode?:'local'|'remote'|'invalid';
+  canExtractTerms?:boolean; enhanceCompatibility?:boolean;
   channelName:string; channelState:string; channelProbeResult?:boolean; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
   qps:string; tiers:Choice[]; tier:string; supportsUpdates?:boolean; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
   dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number; legacyWeb?:boolean}[];
@@ -76,7 +79,7 @@ export function connect(onState:(state:State)=>void) {
   host?.postMessage({action:'ready'});
 }
 
-export function call<T=unknown>(action:string,data?:object,file?:File,previewSignal?:AbortSignal): Promise<T> {
+export function call<T=unknown>(action:string,data?:object,file?:File|File[],previewSignal?:AbortSignal): Promise<T> {
   return new Promise<T>((resolve,reject)=>{
     if(!host){reject(new Error('请从 PDFMathTranslate 桌面窗口启动。'));return;}
     if(previewSignal?.aborted){reject(new DOMException('Preview cancelled','AbortError'));return;}
@@ -100,7 +103,7 @@ export function call<T=unknown>(action:string,data?:object,file?:File,previewSig
     try {
       const request={id,action,data};
       if(JSON.stringify(request).length>50000)throw new Error('桌面请求过长，请缩短输入内容后重试。');
-      if(file) host.postMessageWithAdditionalObjects(request,[file]);
+      if(file) host.postMessageWithAdditionalObjects(request,Array.isArray(file)?file:[file]);
       else host.postMessage(request);
     } catch(error) {
       clearTimeout(timer);pending.delete(id);detach();reject(error);
@@ -108,6 +111,13 @@ export function call<T=unknown>(action:string,data?:object,file?:File,previewSig
   });
 }
 
+export async function importBatch(files:File[],existing:number) {
+  const remaining=Math.max(0,500-existing);
+  if(files.length>remaining)throw new Error(`每批最多 500 份，还可添加 ${remaining} 份。本次选择的 ${files.length} 份均未导入，请分批选择。`);
+  if(files.length)await call('import',{},files);
+}
+
+// Legacy hosts still receive a single file per request.
 let uploadQueue = Promise.resolve();
 export function upload(file:File) {
   const result=uploadQueue.then(()=>call<{id:string}>('import',{},file));

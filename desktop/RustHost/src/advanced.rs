@@ -65,7 +65,7 @@ impl App {
             .api()?
             .send(Method::PUT, "api/settings", &body, None)
             .await?;
-        state::layout_mode(&mut self.state, &saved);
+        state::advanced_effects(&mut self.state, &saved);
         self.state["notice"] = json!("高级设置已保存，将用于新任务。");
         Ok(())
     }

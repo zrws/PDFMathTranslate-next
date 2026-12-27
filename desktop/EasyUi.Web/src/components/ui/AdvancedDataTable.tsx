@@ -835,7 +835,7 @@ export function DataTable<T = any>({
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(new Set());
   const [hiddenColumnIds, setHiddenColumnIds] = useState<Set<string>>(new Set());
-  const [currentPage, setCurrentPage] = useState(1);
+  const [requestedPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(defaultPageSize);
 
   const handleSort = (columnId: string) => {
@@ -953,6 +953,10 @@ export function DataTable<T = any>({
 
   const totalFilteredCount = filteredData.length;
   const totalPages = Math.ceil(totalFilteredCount / pageSize);
+  const currentPage = Math.min(requestedPage, Math.max(totalPages, 1));
+  useEffect(() => {
+    if (requestedPage !== currentPage) setCurrentPage(currentPage);
+  }, [currentPage, requestedPage]);
   const paginatedData = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredData.slice(start, start + pageSize);
@@ -988,7 +992,10 @@ export function DataTable<T = any>({
     sortDirection,
     handleSort,
     searchTerm,
-    setSearchTerm,
+    setSearchTerm: (value: string) => {
+      setSearchTerm(value);
+      setCurrentPage(1);
+    },
     activeFilters,
     toggleFilter,
     clearFilters,

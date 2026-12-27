@@ -168,6 +168,7 @@ async fn request(draft: &Value, models: bool, event: &mut Value) -> Result<Value
             .filter_map(|r| r[id].as_str())
             .filter(|v| {
                 !v.trim().is_empty()
+                    && (service != "QwenMt" || v.contains("qwen-mt"))
                     && v.chars().count() <= 256
                     && !v.chars().any(char::is_control)
                     && (key.is_empty() || !v.contains(key))
@@ -176,6 +177,10 @@ async fn request(draft: &Value, models: bool, event: &mut Value) -> Result<Value
             .into_iter()
             .take(500)
             .collect();
+        ensure!(
+            service != "QwenMt" || !ids.is_empty(),
+            "当前账号未返回 Qwen-MT 模型，请检查模型权限或手动填写模型 ID。"
+        );
         ensure!(
             !ids.is_empty(),
             "渠道没有提供可用模型，请手动填写模型或检查权限。"

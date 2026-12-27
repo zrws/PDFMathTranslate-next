@@ -131,6 +131,7 @@ SOURCE_FILES = frozenset(
         "tests/native/easyui-layout.cjs",
         "tests/native/rust-easyui.cjs",
         "tests/native/rust-easyui-scenario.cjs",
+        "tests/native/rust-webview.cjs",
         "tests/native/rust-easyui.md",
         "tests/native/rust-distribution.py",
         "tests/native/rust-distribution.ps1",

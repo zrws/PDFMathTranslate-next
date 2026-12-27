@@ -66,9 +66,11 @@ fn display(task: &Value) -> Value {
         .unwrap_or(name);
     let opts = &task["options"];
     let status = text(&task["status"]);
+    let unsaved = rows(&task["unsaved_kinds"]);
     let label = match status {
         "queued" => "等待中",
         "running" => "翻译中",
+        "done" if !unsaved.is_empty() && !rows(&task["saved_paths"]).is_empty() => "部分保存",
         "done" if !text(&task["export_error"]).is_empty() => "保存未完成",
         "done" if !rows(&task["saved_paths"]).is_empty() => "已保存",
         "done" => "待保存",
@@ -106,6 +108,7 @@ fn display(task: &Value) -> Value {
     })
     .collect();
     json!({"id":task["id"],"revision":task["revision"],"filename":name,"status":status,"phase":text(&task["phase"]),"statusLabel":label,
+        "parentTaskId":task["parent_task_id"],"unsavedKinds":unsaved,
         "legacyWeb":legacy_web(task), "hasSource":text(&task["file_sha256"]).len()==64,
         "stagedFiles":staged, "saveError":text(&task["export_error"]), "saving":task["saving"]==true,
         "requestedDirectory":text(&opts["export_dir"]),
@@ -301,7 +304,12 @@ impl Tasks {
         if task.is_none() {
             s["selectedTask"] = Value::Null;
         }
-        let shape = task.map(|v| (text(&v["id"]).to_owned(), v["outputs"].clone()));
+        let shape = task.map(|v| {
+            (
+                text(&v["id"]).to_owned(),
+                json!([v["outputs"], v["unsaved_kinds"]]),
+            )
+        });
         let t = task.unwrap_or(&Value::Null);
         let options = &t["options"];
         let src = text(&options["source_directory"]);
@@ -312,16 +320,24 @@ impl Tasks {
         s["hasMonoClean"] = json!(t["outputs"]["mono_no_watermark"].is_string());
         s["hasGlossaryOutput"] = json!(t["outputs"]["glossary"].is_string());
         if self.selected_shape != shape {
+            // Preserve the chosen destination while saving a task in parts.
+            if self.selected_shape.as_ref().map(|v| &v.0) != shape.as_ref().map(|v| &v.0) {
+                s["exportDirectory"] = s["defaultDirectory"].clone();
+                s["exportToSource"] = json!(s["savedToSource"] == true && !src.is_empty());
+            }
             self.selected_shape = shape;
-            // Previous exports keep their original paths. A new copy starts at the
-            // current saved preference, never the task's historical destination.
-            s["exportDirectory"] = s["defaultDirectory"].clone();
-            s["exportToSource"] = json!(s["savedToSource"] == true && !src.is_empty());
-            s["exportDual"] = s["hasDualOutput"].clone();
-            s["exportMono"] = s["hasMonoOutput"].clone();
-            s["exportDualClean"] = s["hasDualClean"].clone();
-            s["exportMonoClean"] = s["hasMonoClean"].clone();
-            s["exportGlossary"] = s["hasGlossaryOutput"].clone();
+            let pending = rows(&t["unsaved_kinds"]);
+            let select = |kind: &str| {
+                json!(
+                    t["outputs"][kind].is_string()
+                        && (pending.is_empty() || pending.iter().any(|v| v == kind))
+                )
+            };
+            s["exportDual"] = select("dual");
+            s["exportMono"] = select("mono");
+            s["exportDualClean"] = select("dual_no_watermark");
+            s["exportMonoClean"] = select("mono_no_watermark");
+            s["exportGlossary"] = select("glossary");
         }
         s["canExport"] = json!(t["status"] == "done" && !export_kinds(s).is_empty());
         s["canCancel"] = json!(task.is_some() && !terminal(t) && t["saving"] != true);
@@ -375,6 +391,28 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glossary_only_save_leaves_pdf_selected_at_the_chosen_destination() {
+        let mut tasks = Tasks::default();
+        let mut state = json!({"selectedTask":"paper","defaultDirectory":"default"});
+        let mut task = json!({"id":"paper","revision":1,"status":"done",
+            "outputs":{"mono":"out.pdf","glossary":"terms.csv"},
+            "unsaved_kinds":["mono","glossary"],"saved_paths":[]});
+        tasks.merge(task.clone());
+        tasks.refresh(&mut state);
+        assert_eq!(export_kinds(&state), vec!["mono", "glossary"]);
+        state["exportDirectory"] = json!("chosen");
+        task["saved_paths"] = json!(["chosen/terms.csv"]);
+        task["unsaved_kinds"] = json!(["mono"]);
+        task["revision"] = json!(2);
+        tasks.merge(task);
+        tasks.refresh(&mut state);
+        assert_eq!(tasks.table[0]["statusLabel"], "部分保存");
+        assert_eq!(tasks.table[0]["unsavedKinds"], json!(["mono"]));
+        assert_eq!(export_kinds(&state), vec!["mono"]);
+        assert_eq!(state["exportDirectory"], "chosen");
+    }
+
     #[test]
     fn receipt_does_not_reinsert_cleared_jobs() {
         let mut tasks = Tasks::default();

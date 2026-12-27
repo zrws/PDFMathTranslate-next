@@ -68,6 +68,7 @@ pub fn initial(home: &Path, release: &Release) -> Value {
 }
 pub fn derived(s: &mut Value) {
     s["dark"] = json!(s["theme"] == "dark" || s["theme"] == "system" && window::system_dark());
+    s["canExtractTerms"] = json!(can_extract_terms(s));
     let n = rows(&s["files"]).len();
     if rows(&s["files"])
         .iter()
@@ -83,7 +84,8 @@ pub fn derived(s: &mut Value) {
         json!("开始翻译")
     };
     s["canSubmit"] = json!(
-        n > 0
+        s["selectedFile"].is_string()
+            && by_id(rows(&s["files"]), &s["selectedFile"]).is_some()
             && s["ready"] == true
             && s["assetsReady"] == true
             && s["importBusy"] != true
@@ -134,9 +136,12 @@ pub fn layout(s: &Value, payload: &mut Value) {
     payload["watermark_output_mode"] = s["watermarkMode"].clone();
 }
 
-// The workbench only needs the mode. Keep the endpoint out of routine state
-// updates and fetch it explicitly when the advanced dialog is opened.
-pub fn layout_mode(s: &mut Value, v: &Value) {
+// Refresh the effective overrides without replacing unsaved layout preferences
+// or putting the remote address and credentials in routine state updates.
+pub fn advanced_effects(s: &mut Value, v: &Value) {
+    s["enhanceCompatibility"] = json!(v["enhance_compatibility"] == true);
+    s["termService"] = v["term_service"].clone();
+    s["termServices"] = v["term_services"].clone();
     s["layoutMode"] = json!(if v["rpc_doclayout_invalid"] == true {
         "invalid"
     } else if v["rpc_doclayout_enabled"] == true {
@@ -146,34 +151,63 @@ pub fn layout_mode(s: &mut Value, v: &Value) {
     });
 }
 
+pub fn can_extract_terms(s: &Value) -> bool {
+    let service = if text(&s["termService"]).is_empty() {
+        &s["activeService"]
+    } else {
+        &s["termService"]
+    };
+    rows(&s["termServices"]).contains(service)
+}
+
 /// These controls affect new tasks only after PUT /api/settings. Page
 /// selection and layout switches travel directly in each job's payload.
 #[derive(Default)]
-pub struct SavedJobOptions(Vec<(&'static str, Value)>);
+pub struct SavedJobOptions {
+    required: Vec<(&'static str, Value)>,
+    preferences: Vec<(&'static str, Value)>,
+}
 
 impl SavedJobOptions {
     pub fn capture(s: &Value) -> Self {
-        Self(
-            ["tier", "qps", "poolSize", "primaryFont", "customPrompt"]
+        Self {
+            required: ["tier", "qps", "poolSize", "primaryFont", "customPrompt"]
                 .into_iter()
                 .map(|key| (key, s[key].clone()))
                 .collect(),
-        )
+            // Job-specific overrides may be submitted without saving them as defaults.
+            preferences: LAYOUT_FIELDS
+                .iter()
+                .map(|&(key, _)| key)
+                .chain(["source", "target", "watermarkMode", "autoCheckUpdates"])
+                .map(|key| (key, s[key].clone()))
+                .collect(),
+        }
     }
 
     pub fn changed(&self, s: &Value) -> bool {
-        self.0.iter().any(|(key, value)| s[*key] != *value)
+        self.required.iter().any(|(key, value)| s[*key] != *value)
+    }
+
+    pub fn unsaved(&self, s: &Value) -> bool {
+        self.changed(s)
+            || self
+                .preferences
+                .iter()
+                .any(|(key, value)| s[*key] != *value)
+            || s["saveDirectory"] != s["defaultDirectory"]
+            || s["defaultToSource"] != s["savedToSource"]
     }
 
     pub fn restore(&self, s: &mut Value) {
-        for (key, value) in &self.0 {
+        for (key, value) in &self.required {
             s[*key] = value.clone();
         }
     }
 }
 
 pub fn settings(s: &mut Value, v: &Value) {
-    layout_mode(s, v);
+    advanced_effects(s, v);
     for &(field, key) in LAYOUT_FIELDS {
         if v[key].is_boolean() {
             s[field] = v[key].clone();
@@ -289,6 +323,12 @@ fn credential_hint(s: &Value, key: &str) -> &'static str {
         || (s["baseUrl"] != profile["baseUrl"]
             && (origin(s).is_none() || origin(s) != origin(profile)))
     {
+        if s["channelGuides"][text(&s["service"])]["key"] == false {
+            return "新引擎无需密钥，请勾选清除已存密钥后再保存。";
+        }
+        if s["selectedChannel"] == s["activeChannelId"] {
+            return "服务或主机已更改，请重新输入密钥。";
+        }
         return "服务或主机已更改，请重新输入密钥或清除已存密钥。";
     }
     "已保存此渠道密钥，留空保留"
@@ -343,6 +383,7 @@ pub fn channels(s: &mut Value, key: &mut String, data: &Value) -> Result<u64> {
     }).collect());
     s["activeChannelName"] = active["name"].clone();
     s["activeChannelId"] = id.clone();
+    s["activeService"] = active["service"].clone();
     s["activeModel"] = json!(text(&active["model"]));
     select(s, key, id)?;
     Ok(active["revision"].as_u64().unwrap_or(1))
@@ -363,6 +404,14 @@ pub fn channel_dirty(s: &Value, key: &str) -> bool {
             .iter()
             .any(|field| s[*field] != p[*field])
 }
+pub fn changing_engine_discards(s: &Value, key: &str, next: &Value) -> bool {
+    s["service"] != *next
+        && (!key.is_empty()
+            || s["clearChannelKey"] == true
+            || !text(&s["baseUrl"]).is_empty()
+            || !text(&s["model"]).is_empty())
+}
+
 pub fn draft(s: &Value, key: &str) -> Value {
     let mut data = json!({"id":s["selectedChannel"],"name":s["channelName"],"service":s["service"],"base_url":s["baseUrl"],"model":s["model"]});
     if s["clearChannelKey"] == true {
@@ -455,7 +504,15 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
             }
             s["detectedModels"] = json!([]);
         }
-        "clearChannelKey" => discard(s, key),
+        "clearChannelKey" => {
+            ensure!(
+                *v != true
+                    || s["selectedChannel"] != s["activeChannelId"]
+                    || s["channelGuides"][text(&s["service"])]["key"] != true,
+                "当前使用的渠道需要密钥。请先切换到其他渠道，再清除已存密钥。"
+            );
+            discard(s, key);
+        }
         _ => {}
     }
     s[name] = v.clone();
@@ -475,6 +532,24 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_and_invalid_selections_cannot_submit_a_different_file() {
+        let mut s = json!({"files":[{"id":"A"}], "selectedTask":"B", "ready":true,
+            "source":"en","target":"zh-CN","assetsReady":true,"dual":true,"theme":"light"});
+        for (id, expected) in [
+            (Value::Null, false),
+            (json!("B"), false),
+            (json!("A"), true),
+        ] {
+            s["selectedFile"] = id;
+            derived(&mut s);
+            assert_eq!(s["canSubmit"], expected);
+        }
+        s["dual"] = json!(false);
+        s["autoTerms"] = json!(true);
+        derived(&mut s);
+        assert_eq!(s["canSubmit"], false);
+    }
     #[test]
     fn unrelated_settings_save_preserves_batch_and_export_destinations() {
         let mut s = json!({"hasSourceDirectory":true});
@@ -537,6 +612,29 @@ mod tests {
     }
 
     #[test]
+    fn term_extraction_tracks_the_active_engine_and_restores_layout_preferences() {
+        let mut s = json!({"activeService":"QwenMt","service":"OpenAI",
+            "translationFirst":false,"plainText":false});
+        let mut config = json!({"term_services":["OpenAI"],"term_service":"",
+            "enhance_compatibility":true});
+        advanced_effects(&mut s, &config);
+        assert!(!can_extract_terms(&s));
+        assert_eq!(s["enhanceCompatibility"], true);
+        config["term_service"] = json!("OpenAI");
+        config["enhance_compatibility"] = json!(false);
+        advanced_effects(&mut s, &config);
+        assert!(can_extract_terms(&s));
+        assert_eq!(s["enhanceCompatibility"], false);
+        assert_eq!(s["translationFirst"], false);
+        assert_eq!(s["plainText"], false);
+        config["term_service"] = json!("");
+        advanced_effects(&mut s, &config);
+        assert!(!can_extract_terms(&s));
+        s["activeService"] = json!("OpenAI");
+        assert!(can_extract_terms(&s));
+    }
+
+    #[test]
     fn clearing_a_saved_key_cannot_resurrect_or_overwrite_a_replacement() -> Result<()> {
         let home = Path::new(".");
         let mut s = initial(home, &Release::Preview);
@@ -551,6 +649,16 @@ mod tests {
         )?;
         let reset = s["keyReset"].clone();
         field(&mut s, &mut key, home, "apiKey", &json!("fake-key"))?;
+        assert!(changing_engine_discards(&s, &key, &json!("Google")));
+        assert!(!changing_engine_discards(
+            &s,
+            &key,
+            &json!("OpenAICompatible")
+        ));
+        s["channelGuides"]["OpenAICompatible"] = json!({"key":true});
+        assert!(field(&mut s, &mut key, home, "clearChannelKey", &json!(true)).is_err());
+        assert_eq!(key, "fake-key");
+        s["activeChannelId"] = json!("other");
         field(&mut s, &mut key, home, "clearChannelKey", &json!(true))?;
         assert_ne!(s["keyReset"], reset);
         assert!(key.is_empty());

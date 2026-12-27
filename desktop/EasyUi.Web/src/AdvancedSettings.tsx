@@ -27,8 +27,6 @@ const patterns = [
   ['formular_font_pattern','公式字体正则表达式'],['formular_char_pattern','公式字符正则表达式'],
 ];
 const switches = [
-  ['enhance_compatibility','增强兼容性，双语输出译文在前'],
-  ['skip_clean','跳过 PDF 清理'],
   ['skip_scanned_detection','跳过扫描页检测'],
   ['ocr_workaround','强制采用 OCR 兼容模式'],
   ['no_merge_alternating_line_numbers','保留交替行号'],
@@ -80,26 +78,44 @@ export default function AdvancedSettings({guides,onClose}:{
   const [term,setTerm]=useState('');
   const [layoutUrl,setLayoutUrl]=useState('');
   const [clear,setClear]=useState(false);
+  const [compatible,setCompatible]=useState(false);
+  const [skipClean,setSkipClean]=useState(false);
+  const [dirty,setDirty]=useState(false);
+  const [termDirty,setTermDirty]=useState(false);
+  const [confirm,setConfirm]=useState<{term:string}|{close:true}>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   useEffect(()=>{
+    if(!dirty)return;
+    void call('advancedDirty',{dirty:true}).catch(()=>{});
+    return ()=>{void call('advancedDirty',{dirty:false}).catch(()=>{});};
+  },[dirty]);
+  useEffect(()=>{
     let active=true;
     call<Options>('readAdvanced').then(data=>{
-      if(active){setOptions(data);setTerm(data.term_service);setLayoutUrl(data.rpc_doclayout??'');}
+      if(active){
+        setOptions(data);setTerm(data.term_service);setLayoutUrl(data.rpc_doclayout??'');
+        setCompatible(data.enhance_compatibility===true);setSkipClean(data.skip_clean===true);
+      }
     }).catch(e=>{if(active)setError(String(e.message??e));});
     return ()=>{active=false;};
   },[]);
   const guide=guides[term];
   const same=term===options?.term_service;
   const stored=!!(same&&options?.term_api_key_set);
+  const changeTerm=(next:string)=>{
+    setTerm(next);setClear(false);setTermDirty(false);setDirty(true);
+  };
 
   async function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!options||busy)return;
+    if(!options||busy||confirm)return;
     const data=new FormData(event.currentTarget);
     const settings:Record<string,unknown>={
       provider_options:readProvider(data,guides[options.service],'main.'),
-      term_service:term,
+      term_service:clear?'':term,
+      enhance_compatibility:compatible,
+      skip_clean:skipClean,
     };
     if(options.rpc_doclayout_invalid||layoutUrl.trim()!==(options.rpc_doclayout??'')){
       settings.rpc_doclayout=layoutUrl.trim();
@@ -107,11 +123,13 @@ export default function AdvancedSettings({guides,onClose}:{
     for(const {key} of numbers)settings[key]=value(data,key)===''?null:Number(value(data,key));
     for(const [key] of patterns)settings[key]=value(data,key)||null;
     for(const [key] of switches)settings[key]=data.has(key);
-    if(term){
+    if(clear){
+      settings.term_api_key='';
+    }else if(term){
       if(guide?.model)settings.term_model=value(data,'term_model').trim();
       if(guide?.endpoint)settings.term_base_url=value(data,'term_base_url').trim();
       const secret=value(data,'term_api_key').trim();
-      if(clear||secret||!same)settings.term_api_key=clear?'':secret;
+      if(secret||!same)settings.term_api_key=secret;
       settings.term_provider_options=readProvider(data,guide,'term.');
     }
     setError('');
@@ -124,16 +142,33 @@ export default function AdvancedSettings({guides,onClose}:{
       setBusy(false);
     }
   }
-  const close=()=>{if(!busy)onClose();};
+  const close=()=>{
+    if(busy||confirm)return;
+    if(dirty)setConfirm({close:true});
+    else onClose();
+  };
   return <SettleModal open onClose={close} title="高级翻译设置" size="lg" className="max-w-2xl" hideCloseButton={busy} closeOnBackdrop={false}
     footer={<>
       <Button variant="secondary" onClick={close} disabled={busy}>取消</Button>
       <Button type="submit" form={id} isLoading={busy} disabled={!options}>保存高级设置</Button>
     </>}>
+    {confirm&&<SettleModal open size="sm" hideCloseButton closeOnBackdrop={false}
+      title={'close' in confirm?'高级设置尚未保存':'切换提词引擎？'}
+      description={'close' in confirm?'关闭将放弃本次高级设置修改。':'切换将放弃当前提词引擎尚未保存的地址、模型、密钥及参数修改。'}
+      onClose={()=>setConfirm(undefined)}
+      footer={<>
+        <Button variant="secondary" onClick={()=>setConfirm(undefined)}>继续编辑</Button>
+        <Button variant="destructive" onClick={()=>{
+          if('close' in confirm)onClose();
+          else{changeTerm(confirm.term);setConfirm(undefined);}
+        }}>{'close' in confirm?'放弃并关闭':'放弃并切换'}</Button>
+      </>}/>}
     {error&&<p role="alert" className="mb-2 max-h-14 overflow-y-auto wrap-anywhere text-sm text-rose-500">{error}</p>}
     {!options&&!error&&<p role="status">正在读取设置…</p>}
     {options&&<form id={id} onSubmit={save} autoComplete="off"
-      className="grid max-h-[min(58vh,calc(100dvh-15rem))] min-w-0 grid-cols-1 gap-5 overflow-y-auto overscroll-contain p-1.5 wrap-anywhere">
+      onChange={event=>{if(!(event.target instanceof HTMLSelectElement&&event.target.name==='term_service'))setDirty(true);}}
+      className="max-h-[min(58vh,calc(100dvh-15rem))] min-w-0 overflow-y-auto overscroll-contain p-1.5 wrap-anywhere">
+      <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-5">
       <section className="grid min-w-0 gap-2">
         <label className={field}>远程排版服务地址
           <Input name="rpc_doclayout" type="url" maxLength={2048} spellCheck={false}
@@ -143,7 +178,7 @@ export default function AdvancedSettings({guides,onClose}:{
         <p id={id+'-layout'} className="text-sm font-medium">留空本机排版，填写后会向该地址发送页面图片。仅使用可信的 HTTP(S) 地址，请勿填写密钥。</p>
         {options.rpc_doclayout_invalid&&<Alert tone="warning">原排版地址无效，已隐藏并停用。请重新填写，或留空保存以清除。</Alert>}
         {layoutUrl&&<Button type="button" size="sm" className="justify-self-start" variant="secondary"
-          onClick={()=>setLayoutUrl('')}>清空排版地址</Button>}
+          onClick={()=>{setLayoutUrl('');setDirty(true);}}>清空排版地址</Button>}
       </section>
       <section className="grid min-w-0 gap-3 border-t border-border pt-4">
         <h3 className="font-semibold">正文引擎 · {options.service}</h3>
@@ -152,10 +187,15 @@ export default function AdvancedSettings({guides,onClose}:{
       </section>
       <section className="grid min-w-0 gap-3 border-t border-border pt-4">
         <label className={field}>自动提取术语的引擎
-          <Select value={term} onChange={e=>{setTerm(e.target.value);setClear(false);}}
+          <Select value={term} name="term_service" onChange={e=>{
+            if(termDirty)setConfirm({term:e.target.value});
+            else changeTerm(e.target.value);
+          }}
             options={[{label:'跟随正文翻译',value:''},...options.term_services.map(s=>({label:s,value:s}))]}/>
         </label>
-        {guide&&<div className="grid min-w-0 gap-3" key={term}>
+        {!term&&!options.term_services.includes(options.service)&&<Alert tone="warning">当前正文引擎不支持提取术语。请选择独立的提词引擎。</Alert>}
+        {guide&&<div className="grid min-w-0 gap-3" key={term} onChange={()=>setTermDirty(true)}>
+          <fieldset disabled={clear} className="grid min-w-0 gap-3 disabled:opacity-60">
           {guide.endpoint&&<label className={field}>提词服务地址
             <Input name="term_base_url" defaultValue={same?options.term_base_url:guide.defaultUrl}/>
           </label>}
@@ -163,11 +203,13 @@ export default function AdvancedSettings({guides,onClose}:{
             <Input name="term_model" maxLength={256} defaultValue={same?options.term_model:guide.defaultModel}/>
           </label>}
           {guide.key&&<label className={field}>提词密钥
-            <Input key={String(clear)} name="term_api_key" type="password" autoComplete="new-password"
-              disabled={clear} maxLength={8192} placeholder={stored&&!clear?'已保存，留空沿用':'输入密钥'}/>
+            <Input name="term_api_key" type="password" autoComplete="new-password"
+              maxLength={8192} placeholder={stored?'已保存，留空沿用':'输入密钥'}/>
           </label>}
-          {guide.key&&stored&&<Checkbox label="清除已保存的提词密钥" checked={clear} onChange={e=>setClear(e.target.checked)}/>}
           <ProviderFields guide={guide} values={same?options.term_provider_options:{}} prefix="term."/>
+          </fieldset>
+          {guide.key&&stored&&<Checkbox label="停用独立提词引擎并清除已保存的提词密钥" checked={clear} onChange={e=>setClear(e.target.checked)}/>}
+          {clear&&<Alert tone="warning">保存后将删除此提词密钥并改为跟随正文翻译。{!options.term_services.includes(options.service)&&'当前正文引擎不支持提取术语。'}</Alert>}
         </div>}
       </section>
       <section className="grid min-w-0 gap-3 border-t border-border pt-4">
@@ -182,9 +224,13 @@ export default function AdvancedSettings({guides,onClose}:{
           <Input name={key} defaultValue={String(options[key]??'')} placeholder="留空使用内置规则" spellCheck={false}/>
         </label>)}
         <p className={hint}>开启短行拆分时，系数至少为 0.1。重叠和保护阈值范围为 0 到 1。</p>
+        <Checkbox name="enhance_compatibility" label="增强兼容性" checked={compatible} onChange={e=>setCompatible(e.target.checked)}/>
+        <p className={hint}>启用后双语输出固定为译文在前，关闭富文本样式并跳过 PDF 清理。停用后恢复原选项。</p>
+        <Checkbox name="skip_clean" label="跳过 PDF 清理" checked={compatible||skipClean} disabled={compatible} onChange={e=>setSkipClean(e.target.checked)}/>
         {switches.map(([key,label])=><Checkbox key={key} label={label} name={key} defaultChecked={options[key]===true}/>)}
         <p className={hint}>开启图片文字识别时，自动 OCR 优先于手动扫描检测选项。</p>
       </section>
+      </fieldset>
     </form>}
   </SettleModal>;
 }

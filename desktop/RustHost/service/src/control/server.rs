@@ -790,8 +790,8 @@ async fn cancel(State(app): State<App>, Param(id): Param<String>) -> Reply {
 }
 async fn clear(State(app): State<App>) -> Reply {
     blocking(move || {
-        app.store().clear()?;
-        Ok(Json(json!({"cleared":"terminal_only"})))
+        let kept = app.store().clear_desktop()?;
+        Ok(Json(json!({"cleared":"terminal_only","kept_unsaved":kept})))
     })
     .await
 }

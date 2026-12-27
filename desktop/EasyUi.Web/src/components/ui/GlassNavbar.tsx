@@ -106,15 +106,19 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  // Prevent background scrolling when mobile menu is open
+  // The desktop workspace owns scrolling, including when the body is fixed.
   useEffect(() => {
-    if (mobileMenuOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
+    if (!mobileMenuOpen) return;
+    const container = navRef.current?.closest<HTMLElement>('[data-motion]') ?? document.body;
+    const previous = container.style.overflowY;
+    container.style.overflowY = 'hidden';
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !navRef.current?.contains(e.target)) setMobileMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
     return () => {
-      document.body.style.overflow = '';
+      container.style.overflowY = previous;
+      document.removeEventListener('pointerdown', outside);
     };
   }, [mobileMenuOpen]);
 
@@ -147,7 +151,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
         className={cn(
           'relative mx-auto transition-all duration-300',
           isFloating
-            ? 'max-w-6xl rounded-3xl md:rounded-full border border-white/80 px-4 sm:px-5 py-2.5 shadow-md dark:border-white/15'
+            ? 'max-w-6xl rounded-3xl min-[980px]:rounded-full border border-white/80 px-4 sm:px-5 py-2.5 shadow-md dark:border-white/15'
             : 'w-full border-b border-border px-4 sm:px-8 py-3.5',
           glass
             ? 'bg-white/70 backdrop-blur-xl backdrop-saturate-150 dark:bg-slate-900/80'

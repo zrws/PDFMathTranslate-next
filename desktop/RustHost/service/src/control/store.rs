@@ -69,6 +69,60 @@ fn next_revision(row: &mut Value) {
     row["revision"] = json!(row["revision"].as_u64().unwrap_or(0).saturating_add(1));
 }
 
+fn unsaved_kinds(task: &Value) -> Vec<&str> {
+    task["outputs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|outputs| outputs.keys())
+        .map(String::as_str)
+        .filter(|kind| {
+            !task["saved_kinds"]
+                .as_array()
+                .is_some_and(|saved| saved.iter().any(|v| v == *kind))
+        })
+        .collect()
+}
+
+// Both Python and Rust saved per-kind receipts before the task itself
+// tracked coverage. A reserved path or a filename suffix is not a receipt.
+fn restore_saved_kinds(state: &mut Value) {
+    let receipts = state["receipts"].take();
+    let tasks = state["tasks"].as_object_mut().unwrap();
+    for task in tasks.values_mut() {
+        if task["status"] == "done" {
+            task["saved_kinds"] = json!([]);
+        }
+    }
+    for receipt in receipts.as_object().unwrap().values() {
+        if receipt["status"] != "verified" {
+            continue;
+        }
+        let identity = &receipt["identity"];
+        let Some(task) = tasks.get_mut(text(&identity["task_id"])) else {
+            continue;
+        };
+        let kind = &identity["kind"];
+        let Some(output) = task["outputs"].get(text(kind)) else {
+            continue;
+        };
+        if ["sha256", "size_bytes", "output_revision"]
+            .iter()
+            .any(|&key| output[key].is_null() || output[key] != identity[key])
+            || !task["saved_paths"]
+                .as_array()
+                .is_some_and(|paths| paths.contains(&identity["saved_path"]))
+        {
+            continue;
+        }
+        if let Some(saved) = task["saved_kinds"].as_array_mut()
+            && !saved.contains(kind)
+        {
+            saved.push(kind.clone());
+        }
+    }
+    state["receipts"] = receipts;
+}
+
 struct Change(&'static str, String, Option<Value>);
 
 impl Store {
@@ -139,6 +193,7 @@ impl Store {
         });
         state["keys"] = keys;
         super::relocate::history(home, &mut state, progress);
+        restore_saved_kinds(&mut state);
         let result = Self {
             home: home.to_owned(),
             first_open,
@@ -218,6 +273,9 @@ impl Store {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         );
+        if task["status"] == "done" {
+            result["unsaved_kinds"] = json!(unsaved_kinds(task));
+        }
         if !text(&task["export_error"]).is_empty() {
             result["stage"] = json!("翻译完成 · 保存未完成");
             result["message"] = task["export_error"].clone();
@@ -226,8 +284,16 @@ impl Store {
                 .as_array()
                 .is_some_and(|a| !a.is_empty())
         {
-            result["stage"] = json!("已有结果保存记录");
-            result["message"] = json!("文件已保存，可打开结果或目录");
+            if result["unsaved_kinds"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+            {
+                result["stage"] = json!("部分保存");
+                result["message"] = json!("仍有结果仅在暂存目录，请另存剩余文件。");
+            } else {
+                result["stage"] = json!("已有结果保存记录");
+                result["message"] = json!("文件已保存，可打开结果或目录");
+            }
         }
         result["output_identities"] = result["outputs"].take();
         result["outputs"] = Value::Object(
@@ -348,9 +414,9 @@ impl Store {
             .find(|row| row["id"] == id)
     }
 
-    pub fn saved(&mut self, id: &str, paths: Value) -> Result<Value> {
+    pub fn saved(&mut self, id: &str, paths: Value, kinds: Value) -> Result<Value> {
         if self.state["tasks"].get(id).is_some() {
-            return self.update(id, json!({"saved_paths":paths}), true);
+            return self.update(id, json!({"saved_paths":paths,"saved_kinds":kinds}), true);
         }
         let time = now();
         let mut changes = Vec::new();
@@ -363,6 +429,7 @@ impl Store {
                 if r[name]["id"] == id && (group != "keys" || recent(r, time)) {
                     let mut record = r.clone();
                     record[name]["saved_paths"] = paths.clone();
+                    record[name]["saved_kinds"] = kinds.clone();
                     next_revision(&mut record[name]);
                     changes.push(Change(group, key.to_owned(), Some(record)));
                 }
@@ -383,6 +450,32 @@ impl Store {
             .get(text(&r["task_id"]))
             .unwrap_or(&r["response"]);
         Some((r, task))
+    }
+
+    /// A desktop retry is a new attempt *of one specific failed attempt*.
+    /// A second click can carry a different outbox key. Give it its own
+    /// durable receipt for the existing child, never a second paid job.
+    pub(super) fn reuse_retry(
+        &mut self,
+        namespace: &str,
+        parent: &str,
+        request_hash: String,
+    ) -> Result<Option<Value>> {
+        let Some(child) = self.state["tasks"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|t| t["parent_task_id"] == parent)
+            .max_by(|a, b| newer(a, b))
+        else {
+            return Ok(None);
+        };
+        let row = Self::public(child);
+        let record = json!({
+            "task_id":child["id"],"request_hash":request_hash,"ts":now(),"response":null
+        });
+        self.commit(vec![Change("keys", namespace.to_owned(), Some(record))])?;
+        Ok(Some(row))
     }
 
     pub(super) fn create(
@@ -468,7 +561,7 @@ impl Store {
                 .as_object()
                 .context("任务更新无效。")?
                 .keys()
-                .any(|k| !matches!(k.as_str(), "saved_paths" | "export_error"))
+                .any(|k| !matches!(k.as_str(), "saved_paths" | "saved_kinds" | "export_error"))
         {
             return Ok(old.clone());
         }
@@ -526,15 +619,34 @@ impl Store {
     }
 
     pub(super) fn clear(&mut self) -> Result<()> {
+        self.clear_with_policy(false).map(|_| ())
+    }
+
+    pub(super) fn clear_desktop(&mut self) -> Result<usize> {
+        self.clear_with_policy(true)
+    }
+
+    fn clear_with_policy(&mut self, protect_unsaved: bool) -> Result<usize> {
         let tasks = self.state["tasks"].as_object().unwrap();
         let mut changes = Vec::new();
-        for (id, _) in tasks.iter().filter(|(_, t)| terminal(t)) {
+        let mut kept = 0;
+        let removable = |task: &Value| {
+            terminal(task)
+                && !(protect_unsaved
+                    && task["status"] == "done"
+                    && (!unsaved_kinds(task).is_empty() || !text(&task["export_error"]).is_empty()))
+        };
+        for (id, task) in tasks.iter().filter(|(_, t)| terminal(t)) {
+            if !removable(task) {
+                kept += 1;
+                continue;
+            }
             changes.push(Change("tasks", id.clone(), None));
         }
         for (key, r) in self.state["keys"].as_object().unwrap() {
             if !recent(r, now()) {
                 changes.push(Change("keys", key.clone(), None));
-            } else if let Some(task) = tasks.get(text(&r["task_id"])).filter(|t| terminal(t)) {
+            } else if let Some(task) = tasks.get(text(&r["task_id"])).filter(|t| removable(t)) {
                 let mut entry = r.clone();
                 entry["response"] = task.clone();
                 changes.push(Change("keys", key.clone(), Some(entry)));
@@ -542,10 +654,11 @@ impl Store {
         }
         for group in ["exports", "receipts"] {
             for (k, r) in self.state[group].as_object().unwrap() {
-                if let Some(task) = tasks.get(text(&r["task"]["id"])).filter(|t| terminal(t)) {
+                if let Some(task) = tasks.get(text(&r["task"]["id"])).filter(|t| removable(t)) {
                     let mut entry = r.clone();
                     for key in [
                         "saved_paths",
+                        "saved_kinds",
                         "revision",
                         "status",
                         "saving",
@@ -563,7 +676,7 @@ impl Store {
         }
         self.commit(changes)?;
         self.emit("snapshot", self.snapshot());
-        Ok(())
+        Ok(kept)
     }
 
     pub fn emit(&mut self, kind: &str, data: Value) {
@@ -753,7 +866,7 @@ mod tests {
         assert_eq!(store.tasks()[0]["id"], second);
         assert_eq!(store.lookup("create:one").unwrap().1["status"], "done");
         assert_eq!(
-            store.saved(&first, json!(["translation.pdf"]))?["revision"],
+            store.saved(&first, json!(["translation.pdf"]), json!(["mono"]))?["revision"],
             3
         );
         let mut next = Store::open(dir.path(), dir.path())?;

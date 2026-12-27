@@ -283,11 +283,34 @@ impl Exports {
         let result =
             json!({"export_id":key,"identity":immutable,"status":status,"saved_at":saved_at});
         record(&mut store, "receipts", key, result.clone(), &task)?;
-        if matches {
-            let mut paths = task["saved_paths"].as_array().cloned().unwrap_or_default();
-            if !paths.contains(&json!(path)) {
-                paths.push(json!(path));
-                store.saved(task_id, Value::Array(paths))?;
+        let mut paths = task["saved_paths"].as_array().cloned().unwrap_or_default();
+        let mut kinds = task["saved_kinds"].as_array().cloned().unwrap_or_default();
+        let path = json!(path);
+        let kind = json!(kind);
+        if matches && (!paths.contains(&path) || !kinds.contains(&kind)) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+            store.saved(task_id, Value::Array(paths), Value::Array(kinds))?;
+        } else if !matches && kinds.contains(&kind) {
+            let other = store.state["receipts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|r| {
+                    r["status"] == "verified"
+                        && r["identity"]["task_id"] == task_id
+                        && r["identity"]["kind"] == kind
+                        && r["identity"]["saved_path"] != path
+                        && r["identity"]["output_revision"] == output["output_revision"]
+                        && r["identity"]["sha256"] == output["sha256"]
+                });
+            if !other {
+                kinds.retain(|v| v != &kind);
+                store.saved(task_id, Value::Array(paths), Value::Array(kinds))?;
             }
         }
         Ok(result)

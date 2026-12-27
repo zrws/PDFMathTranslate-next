@@ -30,6 +30,10 @@ const WAKE: u32 = WM_APP + 1;
 thread_local! {
     static CONTROLLER:RefCell<Option<ICoreWebView2Controller>>=const{RefCell::new(None)};
     static BUSY:Cell<bool>=const{Cell::new(false)};
+    static UNSAVED:Cell<bool>=const{Cell::new(false)};
+    // A close may race the dispatcher's next snapshot. Acknowledgements
+    // are ordered, so only the newest pending edit needs to be tracked.
+    static LAST_EDIT:Cell<Option<u64>>=const{Cell::new(None)};
     static MINIMIZED:Cell<bool>=const{Cell::new(false)};
     static FRAMES: RefCell<crate::frames::Frames> = RefCell::default();
     static LAST_STATE:RefCell<Option<Snapshot>>=const{RefCell::new(None)};
@@ -225,7 +229,7 @@ fn read(
     Ok(CoTaskMemPWSTR::from(raw).to_string())
 }
 
-fn attached_file(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<PathBuf> {
+fn attached_files(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<Vec<PathBuf>> {
     unsafe {
         let files = args
             .cast::<ICoreWebView2WebMessageReceivedEventArgs2>()
@@ -234,15 +238,19 @@ fn attached_file(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<Path
             .ok()?;
         let mut count = 0;
         files.Count(&mut count).ok()?;
-        if count != 1 {
+        if count == 0 || count > crate::imports::LIMIT as u32 {
             return None;
         }
-        let file = files
-            .GetValueAtIndex(0)
-            .ok()?
-            .cast::<ICoreWebView2File>()
-            .ok()?;
-        Some(read(|out| file.Path(out)).ok()?.into())
+        (0..count)
+            .map(|index| {
+                let file = files
+                    .GetValueAtIndex(index)
+                    .ok()?
+                    .cast::<ICoreWebView2File>()
+                    .ok()?;
+                Some(read(|out| file.Path(out)).ok()?.into())
+            })
+            .collect()
     }
 }
 
@@ -380,7 +388,7 @@ fn configure(
                 }
                 return Ok(());
             }
-            let file=if action=="import"{attached_file(&a)}else{None};
+            let files=if action=="import"{attached_files(&a).unwrap_or_default()}else{Vec::new()};
             let data=msg.get_mut("data").map(Value::take).unwrap_or_default();
             let preview_stop = if action=="preview" {
                 if MINIMIZED.get() {
@@ -393,8 +401,10 @@ fn configure(
                 PREVIEW.set(Some((id,stop)));
                 Some(receiver)
             } else {None};
-            if tx.try_send(Message::Request(Request{id,action,data,file,preview_stop})).is_err() &&
-                let Some(sender)=sender {
+            let editing=matches!(action.as_str(),"field"|"advancedDirty");
+            if tx.try_send(Message::Request(Request{id,action,data,files,preview_stop})).is_ok() {
+                if editing { LAST_EDIT.set(Some(id)); }
+            } else if let Some(sender)=sender {
                 end_preview(id);
                 sender.PostWebMessageAsJson(&HSTRING::from(json!({"type":"reply","id":id,"ok":false,"data":"操作过于频繁，请稍后重试。"}).to_string()))?;
             }
@@ -466,6 +476,17 @@ fn resize(window: HWND) {
                 let _ = c.SetBounds(r);
             }
         }
+    }
+}
+
+fn close_question(busy: bool, unsaved: bool) -> Option<&'static str> {
+    match (busy, unsaved) {
+        (true, true) => Some(
+            "退出将中断正在进行的任务，并放弃尚未保存的渠道或设置。是否退出？选择“否”可继续编辑。",
+        ),
+        (true, false) => Some("仍有任务尚未完成。退出会中断翻译或导入，是否退出？"),
+        (false, true) => Some("渠道或设置尚未保存。是否放弃修改并退出？选择“否”可继续编辑。"),
+        (false, false) => None,
     }
 }
 
@@ -549,11 +570,13 @@ unsafe extern "system" fn proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 );
                 return LRESULT(0);
             }
-            WM_CLOSE
-                if BUSY.get()
-                    && !confirm(w.0 as usize, "仍有任务尚未完成。退出会中断翻译，是否退出？") =>
-            {
-                return LRESULT(0);
+            WM_CLOSE => {
+                if let Some(question) =
+                    close_question(BUSY.get(), UNSAVED.get() || LAST_EDIT.get().is_some())
+                    && !confirm(w.0 as usize, question)
+                {
+                    return LRESULT(0);
+                }
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
@@ -696,12 +719,16 @@ pub fn run() -> Result<()> {
                             break;
                         }
                         Frame::Message(data) => {
+                            if data["type"] == "reply" && LAST_EDIT.get() == data["id"].as_u64() {
+                                LAST_EDIT.set(None);
+                            }
                             // Replies are ordered and still complete when hidden.
                             send_message(&view, data);
                             continue;
                         }
                     };
-                    BUSY.set(state.busy());
+                    BUSY.set(state.busy() || state.fields["importBusy"] == true);
+                    UNSAVED.set(state.fields["unsavedEdits"] == true);
                     if dark != (state.fields["dark"] == true) {
                         dark = !dark;
                         let value = dark as i32;
@@ -740,6 +767,16 @@ mod ui_pipe;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_does_not_hide_edits_behind_a_task_warning() {
+        use super::close_question;
+        assert!(close_question(false, false).is_none());
+        assert!(close_question(true, false).unwrap().contains("中断"));
+        assert!(close_question(false, true).unwrap().contains("尚未保存"));
+        let both = close_question(true, true).unwrap();
+        assert!(both.contains("中断") && both.contains("尚未保存"));
+    }
+
     #[test]
     fn webview_failures_explain_repair_and_local_browser_startup() {
         for cause in ["E_NOINTERFACE", r"C:\Users\private\easyui-webview"] {

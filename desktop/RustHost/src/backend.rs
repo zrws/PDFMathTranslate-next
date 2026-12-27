@@ -333,7 +333,7 @@ async fn dropped_export_response_reuses_same_operation() {
 
 impl Api {
     #[cfg(test)]
-    fn fixture(base: String) -> Self {
+    pub(crate) fn fixture(base: String) -> Self {
         Self {
             base,
             token: "fixture".to_owned(),
