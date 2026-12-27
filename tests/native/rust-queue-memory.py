@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HOST = ROOT / "desktop/RustHost"
 HARNESS = Path(__file__).with_name("queue-memory.rs")
-BEFORE = "cb24705947d999e3a2e5978f11f9cf715673ab47"
+BEFORE = "6eb17fb935f3edccedbae23588996411b864db8e"
 
 
 def dependencies():
@@ -100,7 +100,7 @@ def main():
     parser.add_argument(
         "--compare",
         action="store_true",
-        help="Also measure the Rust host at cb24705 (requires Git history)",
+        help="Also measure the Rust host at 6eb17fb (requires Git history)",
     )
     args = parser.parse_args()
     hashes = {HARNESS.name: hashlib.sha256(HARNESS.read_bytes()).hexdigest()}

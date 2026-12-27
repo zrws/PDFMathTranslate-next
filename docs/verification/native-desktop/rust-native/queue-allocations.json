@@ -1,5 +1,5 @@
 {
-  "before_commit": "cb24705947d999e3a2e5978f11f9cf715673ab47",
+  "before_commit": "6eb17fb935f3edccedbae23588996411b864db8e",
   "measurement": "Requested heap bytes tracked around the System allocator, not process RSS",
   "scope": [
     "Rust desktop task table, pending frames and JSON patches with a fixed date string",

@@ -134,6 +134,8 @@ class Distribution(unittest.TestCase):
             }
             self.assertEqual(report["source_archive"]["files"], len(files))
             required = {
+                "LICENSE",
+                "SOURCES.md",
                 "source/LICENSE",
                 "bindings/python/README.md",
                 "bindings/python/pdf2zh_next/high_level.py",

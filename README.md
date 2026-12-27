@@ -4,6 +4,20 @@
 
 当前开发分支为 [codex/rust-easyui-desktop](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop)。本次重写从 [800c09e](https://github.com/zrws/PDFMathTranslate-next/commit/800c09e3c4d4e1eb3575c664082d8006030860c6) 开始。该提交仍通过 Python 排版。核对新版时请检查程序的版本输出是否带 `(Rust)`。
 
+## Windows 版的内核与页面来源
+
+- **PDF 内核**基于 [Snowyyyyyy1/brayer](https://github.com/Snowyyyyyy1/brayer/tree/d45e6480f967d2ef297143c93582a11942a15f87) 改编。我们在本仓库接入 Rust 文档工作进程，并调整 PDF 读写、内存管理、公式保护、OCR 和译文排版。
+- **桌面页面**用 React 和 TypeScript 编写，采用 [Suraj Maurya 的 EasyUI 组件](https://github.com/Surajmaurya1/easyui/tree/bffca39c47c9d212356ba62cc8bee7571c7adc82)。[工作台、模型渠道和任务等页面](desktop/EasyUi.Web/src/main.tsx) 由本项目组合实现，经 WebView2 显示在 Rust 窗口中。
+- **翻译流程**沿用 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 的配置和使用方式，部分公式字体规则参照 [BabelDOC](https://github.com/funstory-ai/BabelDOC) 改写。
+
+[来源、版本与修改说明](SOURCES.md) · [项目许可 AGPL-3.0](LICENSE) · [第三方许可与资源](build/RUST_NOTICES.md)
+
+## Windows 预览版的验证范围
+
+本分支的 Windows x64 程序在 Wine 中用本机模拟 API 测试了渠道配置、探测、术语提取、翻译、预览、保存和调用记录。测试通过 Chromium 加载与 Windows 程序一致的内嵌页面。详见[联调方法](tests/native/rust-easyui.md)。真实 Windows 上的 WebView2 窗口、系统缩放、文件选择器及各服务商在线权限仍需按实际环境核验。
+
+已知限制包括密集表格中的型号可能被翻译、表头错位和个别模型在译文中添加多余符号。重要文档请对照原文复核。开发分支提供源码和构建方法，已有正式版下载链接可能仍指向旧版。
+
 ## 选择下载包
 
 使用本次交付的预览文件。Windows x64 可选 `…-windows-x64-preview.zip` 便携包或 `PDFMathTranslate-Setup-…-rust-preview.exe` 安装程序，Linux x64 选 `…-linux-x64-preview.tar.gz`。核对交付的 SHA-256 后再解压或安装。预览程序不会从正式版更新源升级。随包源码位于 `licenses/source.zip`，仅克隆分支不包含编译好的程序。
@@ -67,4 +81,4 @@ cd PDFMathTranslate-next
 
 ## 许可与致谢
 
-基于 [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next) 和 [BabelDOC](https://github.com/funstory-ai/BabelDOC) 的使用方式、配置和版面处理逻辑开发。Rust PDF 引擎改编自 [Brayer](desktop/RustHost/vendor/brayer/UPSTREAM.md)。项目遵循 [AGPL-3.0](source/LICENSE)。第三方库、字体、模型及运行库适用各自许可，详见 [分发说明](build/RUST_NOTICES.md) 与包内许可证。
+本项目以 [GNU AGPL v3](LICENSE) 开源。感谢上述项目的作者与贡献者。各上游组件、字体、模型和运行库保留各自的版权和许可。再分发时请阅读[来源说明](SOURCES.md)和[分发说明](build/RUST_NOTICES.md)，一并提供相应的源码、构建说明和许可声明。

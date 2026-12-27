@@ -144,7 +144,7 @@ PYTHONPATH="$BPATH" "$PY" tests/native/rust-cli-glossary.py --bin "$BIN" \
 
 `rust-vision-release.py` 将扫描页送给本地测试服务，等待一秒后每 100 毫秒读取一次 PDF 工作进程的驻留内存，取 11 次的中位数。此阶段用于观察等待翻译时持有的内存。之后让服务答复并检查译文。加 `--compare 旧程序路径` 可核验两次渲染结果是否一致。
 
-矢量图的历史对照使用 `f840e7d` 和 `64c4c1a` 两个 Rust 构建。向 `--vector-only` 添加 `--compare 旧程序路径` 比较预览，再用相同输入、不同的输出目录对旧程序运行一次翻译。核对两份 `1-rust/measurement.json` 的输入、单语和双语文件哈希，比较 `worker_high_water_rss`。
+矢量图的历史对照使用 `a58b019` 和 `7c8d723` 两个 Rust 构建。向 `--vector-only` 添加 `--compare 旧程序路径` 比较预览，再用相同输入、不同的输出目录对旧程序运行一次翻译。核对两份 `1-rust/measurement.json` 的输入、单语和双语文件哈希，比较 `worker_high_water_rss`。
 
 常规预览脚本生成 12 份 5120 × 5120 测试图，包括 25 个图块、单张未压缩图、Flate 和像素预测器、旋转、单色与遮罩、渐进 JPEG 4:4:4、顺序 JPEG 4:2:0 和渐进 JPEG 4:2:0。运行时仅统计子进程的峰值，另外校验像素。可传 `--compare` 和旧程序路径，逐像素对照两次结果。`--pictures` 单独检查 20 个图块的海报翻译与图中文字识别。仅在独立的、没有内置 OCR 资源的基本包上运行 `--without-ocr` 分支。
 
