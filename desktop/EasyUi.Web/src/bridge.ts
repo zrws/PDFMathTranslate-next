@@ -22,7 +22,7 @@ export type State = {
   source:string|null; target:string|null; languages:Choice[]; targets:Choice[]; channels:Channel[]; selectedChannel:string|null; activeChannelName:string; activeModel:string;
   activeChannelId:string; channelGuides:Record<string,ChannelGuide>;
   layoutMode?:'local'|'remote'|'invalid';
-  channelName:string; channelState:string; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
+  channelName:string; channelState:string; channelProbeResult?:boolean; service:string; services:string[]; baseUrl:string; model:string; detectedModels:string[]; apiKeyState:string; clearChannelKey:boolean; keyReset:number;
   qps:string; tiers:Choice[]; tier:string; supportsUpdates?:boolean; autoCheckUpdates:boolean; updateState:string; canDownloadUpdate:boolean; canInstallUpdate:boolean;
   dark:boolean; reduceMotion:boolean; theme:string; themes:Choice[]; selectedFile:string|null; files:{id:string; filename:string; pages:number; bytes:number; legacyWeb?:boolean}[];
   tasks:Task[]; selectedTask:string|null; summary:string; moreHistory:boolean; exportDirectory:string; exportDestination:string; exportToSource:boolean;

@@ -319,6 +319,7 @@ impl App {
                 if self.probe.as_ref().is_some_and(|v| v.id == id) =>
             {
                 self.probe = None;
+                self.state["channelProbeResult"] = json!(true);
                 if let Ok(ref data) = result {
                     if models {
                         self.state["detectedModels"] = data["models"].clone();

@@ -181,8 +181,8 @@
     {
       "sha256": "0C33A76E81D8CF0F3C928E0E1C0A571035A5D8E5641CEBA911B9CDF7AD633F8E",
       "path": "src/components/ui/ExpandableDataRow.tsx",
-      "patched_sha256": "B202E698F2B5BEC3D68E334E4F60EDF83A1726597A40AEA0263B3737301E77F9",
-      "adaptation": "Chinese article and history labels, status badges and full titles for truncated document and channel names."
+      "patched_sha256": "D7F8E5E67EC11CF2BE90CD6E5047E4FC9CC4CC940FDD744077B7F08B2F7908C1",
+      "adaptation": "Chinese article and history labels, saved and pending export badges and full titles for truncated document and channel names."
     },
     {
       "sha256": "7C37275059F122D0BF4B1B00BB11BF5A794B0363FC7E7BD2F8532D2A7CD75D85",
@@ -245,8 +245,8 @@
     {
       "path": "src/components/ui/GlassNavbar.tsx",
       "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766",
-      "patched_sha256": "186359302E4A69042315A8A980AC6F81C1F352FD68309D264FA8F47A2C60B4D1",
-      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration, responsive menu below 820px and theme-aware floating material."
+      "patched_sha256": "4B7410B688ACD39997745A475EF201414077B9798BE556BCD57AAC3F89E93DBF",
+      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration and theme-aware floating material. Retain the active page when navigation is cancelled. Below 980px use a scrollable menu with a single set of window controls and close the menu on widening."
     },
     {
       "path": "src/components/ui/SpotlightCard.tsx",

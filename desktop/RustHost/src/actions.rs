@@ -336,7 +336,7 @@ impl App {
             &api.send(Method::PUT, "api/settings", &body, None).await?,
         );
         self.saved_options = state::SavedJobOptions::capture(&self.state);
-        state::prefs(&mut self.state, &api.get("api/prefs").await?);
+        state::refresh_prefs(&mut self.state, &api.get("api/prefs").await?);
         if changed {
             self.locations
                 .approve(text(&self.state["defaultDirectory"]), true, |_| true)?;
@@ -517,6 +517,7 @@ impl App {
                         let models = name == "discoverModels";
                         let mut data = state::draft(&self.state, &self.key);
                         data["action"] = json!(if models { "models" } else { "test" });
+                        self.state["channelProbeResult"] = json!(false);
                         self.state["channelState"] = json!(if models {
                             "正在获取模型列表…"
                         } else {

@@ -94,6 +94,14 @@ async function exercise(page, model, fixture) {
   assert.equal(await label('手动输入模型 ID').inputValue(), modelId);
   await button('测试渠道').click();
   await main.getByText(/渠道与所选模型测试成功/).waitFor();
+  if (fixture.guardDraft) {
+    const draft = label('手动输入模型 ID');
+    await draft.fill('another-model');
+    await main.getByText(/连接配置已更改，请重新测试渠道/).waitFor();
+    assert.equal(await main.getByText(/渠道与所选模型测试成功/).count(), 0);
+    await shot('changed-model');
+    await draft.fill(modelId);
+  }
   await button('保存渠道').click();
   await button(channel).waitFor();
   assert.equal(await label('API 密钥').inputValue(), '');
@@ -105,7 +113,23 @@ async function exercise(page, model, fixture) {
   if (fixture.guardDraft) {
     const before = {...model.calls};
     const draft = label('手动输入模型 ID');
+    const clear = page.getByRole('switch',{name:'清除此渠道已存密钥'});
+    await label('API 密钥').fill(key);
+    await clear.click();
+    await main.locator('input[aria-label="API 密钥"]:disabled').waitFor();
+    assert.equal(await label('API 密钥').inputValue(), '');
+    await clear.click();
+    await main.locator('input[aria-label="API 密钥"]:enabled').waitFor();
+    assert.equal(await label('API 密钥').inputValue(), '');
     await draft.fill('unsaved-model');
+    await button(channel).click();
+    assert.equal(await draft.inputValue(), 'unsaved-model');
+    for (const name of ['新建','原有配置']) {
+      await button(name).click();
+      await page.getByText('渠道修改尚未保存',{exact:true}).waitFor();
+      await button('继续编辑').click();
+      assert.equal(await draft.inputValue(), 'unsaved-model');
+    }
     const tryLeave = async () => {
       if (await button('打开导航').isVisible()) await button('打开导航').click();
       await page.getByRole('link', { name: '翻译工作台', exact: true }).click();
@@ -115,6 +139,7 @@ async function exercise(page, model, fixture) {
     await shot('draft');
     await button('继续编辑').click();
     assert.equal(await draft.inputValue(), 'unsaved-model');
+    assert.equal(await page.locator('a[aria-current=page]:visible').innerText(), '模型渠道');
     await tryLeave();
     await button('放弃并离开').click();
     await page.getByRole('heading', {name: '翻译工作台', level: 1, exact: true}).waitFor();
@@ -130,6 +155,9 @@ async function exercise(page, model, fixture) {
     await button('前往设置').click();
     await button('还原这几项').click();
     await button('还原这几项').waitFor({state:'hidden'});
+    // The controlled input synchronises in an effect after the warning unmounts.
+    await page.waitForFunction(value =>
+      document.querySelector('input[aria-label="每秒请求上限"]')?.value === value, original, {timeout:5000});
     assert.equal(await qps.inputValue(), original);
     assert.deepEqual(model.calls, before);
   }
@@ -194,6 +222,32 @@ async function exercise(page, model, fixture) {
   assert.deepEqual({pdf, csv}, {pdf: 2, csv: 1});
   assert.equal(await result.getByText(/未能提取|无法放入原位置/).count(), 0);
   await shot('output');
+  if (fixture.guardDraft) {
+    await page.setViewportSize({width:640,height:480});
+    await go('术语表');
+    await label('搜索术语').waitFor();
+    await shot('glossary-small');
+    await button('切换深色').click();
+    await page.locator('html.dark').waitFor({state:'attached'});
+    await go('设置');
+    const credits = main.getByText('开源与致谢',{exact:true});
+    await credits.scrollIntoViewIfNeeded();
+    await shot('credits-small');
+    await button('切换浅色').click();
+    await page.locator('html.dark').waitFor({state:'detached'});
+    await go('模型渠道');
+    await label('手动输入模型 ID').fill('discard-me');
+    await button('原有配置').click();
+    await button('放弃并切换').click();
+    await main.getByText(/正在编辑「原有配置」/).waitFor();
+    await label('渠道名称').fill('discard-this-name');
+    await button('新建').click();
+    await button('放弃并新建').click();
+    await main.getByText('新建渠道，保存后可在列表中恢复。').waitFor();
+    assert.equal(await label('手动输入模型 ID').inputValue(), '');
+    assert.equal(await label('API 密钥').inputValue(), '');
+    assert.equal(await main.locator('[aria-label="默认渠道"]').count(), 1);
+  }
   return { activeChannel: true, source: source.slice(0, 2), output: output.slice(0, 2),
     pdf, csv, calls: {...model.calls}, mainTokens: 28, termTokens: 28, peakMiB };
 }

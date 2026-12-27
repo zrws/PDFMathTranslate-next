@@ -53,12 +53,14 @@ fn allowed(action: &str, data: &Value, url: &str) -> bool {
             "apiKey" => data["value"] == "fixture-local",
             "qps" => data["value"] == "3" || data["value"] == "5",
             "service" => data["value"] == "OpenAICompatible",
+            "clearChannelKey" => data["value"].is_boolean(),
             "channelName" | "model" | "dual" | "mono" | "autoTerms" => true,
             _ => false,
         },
         "command" => matches!(
             text(&data["name"]),
             "newChannel"
+                | "toggleTheme"
                 | "discoverModels"
                 | "testChannel"
                 | "saveProfile"
@@ -68,7 +70,7 @@ fn allowed(action: &str, data: &Value, url: &str) -> bool {
                 | "submit"
         ),
         "ready" | "cancelPreview" | "preview" | "previewTask" | "selectTask" | "selectFile"
-        | "import" | "discardCredential" | "modelCalls" => true,
+        | "loadGlossary" | "selectChannel" | "import" | "discardCredential" | "modelCalls" => true,
         "window" => data["op"] == "query",
         _ => false,
     }

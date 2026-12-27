@@ -87,6 +87,13 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
     }
   }, [activeId]);
 
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 980px)');
+    const closeWhenWide = () => { if (desktop.matches) setMobileMenuOpen(false); };
+    desktop.addEventListener('change', closeWhenWide);
+    return () => desktop.removeEventListener('change', closeWhenWide);
+  }, []);
+
   // Close mobile menu on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -112,7 +119,8 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
   }, [mobileMenuOpen]);
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, item: NavItem) => {
-    setActiveItem(item.id || item.label);
+    // A controlled navigation may be cancelled by a pending-edit dialog.
+    if (!activeId) setActiveItem(item.id || item.label);
     if (item.onClick) {
       item.onClick(e);
     }
@@ -268,7 +276,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
               transition={motionTransitions.springGentle}
               className="overflow-hidden min-[980px]:hidden pt-3 mt-3 border-t border-border"
             >
-              <div className="flex flex-col gap-1 pb-2">
+              <div className="flex max-h-[calc(100dvh-7rem)] flex-col gap-1 overflow-y-auto overscroll-contain pb-2">
                 {items.map((item) => {
                   const currentId = item.id || item.label;
                   const isCurrent = activeItem === currentId;
@@ -309,12 +317,6 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
                     </a>
                   );
                 })}
-
-                {cta && (
-                  <div className="pt-2 mt-2 border-t border-border flex flex-col">
-                    {cta}
-                  </div>
-                )}
               </div>
             </motion.div>
           )}

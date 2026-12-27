@@ -53,7 +53,7 @@ pub fn initial(home: &Path, release: &Release) -> Value {
         "pages":"","allPages":true,"dual":true,"mono":true,"autoTerms":false,"saveDirectory":"","defaultDirectory":"","taskDirectory":"","useSourceDirectory":false,"defaultToSource":false,"savedToSource":false,
         "source":"en","target":"zh-CN","languages":languages,"targets":rows(&languages)[1..],
         "channels":[],"selectedChannel":null,"activeChannelName":"等待服务","activeModel":"","activeChannelId":"","channelGuides":{},
-        "channelName":"","channelState":"","service":"","services":[],"baseUrl":"","model":"","detectedModels":[],"apiKeyState":"","clearChannelKey":false,"keyReset":0,
+        "channelName":"","channelState":"","channelProbeResult":false,"service":"","services":[],"baseUrl":"","model":"","detectedModels":[],"apiKeyState":"","clearChannelKey":false,"keyReset":0,
         "qps":"4","tiers":choices(&[("eco","节能"),("balanced","均衡（默认）"),("performance","性能")]),"tier":"balanced",
         "autoCheckUpdates":true,"updateState":release.status(),"supportsUpdates":release.can_update(),
         "canDownloadUpdate":false,"canInstallUpdate":false,"dark":false,"reduceMotion":appearance["reduce_motion"]==true,"theme":theme,
@@ -237,6 +237,17 @@ pub fn prefs(s: &mut Value, v: &Value) {
     s["exportDirectory"] = v["download_dir"].clone();
     s["exportToSource"] = json!(source && s["hasSourceDirectory"] == true);
 }
+/// Saving a rate limit or a font must not reset the batch and export paths.
+/// Apply new defaults only if the persisted directory or mode changed.
+pub fn refresh_prefs(s: &mut Value, v: &Value) {
+    let source = v["save_mode"] == "source";
+    if s["defaultDirectory"] != v["download_dir"] || s["savedToSource"] != source {
+        prefs(s, v);
+    } else {
+        s["saveDirectory"] = v["download_dir"].clone();
+        s["defaultToSource"] = json!(source);
+    }
+}
 pub fn assets(s: &mut Value, v: &Value) {
     let total = v["total_bytes"].as_f64().unwrap_or_default();
     let done = v["completed_bytes"].as_f64().unwrap_or_default();
@@ -255,6 +266,46 @@ pub fn discard(s: &mut Value, key: &mut String) {
     s["keyReset"] = json!(s["keyReset"].as_u64().unwrap_or(0) + 1);
     s["detectedModels"] = json!([]);
 }
+fn credential_hint(s: &Value, key: &str) -> &'static str {
+    if s["clearChannelKey"] == true {
+        return "测试不会使用密钥，保存后将清除此渠道的密钥。";
+    }
+    if !key.is_empty() {
+        return "已输入新密钥，保存后生效。";
+    }
+    let Some(profile) =
+        by_id(rows(&s["channels"]), &s["selectedChannel"]).filter(|p| p["apiKeySet"] == true)
+    else {
+        return "此渠道尚未保存密钥";
+    };
+    let origin = |row: &Value| {
+        let url = match text(&row["baseUrl"]) {
+            "" => text(&s["channelGuides"][text(&row["service"])]["defaultUrl"]),
+            url => url,
+        };
+        reqwest::Url::parse(url).ok().map(|url| url.origin())
+    };
+    if s["service"] != profile["service"]
+        || (s["baseUrl"] != profile["baseUrl"]
+            && (origin(s).is_none() || origin(s) != origin(profile)))
+    {
+        return "服务或主机已更改，请重新输入密钥或清除已存密钥。";
+    }
+    "已保存此渠道密钥，留空保留"
+}
+
+fn connection_changed(s: &mut Value, key: &str) {
+    s["apiKeyState"] = json!(credential_hint(s, key));
+    if s["channelProbeResult"] == true {
+        s["channelState"] = json!(
+            if s["channelGuides"][text(&s["service"])]["probe"] == true {
+                "连接配置已更改，请重新测试渠道。"
+            } else {
+                "连接配置已更改。"
+            }
+        );
+    }
+}
 pub fn select(s: &mut Value, key: &mut String, id: &Value) -> Result<()> {
     let p = if id.is_null() {
         json!({"id":null,"name":"新渠道","service":"OpenAICompatible","baseUrl":"","model":"","apiKeySet":false})
@@ -269,11 +320,8 @@ pub fn select(s: &mut Value, key: &mut String, id: &Value) -> Result<()> {
     for field in ["service", "baseUrl", "model"] {
         s[field] = p[field].clone();
     }
-    s["apiKeyState"] = json!(if p["apiKeySet"] == true {
-        "已保存此渠道密钥，留空保留"
-    } else {
-        "此渠道尚未保存密钥"
-    });
+    s["apiKeyState"] = json!(credential_hint(s, key));
+    s["channelProbeResult"] = json!(false);
     s["channelState"] = json!(if id.is_null() {
         "新建渠道，保存后可在列表中恢复。".to_owned()
     } else {
@@ -377,8 +425,13 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
         "输入无效或超出长度限制。"
     );
     if name == "apiKey" {
+        ensure!(
+            s["clearChannelKey"] != true,
+            "请先关闭清除密钥选项，再填写新密钥。"
+        );
         *key = text(v).to_owned();
         s["detectedModels"] = json!([]);
+        connection_changed(s, key);
         return Ok(());
     }
     if s[name] == *v {
@@ -402,10 +455,13 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
             }
             s["detectedModels"] = json!([]);
         }
-        "clearChannelKey" => s["detectedModels"] = json!([]),
+        "clearChannelKey" => discard(s, key),
         _ => {}
     }
     s[name] = v.clone();
+    if matches!(name, "service" | "baseUrl" | "model" | "clearChannelKey") {
+        connection_changed(s, key);
+    }
     if matches!(name, "theme" | "reduceMotion") {
         storage::save(
             &home.join("desktop/appearance.json"),
@@ -419,6 +475,113 @@ pub fn field(s: &mut Value, key: &mut String, home: &Path, name: &str, v: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unrelated_settings_save_preserves_batch_and_export_destinations() {
+        let mut s = json!({"hasSourceDirectory":true});
+        let defaults = json!({"download_dir":"original","save_mode":"source"});
+        prefs(&mut s, &defaults);
+        s["useSourceDirectory"] = json!(false);
+        s["taskDirectory"] = json!("batch");
+        s["exportToSource"] = json!(false);
+        s["exportDirectory"] = json!("export");
+        refresh_prefs(&mut s, &defaults);
+        assert_eq!(s["useSourceDirectory"], false);
+        assert_eq!(destination(&s), "batch");
+        assert_eq!(s["exportToSource"], false);
+        assert_eq!(s["exportDirectory"], "export");
+        refresh_prefs(
+            &mut s,
+            &json!({"download_dir":"original","save_mode":"custom"}),
+        );
+        assert_eq!(s["savedToSource"], false);
+        assert_eq!(destination(&s), "original");
+        refresh_prefs(
+            &mut s,
+            &json!({"download_dir":"different","save_mode":"custom"}),
+        );
+        assert_eq!(destination(&s), "different");
+        assert_eq!(s["exportDirectory"], "different");
+    }
+
+    #[test]
+    fn connection_changes_invalidate_probe_without_losing_the_model_list_on_selection() -> Result<()>
+    {
+        let home = Path::new(".");
+        let mut s = initial(home, &Release::Preview);
+        let mut key = String::new();
+        s["services"] = json!(["OpenAICompatible", "Google"]);
+        s["channelGuides"] = json!({"OpenAICompatible":{"probe":true},"Google":{"probe":false}});
+        select(&mut s, &mut key, &Value::Null)?;
+        let initial_status = s["channelState"].clone();
+        field(&mut s, &mut key, home, "model", &json!("first"))?;
+        assert_eq!(s["channelState"], initial_status);
+        for (name, v) in [
+            ("model", json!("second")),
+            ("apiKey", json!("fake-key")),
+            ("baseUrl", json!("https://example.test/v1")),
+            ("clearChannelKey", json!(true)),
+            ("service", json!("Google")),
+        ] {
+            s["channelProbeResult"] = json!(true);
+            s["channelState"] = json!("stale probe");
+            s["detectedModels"] = json!(["first", "second"]);
+            field(&mut s, &mut key, home, name, &v)?;
+            let status = text(&s["channelState"]);
+            assert!(status.contains("已更改"), "{name}");
+            assert_eq!(status.contains("重新测试"), name != "service");
+            assert_eq!(rows(&s["detectedModels"]).is_empty(), name != "model");
+        }
+        select(&mut s, &mut key, &Value::Null)?;
+        assert_eq!(s["channelProbeResult"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn clearing_a_saved_key_cannot_resurrect_or_overwrite_a_replacement() -> Result<()> {
+        let home = Path::new(".");
+        let mut s = initial(home, &Release::Preview);
+        let mut key = String::new();
+        channels(
+            &mut s,
+            &mut key,
+            &json!({"active_id":"a","profiles":[{
+                "id":"a","name":"demo","service":"OpenAICompatible",
+                "api_key_set":true,"base_url":"https://one.test/v1","model":"m"
+            }]}),
+        )?;
+        let reset = s["keyReset"].clone();
+        field(&mut s, &mut key, home, "apiKey", &json!("fake-key"))?;
+        field(&mut s, &mut key, home, "clearChannelKey", &json!(true))?;
+        assert_ne!(s["keyReset"], reset);
+        assert!(key.is_empty());
+        assert!(field(&mut s, &mut key, home, "apiKey", &json!("late-event")).is_err());
+        assert_eq!(draft(&s, &key)["api_key"], "");
+        assert!(text(&s["apiKeyState"]).contains("清除"));
+        field(&mut s, &mut key, home, "clearChannelKey", &json!(false))?;
+        assert!(draft(&s, &key).get("api_key").is_none());
+        assert!(text(&s["apiKeyState"]).contains("留空保留"));
+        field(
+            &mut s,
+            &mut key,
+            home,
+            "baseUrl",
+            &json!("https://one.test/v2"),
+        )?;
+        assert!(text(&s["apiKeyState"]).contains("留空保留"));
+        field(
+            &mut s,
+            &mut key,
+            home,
+            "baseUrl",
+            &json!("https://two.test/v1"),
+        )?;
+        assert!(text(&s["apiKeyState"]).contains("重新输入"));
+        field(&mut s, &mut key, home, "apiKey", &json!("replacement-key"))?;
+        assert_eq!(draft(&s, &key)["api_key"], "replacement-key");
+        assert!(!s.to_string().contains("replacement-key"));
+        Ok(())
+    }
+
     #[test]
     fn restoring_job_options_never_overwrites_workbench_or_layout_values() {
         let mut s = json!({"tier":"balanced", "qps":"4", "poolSize":"", "primaryFont":"auto",
