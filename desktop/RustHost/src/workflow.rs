@@ -152,10 +152,17 @@ async fn batch() -> Result<()> {
     // Leaving a draft or racing a state patch must not send work using
     // the saved destination or silently delete a newly entered credential.
     let selected = app.state["activeChannelId"].clone();
+    assert!(
+        app.set("clearChannelKey", json!(true))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("请先切换")
+    );
+    assert!(!state::channel_dirty(&app.state, &app.key));
     for (name, value) in [
         ("model", json!("draft-model")),
         ("apiKey", json!("only-in-host")),
-        ("clearChannelKey", json!(true)),
     ] {
         app.set(name, value).await?;
         let leave = app
