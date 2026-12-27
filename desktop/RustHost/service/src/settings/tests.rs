@@ -834,7 +834,7 @@ async fn discovery_and_model_test_use_vendor_protocols_and_bounded_responses() -
         let payload=match parts.uri.path() {
             "/ok/models" if parts.method=="GET" && auth && bytes.is_empty()=>json!({"data":[{"id":"b"},{"id":"a"},{"id":"a"},{"id":KEY},{"id":"\ninvalid"}]}),
             "/ollama/api/tags" if parts.method=="GET"=>json!({"models":[{"name":"llama"}]}),
-            "/ok/chat/completions" if auth && parts.method=="POST" && data["max_tokens"]==16 && data["model"]=="selected" && data["stream"]==false=>json!({"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
+            "/ok/chat/completions" if auth && parts.method=="POST" && data["max_completion_tokens"]==256 && data.get("max_tokens").is_none() && data["model"]=="selected" && data["stream"]==false=>json!({"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
             "/ollama/api/chat" if parts.method=="POST" && data["options"]["num_predict"]==16 && data.get("max_tokens").is_none()=>json!({"message":{"content":"OK"},"prompt_eval_count":7,"eval_count":1}),
             "/qwen/chat/completions" if data["messages"][0]["content"]=="Hello" && data["translation_options"]["target_lang"]=="Chinese"=>json!({"choices":[{"message":{"content":"你好"}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}),
             "/redirect/models"=>return response.status(302).header("Location","/ok/models").body(Body::empty()).unwrap(),
@@ -880,6 +880,134 @@ async fn discovery_and_model_test_use_vendor_protocols_and_bounded_responses() -
         assert!(!err.contains(KEY) && !err.contains(&host));
         assert_eq!(event["status"], "error");
         assert_eq!(event["code"], code);
+    }
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn channel_probes_bypass_system_proxy_for_loopback() -> Result<()> {
+    // Never mutate proxy variables under other, concurrent Tokio tests.
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "settings::tests::discovery_and_model_test_use_vendor_protocols_and_bounded_responses",
+        ])
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn probes_check_credentials_refusals_token_limits_and_quota() -> Result<()> {
+    use axum::{Json, Router, extract::Path as Route, http::StatusCode};
+    use std::sync::{Arc, Mutex};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let host = format!("http://{}", listener.local_addr()?);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let responder = move |Route((mode, _)): Route<(String, String)>, Json(data): Json<Value>| {
+        log.lock().unwrap().push(mode.clone());
+        async move {
+            let mut code = StatusCode::OK;
+            let mut reply = json!({
+                "choices": [{"message": {"content":"OK"}}],
+                "usage": {"prompt_tokens":7, "completion_tokens":4}
+            });
+            match mode.as_str() {
+                "legacy" | "billed" if data.get("max_completion_tokens").is_some() => {
+                    code = StatusCode::BAD_REQUEST;
+                    reply = json!({"error":{
+                        "code":"unsupported_parameter", "param":"max_completion_tokens", "message":KEY
+                    }});
+                    if mode == "billed" {
+                        reply["usage"] = json!({"completion_tokens":2});
+                    }
+                }
+                "legacy"
+                    if data["max_tokens"] == 16 && data.get("max_completion_tokens").is_none() => {}
+                "refusal" => reply["choices"][0]["message"]["refusal"] = json!("No"),
+                "think" => {
+                    reply["choices"][0]["message"]["content"] = json!("<think>hidden</think>");
+                }
+                "ollama" => {
+                    reply = json!({"message":{"content":"partial"},"done":false,
+                        "prompt_eval_count":7,"eval_count":4});
+                }
+                "length" | "content_filter" | "tool_calls" => {
+                    reply["choices"][0]["finish_reason"] = json!(mode);
+                }
+                "quota" => {
+                    code = StatusCode::TOO_MANY_REQUESTS;
+                    reply = json!({"error":{"code":"insufficient_quota","message":KEY}});
+                }
+                "denied" => reply["error"] = json!({"code":"invalid_api_key","message":KEY}),
+                _ => code = StatusCode::BAD_REQUEST,
+            }
+            (code, Json(reply))
+        }
+    };
+    let app = Router::new().route("/{mode}/{*path}", axum::routing::post(responder));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let draft = |mode: &str| {
+        json!({"service":if mode=="ollama" {"Ollama"} else {"OpenAICompatible"},
+        "base_url":format!("{host}/{mode}"),"api_key":KEY,"model":"selected"})
+    };
+    let mut missing = draft("missing");
+    missing["api_key"] = json!("  ");
+    assert!(
+        probe(&missing, false)
+            .await
+            .0
+            .unwrap_err()
+            .to_string()
+            .contains("密钥")
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(probe(&draft("legacy"), false).await.0.is_ok());
+    assert_eq!(*seen.lock().unwrap(), ["legacy", "legacy"]);
+    for mode in [
+        "refusal",
+        "think",
+        "ollama",
+        "length",
+        "content_filter",
+        "tool_calls",
+    ] {
+        let (result, event) = probe(&draft(mode), false).await;
+        assert!(result.is_err(), "{mode}");
+        assert_eq!(event["code"], "invalid_response");
+        assert_eq!(event["input_tokens"], 7);
+        assert_eq!(event["output_tokens"], 4);
+    }
+    for (mode, code) in [
+        ("denied", "http_401"),
+        ("quota", "http_402"),
+        ("billed", "http_400"),
+        ("other", "http_400"),
+    ] {
+        let (result, event) = probe(&draft(mode), false).await;
+        assert!(!result.unwrap_err().to_string().contains(KEY));
+        assert_eq!(event["code"], code);
+        assert_eq!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.as_str() == mode)
+                .count(),
+            1
+        );
     }
     server.abort();
     Ok(())

@@ -38,6 +38,7 @@ use budget::{Budget, Kind};
 use cache::{Cache, digest};
 use local::Program;
 use network::Network;
+pub(crate) use network::{probe_client, probe_reply, rejection_status};
 use reply::{Failure, Reply};
 
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;

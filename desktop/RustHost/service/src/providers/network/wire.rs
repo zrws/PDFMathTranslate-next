@@ -120,6 +120,33 @@ fn choice(data: &Value, xinference: bool) -> Reply {
     Reply::observed(content.and_then(visible), data)
 }
 
+fn ollama_choice(data: &Value) -> Reply {
+    let content = if data["done_reason"] == "length" || data["done"] == false {
+        Err(Failure::Invalid)
+    } else {
+        text(&data["message"]["content"]).and_then(visible)
+    };
+    Reply::observed(content, data)
+}
+
+pub(crate) fn rejection_status(data: &Value) -> Option<u16> {
+    match rejection(data) {
+        Some(Failure::Http(status, _)) => Some(status),
+        _ => None,
+    }
+}
+
+// A probe should never accept a reply the worker would reject or return the
+// provider's text to the UI. Retain billed token counts even on invalid text.
+pub(crate) fn probe_reply(data: &Value, ollama: bool) -> (bool, Option<u64>, Option<u64>) {
+    let reply = if ollama {
+        ollama_choice(data)
+    } else {
+        choice(data, false)
+    };
+    (reply.text.is_ok(), reply.input, reply.output)
+}
+
 impl Input {
     fn messages(&self) -> Vec<Value> {
         let mut result = Vec::with_capacity(2);
@@ -228,12 +255,7 @@ impl Network {
                     "options":{"temperature":0,"num_predict":size},
                 });
                 let data = request(post().json(&body)).await?;
-                let content = if data["done_reason"] == "length" || data["done"] == false {
-                    Err(Failure::Invalid)
-                } else {
-                    text(&data["message"]["content"]).and_then(visible)
-                };
-                Ok(Reply::observed(content, &data))
+                Ok(ollama_choice(&data))
             }
             Protocol::Free {
                 json_mode,

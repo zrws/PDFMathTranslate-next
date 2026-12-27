@@ -16,6 +16,7 @@ use super::language;
 use tokio::sync::OnceCell;
 
 mod wire;
+pub(crate) use wire::{probe_reply, rejection_status};
 
 const FREE_1: &str = "https://api1.pdf2zh-next.com/chatproxy";
 const FREE_2: &str = "https://api2.pdf2zh-next.com/chatproxy";
@@ -158,19 +159,12 @@ fn openai_identity(
     Ok((headers, scope))
 }
 
-fn client(url: &Url, seconds: f64, headers: HeaderMap) -> Result<Client> {
-    let timeout = Duration::try_from_secs_f64(seconds)
-        .ok()
-        .filter(|d| !d.is_zero() && d.as_secs() <= 86_400)
-        .ok_or_else(|| anyhow!("请检查翻译超时设置。"))?;
+fn client_builder(url: &Url, headers: HeaderMap) -> reqwest::ClientBuilder {
     // Authorization headers include service-specific names unknown to
     // reqwest. Never forward a credential or source paragraph on redirects.
     let mut builder = Client::builder()
         .redirect(Policy::none())
-        .default_headers(headers)
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(timeout)
-        .pool_max_idle_per_host(8);
+        .default_headers(headers);
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
     if host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -178,6 +172,24 @@ fn client(url: &Url, seconds: f64, headers: HeaderMap) -> Result<Client> {
         builder = builder.no_proxy();
     }
     builder
+}
+
+// Discovery must not forward local model credentials through a system proxy.
+// Use exactly the same redirect, origin and account restrictions as the worker.
+pub(crate) fn probe_client(service: &str, url: &Url) -> Result<reqwest::ClientBuilder> {
+    let (headers, _) = openai_identity(service, url, |name| std::env::var(name).ok())?;
+    Ok(client_builder(url, headers))
+}
+
+fn client(url: &Url, seconds: f64, headers: HeaderMap) -> Result<Client> {
+    let timeout = Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|d| !d.is_zero() && d.as_secs() <= 86_400)
+        .ok_or_else(|| anyhow!("请检查翻译超时设置。"))?;
+    client_builder(url, headers)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(timeout)
+        .pool_max_idle_per_host(8)
         .build()
         .map_err(|_| anyhow!("无法初始化翻译网络客户端。"))
 }
