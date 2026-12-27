@@ -26,6 +26,14 @@ pub struct Tasks {
 pub fn terminal(row: &Value) -> bool {
     matches!(text(&row["status"]), "done" | "cancelled" | "failed")
 }
+pub(crate) fn cancelling(row: &Value) -> bool {
+    row["status"] == "running" && row["cancelling"] == true && row["saving"] != true
+}
+pub(crate) fn can_cancel(row: &Value) -> bool {
+    matches!(text(&row["status"]), "queued" | "running")
+        && !cancelling(row)
+        && row["saving"] != true
+}
 pub fn by_id<'a>(entries: &'a [Value], id: &Value) -> Option<&'a Value> {
     entries.iter().find(|item| item["id"] == *id)
 }
@@ -67,8 +75,16 @@ fn display(task: &Value) -> Value {
     let opts = &task["options"];
     let status = text(&task["status"]);
     let unsaved = rows(&task["unsaved_kinds"]);
+    let cancelling = cancelling(task);
+    let stage = if cancelling {
+        "正在取消并回收工作进程…"
+    } else {
+        text(&task["stage"])
+    };
     let label = match status {
         "queued" => "等待中",
+        "running" if cancelling => "正在取消",
+        "running" if task["saving"] == true => "保存中",
         "running" => "翻译中",
         "done" if !unsaved.is_empty() && !rows(&task["saved_paths"]).is_empty() => "部分保存",
         "done" if !text(&task["export_error"]).is_empty() => "保存未完成",
@@ -118,7 +134,7 @@ fn display(task: &Value) -> Value {
         "mainTokens":task["token_usage"]["main"]["total"].as_u64(),
         "termTokens":task["token_usage"]["term"]["total"].as_u64(),
         "unplacedLines":task["unplaced_lines"].as_u64().unwrap_or_default(), "glossaryReused":task["glossary_reused"]==true,"glossaryScope":text(&task["glossary_scope"]),
-        "stage":text(&task["stage"]),"error":text(&task["error"]),"progress":task["progress"],"terminal":terminal(task),
+        "stage":stage,"cancelling":cancelling,"error":text(&task["error"]),"progress":task["progress"],"terminal":terminal(task),
         "articleKey":format!("{}|{name}",text(&opts["source_directory"])),"articleTitle":title,
         "createdLabel":short_date(&task["created_at"]),"channelName":opts["channel_name"].as_str().unwrap_or("历史配置"),
         "languages":format!("{} → {}",text(&task["lang_in"]),text(&task["lang_out"])),"kinds":outputs,"savedFiles":saved})
@@ -266,6 +282,16 @@ impl Tasks {
         self.changed.clear();
     }
 
+    pub fn sync_view(&mut self, s: &mut Value) {
+        // A field edit can publish before the next coalesced SSE flush.
+        // Never pair new selection flags with an older row or batch count.
+        if self.reorder || !self.changed.is_empty() {
+            self.refresh(s);
+        } else {
+            self.selection(s);
+        }
+    }
+
     pub fn refresh(&mut self, s: &mut Value) {
         self.refresh_table();
         let (mut active, mut batch, mut done, mut running, mut queued, mut failed) =
@@ -340,7 +366,7 @@ impl Tasks {
             s["exportGlossary"] = select("glossary");
         }
         s["canExport"] = json!(t["status"] == "done" && !export_kinds(s).is_empty());
-        s["canCancel"] = json!(task.is_some() && !terminal(t) && t["saving"] != true);
+        s["canCancel"] = json!(can_cancel(t));
         s["canRetry"] =
             json!(!legacy_web(t) && matches!(text(&t["status"]), "failed" | "cancelled"));
         s["exportDestination"] = if s["exportToSource"] == true {
@@ -391,6 +417,38 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancel_acknowledgement_does_not_hide_a_fast_terminal_event_or_saving() {
+        let mut tasks = Tasks::default();
+        let mut state = json!({"selectedTask":"job"});
+        let running = json!({"id":"job","status":"running","progress":64,"revision":1});
+        tasks.merge(running);
+        tasks.sync_view(&mut state);
+        assert_eq!(state["canCancel"], true);
+        let pending = json!({"id":"job","status":"running","progress":64,
+            "cancelling":true,"stage":"翻译第 3 页","revision":2});
+        tasks.merge(pending.clone());
+        tasks.sync_view(&mut state);
+        assert_eq!(state["canCancel"], false);
+        assert_eq!(tasks.table[0]["statusLabel"], "正在取消");
+        assert_eq!(tasks.table[0]["stage"], "正在取消并回收工作进程…");
+        assert_eq!(tasks.table[0]["progress"], 64);
+        assert!(tasks.active());
+        tasks.merge(json!({"id":"job","status":"cancelled","revision":3}));
+        tasks.merge(pending);
+        tasks.sync_view(&mut state);
+        assert_eq!(tasks.table[0]["statusLabel"], "已取消");
+        assert_eq!(tasks.table[0]["cancelling"], false);
+        assert_eq!(state["canRetry"], true);
+        assert!(!tasks.active());
+
+        state["selectedTask"] = json!("next");
+        tasks.merge(json!({"id":"next","status":"running","saving":true,"progress":99}));
+        tasks.sync_view(&mut state);
+        assert_eq!(tasks.table[0]["statusLabel"], "保存中");
+        assert_eq!(state["canCancel"], false);
+    }
+
     #[test]
     fn glossary_only_save_leaves_pdf_selected_at_the_chosen_destination() {
         let mut tasks = Tasks::default();

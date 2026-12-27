@@ -6,18 +6,48 @@ use std::collections::HashSet;
 use tasks::{by_id, export_kinds};
 
 impl App {
+    // The renderer requests a new page only when the preview identity changes.
+    // A repeated click must not turn the existing request into a null reply.
+    pub(crate) fn select_input(&mut self, id: Value) {
+        if self.state["selectedFile"] != id {
+            self.cancel(false);
+            self.state["selectedFile"] = id;
+        }
+    }
+    fn select_task(&mut self, id: &Value) {
+        if self.state["selectedTask"] != *id {
+            if !self.state["selectedFile"].is_string() {
+                self.cancel(false);
+            }
+            self.state["selectedTask"] = id.clone();
+        }
+    }
     fn remove(&mut self, id: &Value) {
         let files = self.state["files"].as_array_mut().unwrap();
         files.retain(|item| item["id"] != *id);
         if self.state["selectedFile"] == *id {
-            self.cancel(false);
-            self.state["selectedFile"] = self.state["files"][0]["id"].clone();
+            self.select_input(self.state["files"][0]["id"].clone());
         }
     }
     fn accepted(&mut self, task: Value) {
-        self.state["selectedTask"] = task["id"].clone();
+        self.select_task(&task["id"]);
         self.tasks.merge(task);
         self.tasks.refresh(&mut self.state);
+    }
+    async fn cancel_task(&mut self, api: &Api, id: &Value) -> Result<()> {
+        // The progress card may refer to a background task. Keep the user's
+        // preview, selected outputs and custom save destination untouched.
+        let row = by_id(&self.tasks.entries, id).context("此任务已移除。")?;
+        if tasks::cancelling(row) || row["status"] == "cancelled" {
+            return Ok(());
+        }
+        ensure!(tasks::can_cancel(row), "当前任务不支持取消。");
+        let path = format!("api/tasks/{}/cancel", escape(text(id)));
+        let task = api.send(Method::POST, &path, &json!({}), None).await?;
+        ensure!(task["id"] == *id, "取消回执与所选任务不一致，请检查队列。");
+        self.tasks.merge(task);
+        self.tasks.refresh(&mut self.state);
+        Ok(())
     }
     fn synchronized(&mut self, op: &Value, task: Value) {
         if op["Kind"] == "create" {
@@ -242,7 +272,7 @@ impl App {
             }
             self.tasks.batch.insert(text(&task["id"]).to_owned());
             self.remove(&file["id"]);
-            self.state["selectedTask"] = task["id"].clone();
+            self.select_task(&task["id"]);
             self.tasks.merge(task);
             if i % 10 == 9 {
                 self.tasks.refresh(&mut self.state);
@@ -558,9 +588,8 @@ impl App {
                     }
                     "clearFiles" => {
                         self.ensure_import_idle()?;
-                        self.cancel(false);
                         self.state["files"] = json!([]);
-                        self.state["selectedFile"] = Value::Null;
+                        self.select_input(Value::Null);
                     }
                     "saveDirectory" => self.save_dir(&api).await?,
                     "saveSettings" => self.save_settings(&api).await?,
@@ -707,8 +736,7 @@ impl App {
                     self.ensure_import_idle()?;
                     self.remove(ident);
                 } else {
-                    self.cancel(false);
-                    self.state["selectedFile"] = ident.clone();
+                    self.select_input(ident.clone());
                 }
             }
             "loadTaskSource" => {
@@ -726,17 +754,20 @@ impl App {
                     files.is_empty() || self.state["useSourceDirectory"] != true,
                     "旧 Web 任务没有源目录。请先在工作台选择保存目录，再载入原文。"
                 );
-                self.cancel(false);
                 if !exists {
                     self.state["files"].as_array_mut().unwrap().push(json!({
                         "id":row["file_id"],"filename":row["filename"],"pages":row["pages"],
                         "bytes":row["size"],"legacyWeb":true
                     }));
                 }
-                self.state["selectedFile"] = row["file_id"].clone();
+                self.select_input(row["file_id"].clone());
                 self.state["useSourceDirectory"] = json!(false);
                 self.state["notice"] =
                     json!("已载入旧 Web 原文。请核对当前渠道、页码和保存目录，再开始翻译。");
+            }
+            "taskAction" if data["name"] == "cancel" => {
+                let api = self.api()?;
+                self.cancel_task(&api, ident).await?;
             }
             "selectTask" | "previewTask" | "taskAction" => {
                 ensure!(
@@ -744,10 +775,9 @@ impl App {
                     "此任务已移除。"
                 );
                 if action == "previewTask" {
-                    self.cancel(false);
-                    self.state["selectedFile"] = Value::Null;
+                    self.select_input(Value::Null);
                 }
-                self.state["selectedTask"] = ident.clone();
+                self.select_task(ident);
                 self.tasks.selection(&mut self.state);
                 if action == "taskAction" {
                     let api = self.api()?;
@@ -765,9 +795,6 @@ impl App {
                                 .unwrap()
                                 .send(&api, "retry", &path, json!({}))
                                 .await?
-                        }
-                        "cancel" if self.state["canCancel"] == true => {
-                            api.send(Method::POST, &path, &json!({}), None).await?
                         }
                         _ => bail!("当前任务不支持此操作。"),
                     };
@@ -922,5 +949,156 @@ impl App {
             _ => bail!("未知的界面操作。"),
         }
         Ok(Some(Value::Null))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::Frame;
+
+    fn app() -> App {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (tx, _) = tokio::sync::mpsc::channel(4);
+        App::new(root.clone(), root, tx, Output::new(0))
+    }
+
+    fn req(action: &str, data: Value) -> Request {
+        Request {
+            id: 5,
+            action: action.to_owned(),
+            data,
+            files: vec![],
+            preview_stop: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn repeat_selection_preserves_an_in_flight_preview() -> Result<()> {
+        let mut app = app();
+        let pending = |id| Pending {
+            id,
+            handle: tokio::spawn(std::future::pending()),
+        };
+        app.state["files"] = json!([{"id":"a"},{"id":"b"}]);
+        app.tasks.merge(json!({"id":"job","status":"done"}));
+        app.select_input(json!("a"));
+        app.preview = Some(pending(1));
+        app.dispatch(req("selectFile", json!({"id":"a"}))).await?;
+        app.dispatch(req("selectTask", json!({"id":"job"}))).await?;
+        assert_eq!(app.preview.as_ref().unwrap().id, 1);
+        assert!(app.output.take().is_empty());
+        app.dispatch(req("selectFile", json!({"id":"b"}))).await?;
+        assert!(app.preview.is_none());
+        let Some(Frame::Message(reply)) = app.output.take().pop_front() else {
+            panic!("missing cancellation reply")
+        };
+        assert_eq!(reply["id"], 1);
+        assert!(reply["data"].is_null());
+        app.dispatch(req("previewTask", json!({"id":"job"})))
+            .await?;
+        app.preview = Some(pending(2));
+        app.dispatch(req("previewTask", json!({"id":"job"})))
+            .await?;
+        app.remove(&json!("b"));
+        assert_eq!(app.preview.as_ref().unwrap().id, 2);
+        app.dispatch(req("selectFile", json!({"id":"a"}))).await?;
+        assert!(app.preview.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_background_job_keeps_the_preview_and_export_choices() -> Result<()> {
+        use std::io::{BufRead, Read, Write};
+        let mut app = app();
+        app.tasks
+            .merge(json!({"id":"shown","status":"done","outputs":{
+                "dual":"two.pdf", "mono":"one.pdf"
+            }}));
+        app.tasks.merge(json!({"id":"other","status":"queued"}));
+        app.tasks
+            .merge(json!({"id":"busy","status":"running","revision":1}));
+        app.select_task(&json!("shown"));
+        app.tasks.refresh(&mut app.state);
+        app.state["exportDirectory"] = json!("custom");
+        app.state["exportDual"] = json!(false);
+        app.preview = Some(Pending {
+            id: 7,
+            handle: tokio::spawn(std::future::pending()),
+        });
+
+        let offline = Api::fixture(String::new());
+        let busy = json!("busy");
+        assert!(app.cancel_task(&offline, &busy).await.is_err());
+        assert!(tasks::can_cancel(by_id(&app.tasks.entries, &busy).unwrap()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let api = Api::fixture(format!("http://{}/", listener.local_addr()?));
+        let server = std::thread::spawn(move || -> Result<()> {
+            let (stream, _) = listener.accept()?;
+            let mut reader = std::io::BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                ensure!(reader.read_line(&mut headers)? > 0);
+            }
+            ensure!(headers.starts_with("POST /api/tasks/busy/cancel "));
+            let mut body = [0; 2];
+            reader.read_exact(&mut body)?;
+            ensure!(body == *b"{}");
+            let ack =
+                json!({"id":"busy","status":"running","cancelling":true,"revision":2}).to_string();
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ack}",
+                ack.len()
+            )?;
+            Ok(())
+        });
+        app.cancel_task(&api, &busy).await?;
+        server.join().unwrap()?;
+        assert!(tasks::cancelling(by_id(&app.tasks.entries, &busy).unwrap()));
+        // A second click in flight cannot submit another request.
+        app.cancel_task(&offline, &busy).await?;
+        assert_eq!(
+            by_id(&app.tasks.entries, &json!("other")).unwrap()["status"],
+            "queued"
+        );
+        assert_eq!(app.state["selectedTask"], "shown");
+        assert_eq!(app.state["exportDestination"], "custom");
+        assert_eq!(export_kinds(&app.state), vec!["mono"]);
+        assert_eq!(app.preview.as_ref().unwrap().id, 7);
+        app.cancel(false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_edit_before_the_progress_flush_publishes_consistent_rows_and_controls() {
+        let mut app = app();
+        app.connected = true;
+        app.state["selectedTask"] = json!("job");
+        app.tasks
+            .merge(json!({"id":"job","status":"running","revision":1}));
+        app.tasks.refresh(&mut app.state);
+        assert_eq!(app.state["canCancel"], true);
+        app.handle(Message::Event(
+            0,
+            json!({"type":"task.final","event_id":1,"instance_id":"",
+                "data":{"id":"job","status":"done","revision":2,"outputs":{"mono":"result.pdf"}}
+            }),
+        ))
+        .await;
+        assert!(app.dirty);
+        app.handle(Message::Request(req(
+            "field",
+            json!({"field":"dual","value":false}),
+        )))
+        .await;
+        let Some(Frame::State(view)) = app.output.take().pop_front() else {
+            panic!("missing state before acknowledgement")
+        };
+        assert_eq!(view.fields["canCancel"], false);
+        assert_eq!(view.fields["canExport"], true);
+        assert_eq!(view.fields["summary"], "0 项进行中 · 1 项历史");
+        assert_eq!(view.tasks[0]["status"], "done");
+        assert!(!view.busy());
     }
 }

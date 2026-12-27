@@ -258,7 +258,7 @@ impl Store {
                 .filter(|(k, _)| {
                     !matches!(
                         k.as_str(),
-                        "file_path" | "cancel_requested" | "hidden" | "options"
+                        "file_path" | "cancel_requested" | "cancelling" | "hidden" | "options"
                     )
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -273,6 +273,12 @@ impl Store {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         );
+        // The request flag can outlive the worker, including across restart.
+        // Expose a transient state only while the running process is retiring.
+        if task["status"] == "running" && task["cancel_requested"] == true && task["saving"] != true
+        {
+            result["cancelling"] = json!(true);
+        }
         if task["status"] == "done" {
             result["unsaved_kinds"] = json!(unsaved_kinds(task));
         }
@@ -920,21 +926,58 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_appears_only_after_a_committed_request_and_before_settlement() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut store = Store::open(home.path(), home.path())?;
+        let id = add(&mut store, "create:cancel")?;
+        store.update(&id, json!({"status":"running"}), true)?;
+        let request = json!({"cancel_requested":true});
+        let path = home.path().join("config/desktop-state.json");
+        let moved = home.path().join("held.json");
+        fs::rename(&path, &moved)?;
+        fs::create_dir(&path)?;
+        assert!(store.update(&id, request.clone(), true).is_err());
+        assert!(store.snapshot()["tasks"][0].get("cancelling").is_none());
+        fs::remove_dir(&path)?;
+        fs::rename(moved, &path)?;
+
+        let running = Store::public(&store.update(&id, request, true)?);
+        assert_eq!(running["cancelling"], true);
+        assert!(running.get("cancel_requested").is_none());
+        assert_eq!(store.snapshot()["tasks"][0], running);
+        let settled = store.update(&id, json!({"status":"cancelled"}), true)?;
+        assert!(Store::public(&settled).get("cancelling").is_none());
+        assert!(store.snapshot()["tasks"][0].get("cancelling").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn restart_marks_unfinished_work_failed_without_replaying_paid_calls() -> Result<()> {
         let home = tempfile::tempdir()?;
         let mut store = Store::open(home.path(), home.path())?;
         let queued = add(&mut store, "create:new")?;
         let running = add(&mut store, "create:active")?;
+        let cancelling = add(&mut store, "create:retiring")?;
         store.update(&running, json!({"status":"running","progress":37}), true)?;
+        store.update(
+            &cancelling,
+            json!({"status":"running","progress":37,"cancel_requested":true}),
+            true,
+        )?;
         let old_instance = store.instance_id.clone();
         drop(store);
         let store = Store::open(home.path(), home.path())?;
         assert_ne!(store.instance_id, old_instance);
         assert_eq!(store.history(None, 10)?["active"], json!([]));
-        for (key, id, rev) in [("create:new", queued, 2), ("create:active", running, 3)] {
+        for (key, id, rev) in [
+            ("create:new", queued, 2),
+            ("create:active", running, 3),
+            ("create:retiring", cancelling, 3),
+        ] {
             let (_, row) = store.lookup(key).unwrap();
             assert_eq!(row["id"], id);
             assert_eq!(row["status"], "failed");
+            assert!(Store::public(row).get("cancelling").is_none());
             assert_eq!(row["revision"], rev);
             assert!(row["finished_at"].is_number());
         }

@@ -74,8 +74,7 @@ impl App {
             && self.state["selectedFile"] == batch.selection.0
             && self.state["selectedTask"] == batch.selection.1
         {
-            self.cancel(false);
-            self.state["selectedFile"] = last["id"].clone();
+            self.select_input(last["id"].clone());
         }
         let files = self.state["files"].as_array_mut().unwrap();
         files.extend(batch.files);

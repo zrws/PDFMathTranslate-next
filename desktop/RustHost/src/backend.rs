@@ -1,6 +1,6 @@
 use crate::{Message, text};
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, write::EncoderStringWriter};
 use reqwest::{Client, Method, RequestBuilder, Response, multipart, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -331,6 +331,85 @@ async fn dropped_export_response_reuses_same_operation() {
     server.join().unwrap();
 }
 
+// Keep only the data URI and the current network chunk. In particular, avoid
+// retaining a second complete PNG when a scanned page is shown in WebView2.
+const MAX_PREVIEW: usize = 32 * 1024 * 1024;
+const PREVIEW_PREFIX: &str = "data:image/png;base64,";
+async fn preview_image<T: AsRef<[u8]>>(
+    length: Option<u64>,
+    chunks: impl futures_util::Stream<Item = reqwest::Result<T>>,
+) -> Result<String> {
+    use futures_util::TryStreamExt;
+    use std::io::Write;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let hint = length.unwrap_or_default();
+    ensure!(hint <= MAX_PREVIEW as u64, "预览过大");
+    // Reserve once for a size-checked local PNG. Chunked replies start small.
+    let capacity = PREVIEW_PREFIX.len() + 4 * hint.div_ceil(3) as usize;
+    let mut image = String::new();
+    image
+        .try_reserve_exact(capacity)
+        .map_err(|_| anyhow::anyhow!("预览内存不足"))?;
+    image.push_str(PREVIEW_PREFIX);
+    let mut encoder = EncoderStringWriter::from_consumer(image, &STANDARD);
+    let mut chunks = std::pin::pin!(chunks);
+    let mut size = 0;
+    while let Some(chunk) = chunks.try_next().await? {
+        let bytes = chunk.as_ref();
+        ensure!(bytes.len() <= MAX_PREVIEW - size, "预览过大");
+        if size < PNG.len() {
+            let end = PNG.len().min(size + bytes.len());
+            ensure!(bytes.starts_with(&PNG[size..end]), "预览内容无效");
+        }
+        encoder.write_all(bytes)?;
+        size += bytes.len();
+    }
+    ensure!(size >= PNG.len(), "预览内容无效");
+    Ok(encoder.into_inner())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn streamed_preview_validates_split_headers_and_carries_base64_remainders() -> Result<()> {
+    use base64::Engine;
+    use futures_util::stream;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..=255).cycle().take(20_000));
+    for trim in 0..3 {
+        let body = &png[..png.len() - trim];
+        let expected = format!("{PREVIEW_PREFIX}{}", STANDARD.encode(body));
+        for split in [1, 2, 3, 7, 769, 8192] {
+            for length in [None, Some(body.len() as u64)] {
+                let chunks = stream::iter(body.chunks(split).map(Ok));
+                assert_eq!(preview_image(length, chunks).await?, expected);
+            }
+        }
+    }
+    for body in [&png[..7], b"\x89PNG\r\n\x1aXbad"] {
+        let chunks = stream::iter(body.chunks(3).map(Ok));
+        assert!(preview_image(None, chunks).await.is_err());
+    }
+    let oversized = Some(MAX_PREVIEW as u64 + 1);
+    assert_eq!(
+        preview_image(oversized, stream::iter([Ok(&png)]))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "预览过大"
+    );
+    // Chunked responses have no declared length. Reuse one small input block.
+    let over_limit = std::iter::repeat_n(&png, MAX_PREVIEW / png.len() + 1);
+    assert_eq!(
+        preview_image(None, stream::iter(over_limit.map(Ok)))
+            .await
+            .unwrap_err()
+            .to_string(),
+        "预览过大"
+    );
+    Ok(())
+}
+
 impl Api {
     #[cfg(test)]
     pub(crate) fn fixture(base: String) -> Self {
@@ -424,7 +503,7 @@ impl Api {
             .await
     }
     pub async fn preview(&self, path: &str) -> Result<Value> {
-        let mut res = self
+        let res = self
             .request(Method::GET, path)
             .send()
             .await?
@@ -433,16 +512,7 @@ impl Api {
         let pages = number("X-Page-Count").context("页数不可用")?;
         let page = number("X-Page-Index").context("页码不可用")?;
         ensure!(page > 0 && page <= pages, "页码无效");
-        let mut bytes = Vec::new();
-        while let Some(chunk) = res.chunk().await? {
-            ensure!(bytes.len() + chunk.len() <= 32 * 1024 * 1024, "预览过大");
-            bytes.extend_from_slice(&chunk);
-        }
-        ensure!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "预览内容无效");
-        const PREFIX: &str = "data:image/png;base64,";
-        let mut image = String::with_capacity(PREFIX.len() + 4 * bytes.len().div_ceil(3));
-        image.push_str(PREFIX);
-        STANDARD.encode_string(&bytes, &mut image);
+        let image = preview_image(res.content_length(), res.bytes_stream()).await?;
         let mut frame = json!({"page":page,"pages":pages});
         frame["image"] = Value::String(image);
         Ok(frame)

@@ -66,9 +66,15 @@ fn finish_preview(message: &mut Value) {
     }
 }
 
-unsafe fn send_message(view: &ICoreWebView2, mut message: Value) {
+fn message_json(mut message: Value) -> String {
     finish_preview(&mut message);
-    if unsafe { view.PostWebMessageAsJson(&HSTRING::from(message.to_string())) }.is_err() {
+    message.to_string()
+}
+
+unsafe fn send_message(view: &ICoreWebView2, message: Value) {
+    // Release the original image value before allocating WebView2's UTF-16 copy.
+    let payload = HSTRING::from(message_json(message));
+    if unsafe { view.PostWebMessageAsJson(&payload) }.is_err() {
         FRAMES.with_borrow_mut(crate::frames::Frames::reset);
     }
 }
@@ -817,6 +823,12 @@ mod tests {
         let mut ordinary = json!({"type":"reply","id":14,"data":{"success":true}});
         finish_preview(&mut ordinary);
         assert_eq!(ordinary["data"]["success"], true);
+        let error = json!({"type":"reply","id":15,"ok":false,"data":"读取失败\n请重试。"});
+        let encoded = HSTRING::from(message_json(error.clone()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&encoded.to_string()).unwrap(),
+            error
+        );
     }
 
     #[test]

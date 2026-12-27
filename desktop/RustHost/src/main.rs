@@ -146,7 +146,7 @@ impl App {
             self.state["optionsDirty"] = json!(self.saved_options.changed(&self.state));
             self.state["channelDirty"] = json!(state::channel_dirty(&self.state, &self.key));
             self.state["unsavedEdits"] = json!(self.unsaved_edits());
-            self.tasks.selection(&mut self.state);
+            self.tasks.sync_view(&mut self.state);
             self.output.state(&self.state, &self.tasks.table);
         }
     }
