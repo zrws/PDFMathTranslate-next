@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "pdfmath-service"
-version = "2.11.1"
+version = "2.11.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "pdfmathtranslate-host"
-version = "2.11.1"
+version = "2.11.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

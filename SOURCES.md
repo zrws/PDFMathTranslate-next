@@ -14,6 +14,8 @@
 | 渠道与工作台 | 统一连接测试和翻译时的凭据检查，本机地址绕过代理。修改连接配置后使旧测试结果失效，切换渠道时保护未保存的内容 | [渠道请求](https://github.com/zrws/PDFMathTranslate-next/commit/574489a91549e479789c66736e38ea7ec0e7ff18)、[桌面交互](https://github.com/zrws/PDFMathTranslate-next/commit/2f1aae7e337a173b9317fc8a60f2177aa24d2a20) |
 | 队列与交付 | 共享未变动的任务行，增量推送进度。将程序、资源校验、对应源码和许可打包，编写 Windows 联调测试 | [队列更新](https://github.com/zrws/PDFMathTranslate-next/commit/38338fbd044d3c571c20cb5d83aa5b9fa6682f56)、[打包校验](https://github.com/zrws/PDFMathTranslate-next/commit/40a58fa17c42f41b4435765fe91b3d528cc3f1ab)、[联调脚本](tests/native/rust-easyui-scenario.cjs) |
 
+本次 Windows 桌面更新保留顶部导航和双栏工作台，由本项目实现[分区滚动与输入层次](https://github.com/zrws/PDFMathTranslate-next/commit/d9e1b3b7674b562323280cb57901f21f04bcc829)、[预览图像分块处理与取消状态同步](https://github.com/zrws/PDFMathTranslate-next/commit/68c7761ab574e5bfa2d1cf8c0a7b8190e43a642d)、[专注阅读和长列表按需渲染](https://github.com/zrws/PDFMathTranslate-next/commit/2f2b5ef6f865a728cb33842ec5c27863a4bd089b)以及[翻页边界焦点修复](https://github.com/zrws/PDFMathTranslate-next/commit/03fd6214a4cd5c9363e0b924297138d0ee1c93c7)。[桌面交互测试](tests/native/easyui-layout.cjs)覆盖页面布局、键鼠操作、请求延迟、保存与删除确认。
+
 ### 一项可复核的内存改进
 
 我们在桌面任务队列中复用未变化的任务行。测试保留 500 个活动任务和 50 个已完成任务，连续更新同一任务 40 次。在向界面发送进度的场景中，任务表、待发送消息和增量数据的堆内存峰值从 6,199,587 字节降至 4,032,682 字节，下降 **34.95%**。该数字只衡量队列相关分配，未计入 WebView2、网络或 PDF 工作进程。
@@ -35,7 +37,7 @@
 - [组件来源清单](desktop/EasyUi.Web/upstream.json) 记录组件下载地址、上游校验值和本地改动。本项目对中文标签、无障碍名称、窄窗口导航、窗口控制按钮及文件导入方式等进行了适配。
 - 本项目用 React 和 TypeScript 组织[七个工作页面](desktop/EasyUi.Web/src/main.tsx)，包括翻译工作台、文档输出、术语表、任务队列、模型渠道、调用记录和设置。详情见[高级设置](desktop/EasyUi.Web/src/AdvancedSettings.tsx)与[调用记录](desktop/EasyUi.Web/src/CallHistory.tsx)。
 - [Base UI](https://github.com/mui/base-ui) 的 Dialog、Popover、Progress 和 Tooltip 负责专注预览、选模浮层、进度和快捷键提示。[Motion](https://github.com/motiondivision/motion) 驱动界面过渡。[TanStack Virtual](https://github.com/TanStack/virtual) 在批量导入时只挂载可见文件和相邻行。三者采用 MIT 许可，图标使用 [Lucide](https://lucide.dev/license)。
-- 本项目制作了[导入区的纸张图标](desktop/EasyUi.Web/src/components/DocumentMark.tsx)，实现了[批量搜索和键盘导航](desktop/EasyUi.Web/src/PendingDocuments.tsx)、[原译文分别记页与专注预览](desktop/EasyUi.Web/src/DocumentPreview.tsx)，并对接 Windows 的减少动画偏好。Rust 服务确认取消状态，宿主按块处理预览图像。切换阅读模式时复用当前页，切换页面后仅保留阅读位置。
+- 本项目制作了[导入区的纸张图标](desktop/EasyUi.Web/src/components/DocumentMark.tsx)，实现了[批量搜索和键盘导航](desktop/EasyUi.Web/src/PendingDocuments.tsx)、[原译文分别记页与专注预览](desktop/EasyUi.Web/src/DocumentPreview.tsx)，并对接 Windows 的减少动画偏好。Rust 服务确认取消状态，宿主按块处理预览图像。切换阅读模式时复用当前页并恢复阅读位置。保存结果和删除渠道前会核对页面上的任务或渠道编号，删除术语前会核对当前词表版本。
 - 构建时将页面资源嵌入 `PDFMathTranslate.exe`。[Rust 宿主](desktop/RustHost/src) 创建 Win32 窗口，使用 Microsoft WebView2 显示页面。[消息桥](desktop/EasyUi.Web/src/bridge.ts) 将页面操作交给宿主处理。依赖版本由 [package-lock.json](desktop/EasyUi.Web/package-lock.json) 锁定，包内 `licenses` 目录保留 EasyUI 及其他依赖的许可。
 
 ## 翻译流程与兼容性

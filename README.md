@@ -2,11 +2,13 @@
 
 在 Windows 上打开 PDF、选择翻译渠道和语种，即可生成单语译文、左右对照或逐页对照的 PDF。Linux 可用同一套命令行和本地 Web 界面。
 
+**Windows x64 · v2.11.2**　[下载安装版](https://github.com/zrws/PDFMathTranslate-next/releases/download/v2.11.2/PDFMathTranslate-Setup-2.11.2.exe) · [下载便携版](https://github.com/zrws/PDFMathTranslate-next/releases/download/v2.11.2/PDFMathTranslate-2.11.2-windows-x64.zip) · [发行说明与校验值](https://github.com/zrws/PDFMathTranslate-next/releases/tag/v2.11.2)
+
 当前开发分支为 [codex/rust-easyui-desktop](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop)。本次重写从 [800c09e](https://github.com/zrws/PDFMathTranslate-next/commit/800c09e3c4d4e1eb3575c664082d8006030860c6) 开始。该提交仍通过 Python 排版。核对新版时请检查程序的版本输出是否带 `(Rust)`。
 
 ## 我们的贡献
 
-**[zrws / PDFMathTranslate-next](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop) 项目组**在已有的 Rust 窗口和 EasyUI 页面基础上，将文档处理和翻译调度从 Python 迁移到了 Rust。现在，标准 Windows 便携包无需安装 Python，就能完成从导入论文、识别扫描页到排版和保存译文的全过程。
+**[zrws / PDFMathTranslate-next](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop) 项目组**在已有的 Rust 窗口和 EasyUI 页面基础上，将文档处理和翻译调度从 Python 迁移到了 Rust。现在，Windows 安装版和便携版都无需安装 Python，就能完成从导入论文、识别扫描页到排版和保存译文的全过程。
 
 | 我们做了什么 | 对使用者的影响 |
 | --- | --- |
@@ -25,15 +27,15 @@
 
 [来源、版本与修改说明](SOURCES.md) · [项目许可 AGPL-3.0](LICENSE) · [第三方许可与资源](build/RUST_NOTICES.md)
 
-## Windows 预览版的验证范围
+## Windows 版的验证范围
 
-本分支的 Windows x64 程序在 Wine 中用本机模拟 API 测试了渠道配置、探测、术语提取、翻译、预览、保存和调用记录。测试通过 Chromium 加载与 Windows 程序一致的内嵌页面。详见[联调方法](tests/native/rust-easyui.md)。真实 Windows 上的 WebView2 窗口、系统缩放、文件选择器及各服务商在线权限仍需按实际环境核验。
+Windows x64 安装版和便携版的测试覆盖 WebView2 窗口、系统文件选择器、模型探测、短请求测试、术语提取、翻译、保存和原译文预览。测试使用本机模拟的 OpenAI 兼容接口。各服务商的在线权限、限流和译文质量取决于实际账号和模型。详见[桌面联调方法](tests/native/rust-easyui.md)。
 
-已知限制包括密集表格中的型号可能被翻译、表头错位和个别模型在译文中添加多余符号。重要文档请对照原文复核。开发分支提供源码和构建方法，已有正式版下载链接可能仍指向旧版。
+已知限制包括密集表格中的型号可能被翻译、表头错位和个别模型在译文中添加多余符号。重要文档请对照原文复核。
 
 ## 选择下载包
 
-使用本次交付的预览文件。Windows x64 可选 `…-windows-x64-preview.zip` 便携包或 `PDFMathTranslate-Setup-…-rust-preview.exe` 安装程序，Linux x64 选 `…-linux-x64-preview.tar.gz`。核对交付的 SHA-256 后再解压或安装。预览程序不会从正式版更新源升级。随包源码位于 `licenses/source.zip`，仅克隆分支不包含编译好的程序。
+本次仅发布 Windows x64。日常使用可运行安装程序。需要独立存放程序和数据时，请将便携版完整解压到可写目录。两个包都包含版面分析模型、字体、OCR 资源和对应源码 `licenses/source.zip`。GitHub 自动生成的 Source code 压缩包不含编译好的程序。更新清单 `latest.json` 供安装版使用。
 
 **旧版用户请先[备份并选择迁移方式](使用说明.md#从旧版升级)。** 旧 Python 版也有名为 `pdf2zh` 的命令。请在新版程序目录中使用 `.\pdf2zh.exe` 或 `./pdf2zh`，先核对 `--version` 带有 `(Rust)`。使用新版无需安装原来的 Python 包。
 
@@ -41,7 +43,7 @@
 
 **Windows x64**　解压完整便携包到可写目录，保留文件之间的相对位置，双击 `PDFMathTranslate.exe`。需要 Microsoft Edge WebView2 Runtime 123.0.2420.47 或更新版本。缺少运行时时也可用 `.\pdf2zh.exe --gui` 打开本机浏览器界面。未附带 VC 运行库的包还需要 [VC++ x64 运行库](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 
-**Linux x64**　本次附带的构建需要 glibc 2.35 或更新版本、libstdc++、OpenSSL 3 和系统根证书。解压 tar.gz，进入含 `pdf2zh` 的目录，运行 `./pdf2zh --gui --server-port 0`，用浏览器打开终端显示的本机链接。按 Ctrl+C 关闭。
+**Linux x64（自行构建）**　运行环境需要 glibc 2.35 或更新版本、libstdc++、OpenSSL 3 和系统根证书。进入含 `pdf2zh` 的目录，运行 `./pdf2zh --gui --server-port 0`，用浏览器打开终端显示的本机链接。按 Ctrl+C 关闭。
 
 **浏览器界面**　在“设置”里选择服务、模型和凭据，校验所需资源，上传 PDF 并提交翻译。完成后在“文档输出”中下载。详细步骤见 [Web 使用说明](webui/README.md)。
 
@@ -49,7 +51,7 @@
 
 1. 在“模型渠道”里选择服务。使用兼容接口时填写地址、模型名称和密钥。支持连接测试的渠道可先测试再保存。
 2. 准备字体、版面模型和需要的 OCR 模型。带资源的便携包可直接校验本地文件。
-3. 添加一个或多个 PDF，选页码、语种和保存位置。内存紧张时选节能档。
+3. 按 Ctrl+O 或拖入 PDF，选页码、语种和保存位置。文档较多时可以按文件名搜索。搜索只改变显示范围，提交仍包含全部待译文档。内存紧张时选节能档。
 4. 在任务队列中查看进度，完成后进入文档输出。重名文件会另存版本。
 
 **本机排版与翻译服务是两件事。** 字体、版面检测、文字识别和 PDF 写出可在本机运行。使用在线翻译渠道时，待翻译文本和相关上下文会发送至该渠道。选择本地模型并在本地备齐资源后可以离线运行。若另行配置远程排版服务，页面图像也会发给该服务。
