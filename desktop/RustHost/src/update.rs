@@ -271,7 +271,7 @@ mod tests {
             app.handle(Message::Request(crate::Request {
                 id,
                 action: "command".to_owned(),
-                data: json!({"name":"downloadUpdate"}),
+                data: serde_json::json!({"name":"downloadUpdate"}),
                 files: Vec::new(),
                 preview_stop: None,
             }))
