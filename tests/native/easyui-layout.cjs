@@ -173,6 +173,7 @@ const data = {
       window.review = state;
       window.replace = patch=>{Object.assign(state,patch);refresh()};
       window.retries = 0;
+      window.browseCount = 0;
       window.settingsPatch = data => send({type:'patch',data});
       window.changeUpdates = (supportsUpdates) =>
         send({type:'patch',data:{supportsUpdates},changedTasks:[]});
@@ -183,6 +184,7 @@ const data = {
         addEventListener: (_, f) => clients.push(f),
         postMessage({ id, action, data }) {
           if (action === 'ready') return refresh();
+          if (action === 'browsePdf') window.browseCount++;
           let value = { success: true };
           if(action==='taskAction'&&data.name==='retry'){
             window.retries++;
@@ -291,6 +293,63 @@ const data = {
       await p.waitForTimeout(350);
     };
     const button = (name) => p.getByRole('button', { name, exact: true });
+    // The Windows title bar and submit control must stay available while
+    // users scroll the PDF or expand the translation options.
+    await p.setViewportSize({width:972,height:620});
+    await p.getByRole('button',{name:/页码与输出/}).click();
+    await p.getByRole('switch',{name:'提取术语'}).waitFor();
+    await p.waitForTimeout(480);
+    const panes=p.locator('[data-workspace-panes] > div').first();
+    const optionsPane=p.locator('#translation-options');
+    const submit=button('开始翻译');
+    const submitBox=await submit.boundingBox();
+    await optionsPane.evaluate(el=>el.scrollTop=el.scrollHeight);
+    assert(await optionsPane.evaluate(el=>el.scrollTop>0));
+    assert.equal(await panes.evaluate(el=>el.scrollTop),0);
+    const optionsTop=await optionsPane.evaluate(el=>el.scrollTop);
+    await panes.evaluate(el=>el.scrollTop=el.scrollHeight);
+    assert(await panes.evaluate(el=>el.scrollTop>0));
+    assert.equal(await optionsPane.evaluate(el=>el.scrollTop),optionsTop);
+    assert.deepEqual(await submit.boundingBox(),submitBox);
+    await button('打开导航').click();
+    await p.waitForFunction(()=>document.querySelector('[data-page-scroll]')?.inert);
+    await p.keyboard.press('Control+o');
+    assert.equal(await p.evaluate(()=>window.browseCount),0);
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(()=>!document.querySelector('[data-page-scroll]').inert);
+    assert(await button('打开导航').evaluate(el=>document.activeElement===el));
+    await p.keyboard.press('Control+o');
+    assert.equal(await p.evaluate(()=>window.browseCount),1);
+    await goto('模型渠道');
+    await p.locator('[data-page-scroll]').evaluate(el=>el.scrollTop=el.scrollHeight);
+    await p.waitForTimeout(220);
+    const pinned=await button('保存渠道').boundingBox();
+    const navBox=await p.locator('nav').boundingBox();
+    assert(pinned.y>=navBox.y+navBox.height && pinned.y+pinned.height<=620,'channel save obscured');
+    assert(await button('保存渠道').evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),'channel save is behind a different layer');
+    await p.screenshot({path:path.join(dest,'channel-footer.png')});
+    await goto('任务队列');
+    const pickerButton=button('选择显示列');
+    await pickerButton.click();
+    const picker=p.getByRole('dialog',{name:/显示列/});
+    await picker.waitFor();
+    const boxes=picker.getByRole('checkbox');
+    for(let i=0;i<await boxes.count()-1;i++)await boxes.nth(i).uncheck();
+    assert(await boxes.last().isDisabled());
+    assert(await boxes.last().isChecked());
+    await p.screenshot({path:path.join(dest,'column-picker.png')});
+    await p.keyboard.press('Escape');
+    await picker.waitFor({state:'hidden'});
+    await p.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='选择显示列');
+    await pickerButton.click();
+    await picker.waitFor();
+    await p.locator('h1').click();
+    await picker.waitFor({state:'hidden'});
+    await p.reload();
+    await p.locator('h1').waitFor();
     const results = [];
     // Guard unsaved credentials and advanced edits. Reload after this scenario
     // so no simulated capabilities or draft state leak into the viewport tests.
@@ -317,6 +376,11 @@ const data = {
       await button('配置提词引擎').click();
       const advanced = p.getByRole('dialog',{name:'高级翻译设置',exact:true});
       const termModel = advanced.locator('[name="term_model"]');
+      await p.keyboard.press('Control+o');
+      assert.equal(await p.evaluate(()=>window.browseCount),0);
+      await advanced.waitFor();
+      await p.keyboard.press('Control+o');
+      assert.equal(await p.evaluate(()=>window.browseCount),0);
       await termModel.fill('draft-model');
       await p.waitForFunction(()=>window.advancedDirty===true);
       await advanced.locator('[name="term_service"]').selectOption('');
@@ -434,7 +498,7 @@ const data = {
                 (el) => el.getBoundingClientRect().top < innerHeight && el === document.activeElement,
               ),
           );
-          await p.locator('[data-motion]').evaluate((el) => el.scrollTo(0, 0));
+          await p.locator('[data-page-scroll]').evaluate((el) => el.scrollTo(0, 0));
         }
         if (index === 5) {
           await button('查看调用').click();

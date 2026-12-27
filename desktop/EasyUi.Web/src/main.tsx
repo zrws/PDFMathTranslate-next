@@ -280,6 +280,18 @@ function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:strin
   const systemReduced=useReducedMotion();
   const destination=state.workSaveDestination || state.taskDirectory || state.defaultDirectory || state.saveDirectory;
   const [termSettings,setTermSettings]=useState(false);
+  useEffect(()=>{
+    const browse=(event:KeyboardEvent)=>{
+      if(!event.ctrlKey || event.key.toLowerCase()!=='o')return;
+      event.preventDefault();
+      // Guard the lazy-loading interval as well as the mounted dialog.
+      if(event.repeat || !state.ready || state.importBusy || termSettings)return;
+      if(document.querySelector('[role="dialog"],dialog[open],[data-page-scroll][inert]'))return;
+      invoke('browsePdf');
+    };
+    window.addEventListener('keydown',browse);
+    return ()=>window.removeEventListener('keydown',browse);
+  },[state.ready,state.importBusy,termSettings]);
   const canExtract=state.canExtractTerms!==false;
   const formats=[state.dual && '双语对照', state.mono && '仅译文', state.autoTerms && (canExtract?'术语表':'提词需独立引擎')].filter(Boolean).join('、');
   const options=[
@@ -319,7 +331,7 @@ function Workbench({state,task,go,memory}:{state:State;task?:Task;go:(page:strin
        <p className={quiet+' break-all'}>{state.useSourceDirectory?'每份译文直接保存在源文件旁。':'本批自动保存到 '+destination+'，按文章建文件夹。'}</p>
      </div>},
   ];
-  return <div className="grid min-w-0 grid-cols-1 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
+  return <div data-workspace-panes="" className="grid min-w-0 grid-cols-1 items-start gap-5 lg:gap-7 min-[900px]:grid-cols-[minmax(0,1fr)_18rem] min-[1150px]:grid-cols-[minmax(0,1fr)_20rem]">
     <div className="contents min-[900px]:grid min-[900px]:min-w-0 min-[900px]:grid-cols-[minmax(0,1fr)] min-[900px]:gap-5">
       <section aria-label="文件导入" className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
         <SpotlightCard data-component="SpotlightCard" {...(state.reduceMotion||systemReduced?{onMouseMove:()=>{}}:{})} className={hasDocument?'rounded-2xl p-2 shadow-sm':'rounded-3xl border-white/70 bg-white/80 p-3 shadow-sm dark:border-white/10 dark:bg-slate-900/80 sm:p-4'}>
@@ -589,7 +601,7 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
     </aside>
     <div className="grid min-w-0 grid-cols-1 gap-3" key={state.selectedChannel??'draft'}
       onChangeCapture={()=>setConnectionVersion(n=>n+1)}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky top-0 z-10 -my-2 flex flex-wrap items-center justify-between gap-3 bg-surface py-2">
         <h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>
         <div className="flex flex-wrap items-center gap-2">
           {state.host==='rust'&&<AsyncAction name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={!state.ready||invalidModel}/>}
@@ -625,7 +637,7 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
       {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID"/>}
       {isQwenMt&&<p role="status" className={invalidModel?'text-sm font-medium text-red-700 dark:text-red-300':quiet}>请选择模型 ID 中包含 qwen-mt 的翻译模型，例如 qwen-mt-plus。</p>}
       {state.service==='CLITranslator'&&<p className={quiet}>请先在本机配置文件中设置翻译命令 clitranslator_command。</p>}
-      <div className="flex flex-wrap gap-2" key={connectionVersion}>{guide?.probe&&<><AsyncAction onError={failed} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction onError={failed} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||invalidModel||removingRequiredKey||!state.model.trim()}/></>}</div>
+      <div data-probe-actions="" className="flex flex-wrap gap-2" key={connectionVersion}>{guide?.probe&&<><AsyncAction onError={failed} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction onError={failed} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||invalidModel||removingRequiredKey||!state.model.trim()}/></>}</div>
       {(state.channelProbeResult||probeError)&&<p role="status" className={quiet}>{probeError||state.channelState}</p>}
       {!guide?.probe&&<p className={quiet}>此引擎沿用自身的翻译接口，完成翻译后可查看调用记录。</p>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><span className={quiet}>星标渠道用于新任务，已提交的任务沿用原配置。</span><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
@@ -796,15 +808,11 @@ function App() {
   useEffect(()=>{connect(setState);const listener=(event:Event)=>setError((event as CustomEvent<string>).detail);window.addEventListener('desktop-error',listener);return()=>window.removeEventListener('desktop-error',listener);},[]);
   useEffect(()=>{if(state?.importBusy)setError('');},[state?.importBusy]);
   useEffect(()=>{document.documentElement.classList.toggle('dark',Boolean(state?.dark));},[state?.dark]);
-  useEffect(()=>{
-    const select=(event:KeyboardEvent)=>{if(event.ctrlKey&&event.key.toLowerCase()==='o'&&page==='workbench'){event.preventDefault();if(state?.ready&&!state.importBusy&&!event.repeat)invoke('browsePdf');}};
-    window.addEventListener('keydown',select);return()=>window.removeEventListener('keydown',select);
-  },[page,state?.ready,state?.importBusy]);
   const [leavePage,setLeavePage]=useState<ChannelExit|null>(null);
   const leaving=useRef(false);
   const [discardBusy,setDiscardBusy]=useState(false);
   const navigate=(next:string)=>{
-    document.querySelector('[data-motion]')?.scrollTo(0,0);
+    document.querySelector('[data-page-scroll]')?.scrollTo(0,0);
     if(next!==page)setDismissedNotice(state?.notice??'');
     setCallTask(undefined);
     setPage(next);setError('');
@@ -814,7 +822,7 @@ function App() {
     if(id===null)await command('newChannel');
     else await call('selectChannel',{id});
     setError('');
-    document.querySelector('[data-motion]')?.scrollTo(0,0);
+    document.querySelector('[data-page-scroll]')?.scrollTo(0,0);
   };
   const leaveChannels=async(next:ChannelExit,confirmed:boolean)=>{
     if(leaving.current)return;
@@ -850,7 +858,7 @@ function App() {
   const showNotice=state.notice && !(task?.terminal && /^已加入 \d+ 份任务/.test(state.notice)) && state.notice!==dismissedNotice && state.notice!=='导入 PDF，确认语言和保存目录后开始翻译。' && !/^本次导入 .*份，失败 0 份；/.test(state.notice);
   const reduced=state.reduceMotion||Boolean(systemReducedMotion);
   const links=navigation.map(item=>({...item,href:'#'+item.id,onClick:(e:React.MouseEvent)=>{e.preventDefault();go(item.id);}}));
-  return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="h-dvh overflow-y-auto bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
+  return <MotionConfig reducedMotion={reduced?'always':'user'}><div data-motion={reduced?'reduced':'standard'} className="flex h-dvh flex-col overflow-hidden bg-linear-to-br from-sky-100 via-slate-50 to-white font-sans text-text-primary dark:from-slate-900 dark:via-zinc-950 dark:to-zinc-950">
     {leavePage&&<Suspense fallback={null}>
       <SettleModal open title="渠道修改尚未保存" size="sm" hideCloseButton closeOnBackdrop={false}
         description="继续操作会放弃本次渠道修改，包括尚未保存的密钥。新任务将继续使用已保存的默认渠道。"
@@ -861,14 +869,15 @@ function App() {
         </>}/>
     </Suspense>}
     {state.host==='rust'&&!maximized&&<ResizeEdges/>}
-    <GlassNavbar className={state.host==='rust'?'[app-region:drag] [&_a]:[app-region:no-drag] [&_button]:[app-region:no-drag]':undefined}
+    <GlassNavbar sticky={false} className={`relative h-[78px] shrink-0 ${state.host==='rust'?'[app-region:drag] [&_a]:[app-region:no-drag] [&_button]:[app-region:no-drag]':''}`}
       activeId={page} items={links} brandHref="#workbench" onBrandClick={e=>{e.preventDefault();go('workbench');}}
       brand={<span className="flex items-center gap-2.5"><img src={appMark} alt="" width={28} height={28} className="shrink-0"/><span className="hidden font-semibold tracking-tight xl:inline">PDFMathTranslate</span></span>}
       cta={<div className="flex shrink-0 items-center gap-1.5">
         <Button variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>
         {state.host==='rust'&&<WindowControls maximized={maximized}/>}
       </div>}/>
-    <main key={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
+    <div data-page-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+    <main key={page} data-page={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
       <header className="flex flex-wrap items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
         <h1 className="shrink-0 text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
         {page==='workbench'&&<div className="flex flex-wrap justify-end gap-2">
@@ -918,6 +927,7 @@ function App() {
         </Suspense>
       </motion.div>
     </main>
+    </div>
   </div></MotionConfig>;
 }
 

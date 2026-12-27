@@ -106,18 +106,18 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  // The desktop workspace owns scrolling, including when the body is fixed.
+  // Keep keyboard focus and pointer clicks out of the workspace behind the menu.
   useEffect(() => {
     if (!mobileMenuOpen) return;
-    const container = navRef.current?.closest<HTMLElement>('[data-motion]') ?? document.body;
-    const previous = container.style.overflowY;
-    container.style.overflowY = 'hidden';
+    const page = navRef.current?.closest('[data-motion]')?.querySelector<HTMLElement>('[data-page-scroll]');
+    const wasInert = page?.inert;
+    if (page) page.inert = true;
     const outside = (e: PointerEvent) => {
       if (e.target instanceof Node && !navRef.current?.contains(e.target)) setMobileMenuOpen(false);
     };
     document.addEventListener('pointerdown', outside);
     return () => {
-      container.style.overflowY = previous;
+      if (page) page.inert = !!wasInert;
       document.removeEventListener('pointerdown', outside);
     };
   }, [mobileMenuOpen]);
@@ -276,7 +276,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
             <motion.div
               initial={{ opacity: 0, y: -8, height: 0 }}
               animate={{ opacity: 1, y: 0, height: 'auto' }}
-              exit={{ opacity: 0, y: -8, height: 0 }}
+              exit={{ opacity: 0, y: -8, height: 0, transition: { duration: 0.15 } }}
               transition={motionTransitions.springGentle}
               className="overflow-hidden min-[980px]:hidden pt-3 mt-3 border-t border-border"
             >

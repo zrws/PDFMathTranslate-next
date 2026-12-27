@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, createContext, useContext } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { Popover } from '@base-ui/react/popover';
 import {
   ChevronDown,
   ChevronUp,
@@ -137,7 +138,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
     setViewMode,
   } = useDataTable();
 
-  const [isColumnPickerOpen, setIsColumnPickerOpen] = useState(false);
+  const visibleCount = columns.filter(col => !hiddenColumnIds.has(col.id)).length;
   const selectedCount = selectedRowIds.size;
   const shouldReduceMotion = useReducedMotion();
 
@@ -175,6 +176,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
             {searchTerm && (
               <button
                 type="button"
+                aria-label="清空表格搜索"
                 onClick={() => setSearchTerm('')}
                 className="absolute right-2 sm:right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
               >
@@ -196,46 +198,45 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
           </motion.button>
 
           {/* Column Visibility Menu */}
-          <div className="relative shrink-0">
-            <motion.button
-              type="button"
-              whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
-              onClick={() => setIsColumnPickerOpen(!isColumnPickerOpen)}
+          <Popover.Root>
+            <Popover.Trigger
+              render={<motion.button whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }} />}
               className="p-1.5 sm:p-2 rounded-lg border border-border/60 bg-surface-raised/20 text-muted-foreground hover:text-foreground hover:border-border transition-colors cursor-pointer"
               title="选择显示列"
               aria-label="选择显示列"
-              aria-expanded={isColumnPickerOpen}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-            </motion.button>
-
-            {isColumnPickerOpen && (
-              <div className="absolute right-0 top-full mt-2 w-48 max-h-60 overflow-y-auto rounded-xl border border-border/70 bg-surface p-2 shadow-elevated z-30 font-sans">
-                <div className="text-xs font-medium text-muted-foreground px-2 py-1">
-                  显示列
-                </div>
-                <div className="divide-y divide-border/40">
-                  {columns.map((col) => {
-                    const isVisible = !hiddenColumnIds.has(col.id);
-                    return (
-                      <label
-                        key={col.id}
-                        className="flex items-center gap-2 px-2 py-1.5 text-xs text-foreground/80 hover:text-foreground hover:bg-surface-hover/50 rounded-md cursor-pointer select-none font-normal"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isVisible}
-                          onChange={() => toggleColumnVisibility(col.id)}
-                          className="rounded border-border accent-foreground cursor-pointer"
-                        />
-                        <span className="truncate">{col.header}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Positioner align="end" sideOffset={8} className="z-[55]">
+                <Popover.Popup className="w-48 max-h-[min(15rem,var(--available-height))] overflow-y-auto rounded-xl border border-border/70 bg-surface p-2 shadow-elevated font-sans">
+                  <Popover.Title className="text-xs font-medium text-muted-foreground px-2 py-1">
+                    显示列{visibleCount === 1 && ' · 至少保留一列'}
+                  </Popover.Title>
+                  <div className="divide-y divide-border/40">
+                    {columns.map((col) => {
+                      const isVisible = !hiddenColumnIds.has(col.id);
+                      return (
+                        <label
+                          key={col.id}
+                          className="flex items-center gap-2 px-2 py-1.5 text-xs text-foreground/80 hover:text-foreground hover:bg-surface-hover/50 rounded-md cursor-pointer select-none font-normal"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isVisible}
+                            disabled={isVisible && visibleCount === 1}
+                            onChange={() => toggleColumnVisibility(col.id)}
+                            className="rounded border-border accent-foreground cursor-pointer"
+                          />
+                          <span className="truncate">{col.header}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
       </div>
 

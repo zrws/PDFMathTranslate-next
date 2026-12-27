@@ -2,3 +2,46 @@
 @import "./tokens.css";
 @config "../../tailwind.config.js";
 @custom-variant dark (&:is(.dark *));
+
+/* Preserve the floating navigation's resting geometry, with the scrollport below it. */
+[data-page-scroll]:has(main[data-page="channels"]) {scroll-padding-top: 7rem}
+[data-probe-actions] .text-emerald-400 {color: #047857}
+[data-probe-actions] .text-rose-400 {color: #be123c}
+.dark [data-probe-actions] .text-emerald-400 {color: #6ee7b7}
+.dark [data-probe-actions] .text-rose-400 {color: #fda4af}
+
+/* Keep the original two cards in place. Expanding options must not move the PDF. */
+@media (min-width: 900px) {
+  main[data-page="workbench"] {
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+    padding-bottom: 0;
+  }
+  main[data-page="workbench"] > header {flex: none}
+  main[data-page="workbench"] > div {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  main[data-page="workbench"] > div > :not([data-workspace-panes]) {flex: none}
+  [data-workspace-panes] {
+    flex: 1;
+    min-height: 15rem;
+    grid-template-rows: minmax(0, 1fr);
+    padding-bottom: 1rem;
+  }
+  [data-workspace-panes] > * {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 12px;
+  }
+  [data-workspace-panes] > :first-child {
+    /* Leave room for the existing card shadows inside the scroll clip. */
+    margin: -6px;
+    padding: 6px;
+    max-height: calc(100% + 12px);
+  }
+}

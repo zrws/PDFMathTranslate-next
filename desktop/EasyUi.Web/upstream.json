@@ -157,8 +157,8 @@
     {
       "sha256": "E1700253468444393BF2DC2CF5CA72121FBE36D224174D14958F34668A2C74FA",
       "path": "src/components/ui/AdvancedDataTable.tsx",
-      "patched_sha256": "1187F4BFEB02873EF88717007270EE1443C96CDC6ADE25E3A862AB7EA8131542",
-      "adaptation": "Chinese controls and pagination. Default to cards below 900px, preserve explicit view until the breakpoint changes and hide selection when bulk actions are unavailable. Reset pagination on search and clamp the page when the result set shrinks."
+      "patched_sha256": "D68B3519A74A3562822ECF1D7A14F6A7358E79AF4BBD1523F1AEFE8D20786903",
+      "adaptation": "Chinese controls and pagination. Default to cards below 900px, preserve explicit view until the breakpoint changes and hide selection when bulk actions are unavailable. Reset pagination on search and clamp the page when the result set shrinks. Use a keyboard-accessible popover outside the table clip, preserve at least one visible column and name the clear-search button."
     },
     {
       "sha256": "A77CD155D44D75D6062BF43160D1BAA355C665045E094C2B61FBDA705B89B2F6",
@@ -245,8 +245,8 @@
     {
       "path": "src/components/ui/GlassNavbar.tsx",
       "sha256": "95B3569F54926DC501460741AA6199FFE241B64FC58459C7F1C3D2FCA2008766",
-      "patched_sha256": "F0897BBA5C9E8D1D58D49A268F27809A574CF3B06FFD9E856BE5E38AED34F076",
-      "adaptation": "Chinese accessible navigation, guarded local brand action, focus restoration and theme-aware floating material. Retain the active page when navigation is cancelled. Below 980px use a scrollable menu with a single set of window controls and close the menu on widening. Lock the workspace scroll area while the compact menu is open and dismiss on outside click."
+      "patched_sha256": "E417E6F2FA93FDBF722989D2C81C0A67EFD70820BD010905D0FAAAF412AB4A9A",
+      "adaptation": "Chinese accessible navigation, guarded brand shortcut, focus restoration and theme-aware floating material. Keep the current tab if navigation is cancelled. Below 980px show a scrollable menu with one set of window controls, isolate the workspace while open and dismiss on Escape, outside click or widening the window."
     },
     {
       "path": "src/components/ui/SpotlightCard.tsx",
