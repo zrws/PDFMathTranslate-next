@@ -10,7 +10,7 @@ import { Input } from './components/ui/Form';
 import { StretchSwitch } from './components/ui/StretchSwitch';
 import { Alert } from './components/ui/alert';
 
-type Position = { page: number; pages?: number };
+type Position = { page: number; pages?: number; progress?: number };
 export type PreviewSelection = {
   identity: string;
   original: Position;
@@ -79,12 +79,36 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
   const current = frame?.page ?? page;
 
   useLayoutEffect(() => {
-    const last = { ...positions.current, output: translated, fitWidth, [version]: { page: current, pages } };
+    const previous = positions.current[version];
+    const progress = previous.page === current ? previous.progress : undefined;
+    const last = { ...positions.current, output: translated, fitWidth, [version]: { page: current, pages, progress } };
     positions.current = last;
     if (identity) memory.current = last;
   }, [version, identity, current, pages, translated, fitWidth, memory]);
   useEffect(() => { setPageInput(String(current)); }, [version, current]);
-  useLayoutEffect(() => { viewport.current?.scrollTo(0, 0); }, [version, page, fitWidth]);
+
+  // Inline and focused views have different page sizes. Keep a fraction of
+  // the scroll range per PDF, without retaining another image or DOM node.
+  function rememberScroll() {
+    const surface = viewport.current;
+    if (!surface || !fitWidth || !frame) return;
+    const range = surface.scrollHeight - surface.clientHeight;
+    if (range > 0) positions.current[version].progress = surface.scrollTop / range;
+  }
+  function restoreScroll() {
+    const surface = viewport.current;
+    if (!surface || !frame) return;
+    const progress = fitWidth ? positions.current[version].progress ?? 0 : 0;
+    surface.scrollTop = progress * (surface.scrollHeight - surface.clientHeight);
+  }
+  // A fit change reuses the image. A new image can finish decoding later.
+  useLayoutEffect(restoreScroll, [fitWidth, expanded, frame, version]);
+
+  function toggleExpanded(open: boolean) {
+    // Escape can close the portal before Chromium delivers the last scroll.
+    rememberScroll();
+    setExpanded(open);
+  }
 
   useEffect(() => {
     setFrame(null);
@@ -131,6 +155,7 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
     setPage(next);
   }
   function toggleOutput(next: boolean) {
+    rememberScroll();
     setFrame(null);
     setFailed(false);
     setPage(positions.current[next ? 'translation' : 'original'].page);
@@ -156,28 +181,29 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
         {canCompare && !missingOriginal &&
           <StretchSwitch className="mr-2 gap-2" checked={translated} onChange={toggleOutput} label="译文"/>}
         <ActionHint label={fitLabel}>
-          <Button size="icon" variant="ghost" className="size-9" aria-label={fitLabel} onClick={() => setFitWidth(!fitWidth)}>
+          <Button size="icon" variant="ghost" className="size-9" aria-label={fitLabel} onClick={() => { rememberScroll(); setFitWidth(!fitWidth); }}>
             {fitWidth ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}
           </Button>
         </ActionHint>
         {expanded
           ? <ActionHint label="退出专注预览" shortcut="Esc">
-              <Button size="icon" variant="secondary" className="size-9" aria-label="退出专注预览" onClick={() => setExpanded(false)}>
+              <Button size="icon" variant="secondary" className="size-9" aria-label="退出专注预览" onClick={() => toggleExpanded(false)}>
                 <X size={17}/>
               </Button>
             </ActionHint>
           : <ActionHint label="专注预览">
               <Button ref={expandButton} size="icon" variant="ghost" className="size-9" aria-label="专注预览"
-                aria-haspopup="dialog" onClick={() => setExpanded(true)}><Expand size={16}/></Button>
+                aria-haspopup="dialog" onClick={() => toggleExpanded(true)}><Expand size={16}/></Button>
             </ActionHint>}
       </div>
     </div>
     <div ref={viewport} role="group" tabIndex={0} aria-busy={loading}
       aria-label={translated ? '译文页面' : '原文页面'} aria-keyshortcuts="ArrowLeft ArrowRight"
+      onScroll={rememberScroll}
       className="reading-surface" data-wide={!!(fitWidth && frame && !failed)}>
       {frame && !failed
         ? <img key={version + current} src={frame.image} alt={'PDF 第 ' + current + ' 页'}
-            draggable={false} onError={() => {setFrame(null); setFailed(true);}}/>
+            draggable={false} onLoad={restoreScroll} onError={() => {setFrame(null); setFailed(true);}}/>
         : failed
           ? <Alert tone="warning" action={<Button size="sm" variant="secondary" onClick={() => {
               focusPage();
@@ -225,7 +251,7 @@ export default function DocumentPreview({ state, task, memory, requested, onFocu
   return <Tooltip.Provider delay={420} closeDelay={50}>
   <section className="workspace-card reader-card" aria-label="文档预览">
     {!expanded && reader}
-    <Dialog.Root open={expanded} onOpenChange={setExpanded}>
+    <Dialog.Root open={expanded} onOpenChange={toggleExpanded}>
       <Dialog.Portal>
         <Dialog.Backdrop className="reader-backdrop"/>
         <Dialog.Popup className="reader-dialog" aria-label="专注预览" initialFocus={viewport} finalFocus={expandButton}>

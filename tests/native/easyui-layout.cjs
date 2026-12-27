@@ -743,6 +743,15 @@ const data = {
     await p.screenshot({path:path.join(dest,'partial.png')});
     await goto('设置');
     const qps=p.getByLabel('每秒请求上限');
+    for (const limit of [qps,p.getByLabel('翻译并发上限')]) {
+      await limit.fill('000000019');
+      await limit.blur();
+      assert.equal(await limit.inputValue(),'000000019');
+      assert.equal(await limit.getAttribute('aria-invalid'),'true');
+      assert(await button('保存设置').isDisabled(),'cannot save an older value after a rejected paste');
+      await limit.fill('2');
+      assert(await button('保存设置').isEnabled());
+    }
     await qps.fill('0');
     await button('保存设置').click();
     await p.locator('#issue-qps').waitFor();
@@ -755,6 +764,9 @@ const data = {
     assert.equal(await p.getByText(/QPS 需为/).count(),0);
     console.log('Search, history, preview recovery, retry, partial save and validation passed.');
     await require('./easyui-interactions.cjs')(p,goto,button);
+    await require('./easyui-safety.cjs')(p,goto,button);
+    await require('./easyui-reader-safety.cjs')(p);
+    await require('./easyui-model-safety.cjs')(p,goto,button);
     console.log(
       'grids',
       results.filter((r) => r.title === '翻译工作台'),

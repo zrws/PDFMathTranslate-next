@@ -668,7 +668,23 @@ impl App {
         } = req;
         let ident = &data["id"];
         match action.as_str() {
-            "command" => return self.command(id, text(&data["name"])).await,
+            "command" => {
+                let name = text(&data["name"]);
+                // A queued click belongs to the version or channel displayed when it
+                // was made, even if a preceding selection has since reached the host.
+                match name {
+                    "export" => ensure!(
+                        !text(ident).is_empty() && ident == &self.state["selectedTask"],
+                        "所选结果已变更，请确认版本后重新保存。"
+                    ),
+                    "deleteChannel" => ensure!(
+                        !text(ident).is_empty() && ident == &self.state["selectedChannel"],
+                        "所选渠道已变更，请重新确认要删除的渠道。"
+                    ),
+                    _ => {}
+                }
+                return self.command(id, name).await;
+            }
             "advancedDirty" => {
                 ensure!(data["dirty"].is_boolean(), "高级设置状态无效。");
                 self.state["advancedDirty"] = data["dirty"].clone();

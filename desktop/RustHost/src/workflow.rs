@@ -12,7 +12,11 @@ fn req(action: &str, data: Value) -> Request {
 }
 impl App {
     async fn test_command(&mut self, cmd: &str) -> Result<()> {
-        self.dispatch(req("command", json!({"name":cmd}))).await?;
+        let mut data = json!({"name":cmd});
+        if cmd == "export" {
+            data["id"] = self.state["selectedTask"].clone();
+        }
+        self.dispatch(req("command", data)).await?;
         state::derived(&mut self.state);
         Ok(())
     }
@@ -145,6 +149,9 @@ async fn batch() -> Result<()> {
         app.test_command("saveProfile").await?;
         assert_eq!(app.state["activeChannelId"], previous);
         assert_ne!(app.state["selectedChannel"], previous);
+        let stale_delete = json!({"name":"deleteChannel","id":previous});
+        let err = app.dispatch(req("command", stale_delete)).await.unwrap_err();
+        assert!(err.to_string().contains("所选渠道已变更"));
         app.test_command("activateChannel").await?;
         assert_eq!(app.state["activeModel"], format!("test-{code}"));
         assert!(app.key.is_empty() && !app.state.to_string().contains("fixture-"));
@@ -321,6 +328,10 @@ async fn batch() -> Result<()> {
             json!(sandbox.join("自定义译文"))
         );
         app.test_command("defaultExport").await?;
+        for data in [json!({"name":"export"}), json!({"name":"export","id":"stale"})] {
+            let err = app.dispatch(req("command", data)).await.unwrap_err();
+            assert!(err.to_string().contains("所选结果已变更"));
+        }
         app.test_command("export").await?;
         app.test_command("export").await?;
         let saved = rows(&tasks::by_id(&app.tasks.entries, &task["id"]).unwrap()["saved_paths"]);

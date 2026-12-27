@@ -69,7 +69,7 @@ const navigation=[
 
 const sectionClass='min-w-0 grid-cols-1 rounded-3xl border border-border bg-surface p-5 shadow-sm sm:p-6';
 const quiet='text-sm text-text-secondary';
-const command=(name:string)=>call<{success:boolean}|null>('command',{name});
+const command=(name:string,identity?:string|null)=>call<{success:boolean}|null>('command',{name,id:identity});
 const field=(name:string,value:string|boolean)=>call('field',{field:name,value});
 
 function Action({name,children,disabled,variant='secondary'}:{name:string;children:ReactNode;disabled?:boolean;variant?:'secondary'|'ghost'|'primary'}) {
@@ -89,8 +89,8 @@ const AdvancedSettings=lazy(()=>import('./AdvancedSettings'));
 const ModelPicker=lazy(()=>import('./components/ui/ModelPicker').then(m=>({default:m.ModelPicker})));
 const SettleModal=lazy(()=>import('./components/ui/SettleModal').then(m=>({default:m.SettleModal})));
 
-function ConfirmAction({name,label,description,disabled,title,entry}:{
-  name:'clearHistory'|'deleteChannel'|'deleteGlossary'|'clearFiles';entry?:GlossaryRow;label:string;description:string;disabled?:boolean;title?:string;
+function ConfirmAction({name,label,description,disabled,title,entry,identity}:{
+  name:'clearHistory'|'deleteChannel'|'deleteGlossary'|'clearFiles';entry?:GlossaryRow;identity?:string|null;label:string;description:string;disabled?:boolean;title?:string;
 }) {
   const [open,setOpen]=useState(false);
   const [pending,setPending]=useState(false);
@@ -98,7 +98,7 @@ function ConfirmAction({name,label,description,disabled,title,entry}:{
   const confirm=async()=>{
     if(pending||disabled)return;
     setPending(true);
-    try{if(name==='deleteGlossary')await call(name,{rowKey:entry?.rowKey});else await command(name);}
+    try{if(name==='deleteGlossary')await call(name,{rowKey:entry?.rowKey});else await command(name,identity);}
     catch(error){report(error);}
     finally{setPending(false);setOpen(false);}
   };
@@ -146,23 +146,27 @@ function CancelTask({task}:{task:Task}) {
 function report(error:unknown) {window.dispatchEvent(new CustomEvent('desktop-error',{detail:error instanceof Error?error.message:String(error)}));}
 function invoke(action:string,data?:object) {void call(action,data).catch(report);}
 
-function AsyncAction({name,label,busy,success,disabled,icon,primary=false,onSuccess,onError,onPending}:{onPending?:(pending:boolean)=>void;onError?:(e:unknown)=>void;name:string;label:string;busy:string;success:string;disabled?:boolean;icon?:ReactNode;primary?:boolean;onSuccess?:()=>void}) {
+function AsyncAction({name,identity,label,busy,success,disabled,icon,primary=false,onSuccess,onError,onPending}:{onPending?:(pending:boolean)=>void;onError?:(e:unknown)=>void;name:string;identity?:string;label:string;busy:string;success:string;disabled?:boolean;icon?:ReactNode;primary?:boolean;onSuccess?:()=>void}) {
   const [status,setStatus]=useState<'idle'|'loading'|'success'|'error'>('idle');
   useEffect(()=>{if(status==='success'||status==='error'){const timer=window.setTimeout(()=>setStatus('idle'),1700);return()=>clearTimeout(timer);}},[status]);
   return <MorphingButton type="button" variant={primary ? "primary" : "secondary"} idleIcon={icon} className={primary ? "bg-accent text-surface hover:bg-accent/90" : undefined} status={status} idleText={label} loadingText={busy} successText={success} errorText="操作未完成" disabled={disabled||status==='loading'} onClick={async()=>{
     setStatus('loading');onPending?.(true);
-    try{const result=await command(name);setStatus(result?.success===false?'error':'success');if(result?.success!==false)onSuccess?.();}
+    try{const result=await command(name,identity);setStatus(result?.success===false?'error':'success');if(result?.success!==false)onSuccess?.();}
     catch(error){setStatus('error');(onError??report)(error);}
     finally{onPending?.(false);}
   }}/>;
 }
 
-function TextField({name,label,value,placeholder,type='text',problem}:{problem?:string;name:string;label:string;value:string;placeholder?:string;type?:'text'|'password'}) {
+function TextField({name,label,value,placeholder,type='text',problem,onEdit}:{problem?:string;name:string;label:string;value:string;placeholder?:string;type?:'text'|'password';onEdit?:(value:string)=>void}) {
   const [text,setText]=useState(value);
   const [editing,setEditing]=useState(false);
-  useEffect(()=>{if(!editing)setText(value);},[value,editing]);
-  return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{label}<Input aria-label={label} id={'field-'+name} error={problem} aria-invalid={!!problem} aria-describedby={problem?'issue-'+name:undefined} type={type} value={text} placeholder={placeholder} onFocus={()=>setEditing(true)} onBlur={()=>setEditing(false)} onChange={event=>{
-    setText(event.target.value);invoke('field',{field:name,value:event.target.value});
+  const invalidDraft=Boolean(onEdit&&problem);
+  const limit=name==='pages'?4000:name.endsWith('Directory')?32767:undefined;
+  useEffect(()=>{if(!editing&&!invalidDraft)setText(value);},[value,editing,invalidDraft]);
+  return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{label}<Input aria-label={label} id={'field-'+name} maxLength={limit} inputMode={name==='qps'||name==='poolSize'?'numeric':undefined} error={problem} aria-invalid={!!problem} aria-describedby={problem?'issue-'+name:undefined} type={type} value={text} placeholder={placeholder} onFocus={()=>setEditing(true)} onBlur={()=>setEditing(false)} onChange={event=>{
+    setText(event.target.value);
+    if(onEdit)onEdit(event.target.value);
+    else invoke('field',{field:name,value:event.target.value});
   }}/>{problem&&<span id={'issue-'+name} role="alert" className="text-xs text-rose-700 dark:text-rose-300">{problem}</span>}</label>;
 }
 
@@ -224,6 +228,12 @@ function TaskProgress({task,compact=false}:{task:Task;compact?:boolean}) {
 type PreviewIntent = {target:string; select:(id:string)=>void; clear:()=>void};
 function Workbench({state,task,go,memory,intent}:{state:State;task?:Task;go:(page:string)=>void;memory:PreviewMemory;intent:PreviewIntent}) {
   const hasDocument=Boolean(state.files.length || task);
+  const removingLast=useRef(false);
+  useLayoutEffect(()=>{
+    if(!state.files.length&&removingLast.current&&document.activeElement===document.body)
+      document.querySelector<HTMLElement>('[data-drop-zone]')?.focus();
+    removingLast.current=false;
+  },[state.files.length]);
   // A batch may select the last (queued) PDF. Report the live worker separately
   // without redirecting the reader or replacing their preview.
   const running=state.tasks.find(item=>item.status==='running');
@@ -346,7 +356,10 @@ function Workbench({state,task,go,memory,intent}:{state:State;task?:Task;go:(pag
         </div>
         <Suspense fallback={<p className={quiet} role="status">正在读取文件列表…</p>}>
           <PendingDocuments files={state.files} selected={state.selectedFile} busy={state.importBusy}
-            select={intent.select} remove={id=>invoke('removeFile',{id})}/>
+            select={intent.select} remove={id=>{
+              removingLast.current=state.files.length===1;
+              void call('removeFile',{id}).catch(error=>{removingLast.current=false;report(error);});
+            }}/>
         </Suspense>
       </section>}
       <section className="grid min-w-0 grid-cols-1 gap-4">
@@ -388,7 +401,8 @@ const taskColumns:ColumnDef<Task>[]=[
   }},
 ];
 
-function Tasks({state,go,showCalls,onPreview}:{state:State;go:(page:string)=>void;showCalls:(task:Task)=>void;onPreview:(id:string)=>void}) {
+type DocumentAction='previewTask'|'selectTask'|'loadTaskSource'|'selectFile';
+function Tasks({state,openDocument,showCalls}:{state:State;openDocument:(action:DocumentAction,id:string)=>void;showCalls:(task:Task)=>void}) {
   const retrying=useRef(new Set<string>());
   const [pending,setPending]=useState(new Set<string>());
   const retried=new Set(state.tasks.map(row=>row.parentTaskId).filter(Boolean));
@@ -400,18 +414,17 @@ function Tasks({state,go,showCalls,onPreview}:{state:State;go:(page:string)=>voi
     catch(e){report(e);}
     finally{retrying.current.delete(id);setPending(new Set(retrying.current));}
   }
-  const showResult=(id:string)=>void call('selectTask',{id}).then(()=>go('results')).catch(report);
   return <div className="grid min-w-0 grid-cols-1 gap-4">
     <div data-component="AdvancedDataTable"><AdvancedDataTable title="翻译任务" searchPlaceholder="搜索文档、语言或状态" data={state.tasks} columns={taskColumns} renderSubComponent={task=><div className="grid gap-4 p-2" data-task-id={task.id}>
       <TaskProgress task={task}/>
       <div className="flex flex-wrap gap-2">
         {(!task.legacyWeb || task.hasSource || task.kinds.some(k=>k==='dual'||k==='mono'))&&
-          <Button variant="secondary" onClick={()=>onPreview(task.id)}>预览文档</Button>}
+          <Button variant="secondary" onClick={()=>openDocument('previewTask',task.id)}>预览文档</Button>}
         {task.legacyWeb&&(task.hasSource?
-          <Button variant="secondary" disabled={state.importBusy} onClick={()=>void call('loadTaskSource',{id:task.id}).then(()=>go('workbench')).catch(report)}>按当前设置载入原文</Button>:
+          <Button variant="secondary" disabled={state.importBusy} onClick={()=>openDocument('loadTaskSource',task.id)}>按当前设置载入原文</Button>:
           <span className={quiet}>原文不可用，请重新导入 PDF。</span>)}
         <Button variant="secondary" onClick={()=>showCalls(task)}>查看调用记录</Button>
-        {task.status==='done'&&<Button variant="secondary" onClick={()=>showResult(task.id)}>查看结果与另存</Button>}
+        {task.status==='done'&&<Button variant="secondary" onClick={()=>openDocument('selectTask',task.id)}>查看结果与另存</Button>}
         <CancelTask key={task.id} task={task}/>
         {!task.legacyWeb&&['failed','cancelled'].includes(task.status)&&(retried.has(task.id)?
           <span className={quiet}>已重试，请查看新任务。若仍失败，请在新任务中重试。</span>:
@@ -466,21 +479,25 @@ function FileActions({task,compact=false}:{task:Task;compact?:boolean}) {
   </div>;
 }
 
-function Results({state,task}:{state:State;task?:Task}) {
+function Results({state,task,exporting,onExport}:{state:State;task?:Task;exporting:string;onExport:(id:string)=>void}) {
   const [focus,setFocus]=useState('');
+  const [switching,setSwitching]=useState(false);
   const [problem,setProblem]=useState('');
   useEffect(()=>{
-    if(!focus||task?.id!==focus)return;
+    if(switching||!focus||task?.id!==focus)return;
     const element=document.getElementById('selected-result');
     if(!element)return;
     element.focus({preventScroll:true});
     element.scrollIntoView({block:'start'});
     setFocus('');
-  },[focus,task?.id]);
+  },[focus,task?.id,switching]);
   async function view(id:string) {
+    if(switching)return;
     setProblem('');
+    setSwitching(true);
     try {await call('selectTask',{id});setFocus(id);}
     catch(e){setProblem(e instanceof Error?e.message:'无法查看所选版本');}
+    finally{setSwitching(false);}
   }
   const groups=new Map<string,Task[]>();
   for(const item of state.tasks.filter(item=>item.terminal)) {
@@ -494,7 +511,7 @@ function Results({state,task}:{state:State;task?:Task}) {
     return {id,user:{name:latest.articleTitle,email:latest.channelName},status:pending?'pending':latest.status==='done'?'active':latest.status==='failed'?'churned':'paused',revenue:`${tasks.length} 次`,date:latest.createdLabel};
   });
   return <div className="grid min-w-0 grid-cols-1 gap-4">
-    {task?.terminal&&<section key={task.id} id="selected-result" tabIndex={-1} className={sectionClass+' grid grid-cols-1 scroll-mt-24 gap-4 focus:outline-none'} aria-label="当前结果">
+    {task?.terminal&&<section key={task.id} id="selected-result" inert={switching} aria-busy={switching} tabIndex={-1} className={sectionClass+' grid grid-cols-1 scroll-mt-24 gap-4 focus:outline-none'} aria-label="当前结果">
       <div className="flex items-center justify-between gap-2">
         <h2 className="min-w-0 break-all font-semibold">{task.filename}</h2><Status task={task}/>
       </div>
@@ -516,7 +533,8 @@ function Results({state,task}:{state:State;task?:Task}) {
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={()=>invoke('folder',{target:'export'})}>{state.exportToSource?'改用其他目录':'更改目录'}</Button>
           <Action name="defaultExport">使用默认目录</Action>
-          <AsyncAction primary name="export" label="保存选中结果" busy="正在保存…" success="已保存" disabled={!state.canExport} onSuccess={()=>setFocus(task.id)}/>
+          <AsyncAction primary name="export" identity={task.id} label={exporting===task.id?'正在保存…':'保存选中结果'} busy="正在保存…" success="已保存"
+            disabled={!!exporting||!state.canExport} onPending={busy=>onExport(busy?task.id:'')} onSuccess={()=>setFocus(task.id)}/>
         </div>
         </SaveOptions>
       </>}
@@ -524,6 +542,7 @@ function Results({state,task}:{state:State;task?:Task}) {
     </section>}
     <section id="version-list" className="grid min-w-0 scroll-mt-24 grid-cols-1 gap-3" aria-label="文章记录">
       <h2 className="font-semibold">文章记录</h2>
+      {switching&&<span role="status" className={quiet}>正在切换版本…</span>}
       {problem&&<Alert tone="danger">{problem}</Alert>}
       {items.length>0?<div data-component="ExpandableDataRow"><ExpandableDataRow items={items} defaultExpandedIds={[]} renderDetails={item=>
         <div className="grid min-w-0 grid-cols-1 gap-2">{groups.get(item.id)?.map(record=>
@@ -533,7 +552,7 @@ function Results({state,task}:{state:State;task?:Task}) {
               <div className={quiet+' truncate'} title={record.channelName}>{record.channelName}</div>
             </div>
             <Status task={record}/>
-            <Button variant={task?.id===record.id?'primary':'secondary'} aria-pressed={task?.id===record.id} size="sm" onClick={()=>void view(record.id)}>查看版本</Button>
+            <Button variant={task?.id===record.id?'primary':'secondary'} aria-pressed={task?.id===record.id} disabled={switching} size="sm" onClick={()=>void view(record.id)}>查看版本</Button>
           </div>)}</div>}/></div>:<Alert>完成的翻译会按文章显示在这里。</Alert>}
       <div><Action name="moreHistory" disabled={!state.moreHistory}>更多历史</Action></div>
     </section>
@@ -541,9 +560,58 @@ function Results({state,task}:{state:State;task?:Task}) {
 }
 
 type ChannelExit = {page:string} | {channel:string|null};
-function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(channel:string|null)=>void}) {
+// The host owns a single probe at a time. Scope its pending state to actual
+// connection edits, never to typing in the model picker's search field.
+function ProbeActions({state,disabled,testDisabled}:{state:State;disabled:boolean;testDisabled:boolean}) {
+  const [pending,setPending]=useState(false);
+  const [error,setError]=useState('');
+  const events={
+    onPending:(busy:boolean)=>{setPending(busy);if(busy)setError('');},
+    onError:(error:unknown)=>setError(error instanceof Error?error.message:String(error)),
+  };
+  return <>
+    <div data-probe-actions="" className="flex flex-wrap gap-2">
+      <AsyncAction {...events} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={pending||disabled}/>
+      <AsyncAction {...events} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={pending||disabled||testDisabled}/>
+    </div>
+    {(state.channelProbeResult||error)&&<p role="status" className={quiet}>{error||state.channelState}</p>}
+  </>;
+}
+
+// Match UTF-16 limits in RustHost state::field. Do not silently truncate a
+// pasted secret, or allow the host to test an older value behind the editor.
+const channelLimits={channelName:80,baseUrl:4096,apiKey:8192,model:256};
+type ChannelField=keyof typeof channelLimits;
+
+function Channels({state,go,choose,changing}:{state:State;changing:boolean;go:(page:string)=>void;choose:(channel:string|null)=>void}) {
   const [connectionVersion,setConnectionVersion]=useState(0);
-  const [probeError,setProbeError]=useState('');
+  const [problems,setProblems]=useState<Partial<Record<ChannelField,string>>>({});
+  const revisions=useRef<Partial<Record<ChannelField,symbol>>>({});
+  useEffect(()=>{
+    document.activeElement?.closest('input[aria-invalid=true]')?.closest('label')?.scrollIntoView({block:'nearest'});
+  },[problems]);
+  useEffect(()=>{
+    revisions.current={};
+    setProblems({});
+  },[state.selectedChannel,state.service]);
+  useEffect(()=>{
+    delete revisions.current.apiKey;
+    setProblems(old=>old.apiKey?{...old,apiKey:undefined}:old);
+  },[state.keyReset]);
+  const edit=(name:ChannelField,value:string)=>{
+    setConnectionVersion(n=>n+1);
+    const limit=channelLimits[name];
+    const problem=value.length>limit?`最多可输入 ${limit} 个字符，请修改后重试。`:
+      value.includes('\0')?'输入包含无效字符，请重新填写。':undefined;
+    const revision=Symbol();
+    revisions.current[name]=revision;
+    setProblems(old=>old[name]===problem?old:{...old,[name]:problem});
+    if(problem)return;
+    void field(name,value).catch(error=>{
+      if(revisions.current[name]===revision)
+        setProblems(old=>({...old,[name]:error instanceof Error?error.message:String(error)}));
+    });
+  };
   const [saveProblem,setSaveProblem]=useState('');
   const [saving,setSaving]=useState(false);
   useEffect(()=>setSaveProblem(''),[state.selectedChannel,state.keyReset,state.clearChannelKey,connectionVersion]);
@@ -552,14 +620,15 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
     onError:(error:unknown)=>setSaveProblem(error instanceof Error?error.message:String(error)),
   };
   const guide=state.channelGuides[state.service];
-  useEffect(()=>setProbeError(''),[state.channelState,state.keyReset]);
-  const failed=(error:unknown)=>setProbeError(error instanceof Error?error.message:String(error));
   const profile=state.channels.find(item=>item.id===state.selectedChannel);
   const active=!!profile && profile.id===state.activeChannelId;
   const needsKey=active&&guide?.key===true&&state.host==='rust';
   const removingRequiredKey=guide?.key&&state.clearChannelKey;
   const [nextService,setNextService]=useState<string>();
   const [switchBusy,setSwitchBusy]=useState(false);
+  const locked=changing||saving||switchBusy;
+  const invalidFields=Object.values(problems).some(Boolean);
+  const saveVersion=[connectionVersion,state.service,state.clearChannelKey].join(':');
   const changeService=async(value:string,confirmed=false)=>{
     if(switchBusy)return;
     setSwitchBusy(true);
@@ -595,27 +664,26 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
         </>}/>
     </Suspense>}
     <aside className="grid min-w-0 grid-cols-1 content-start gap-2 border-b border-border pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5">
-      <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Button type="button" variant="ghost" onClick={()=>choose(null)}>新建</Button></div>
+      <div className="flex items-center justify-between gap-2"><h2 className="font-semibold">我的渠道</h2><Button type="button" variant="ghost" disabled={locked} onClick={()=>choose(null)}>新建</Button></div>
       {state.channels.map(channel=><Button key={channel.id} variant={channel.id===state.selectedChannel?'secondary':'ghost'}
         className="h-auto min-w-0 justify-start py-2 [&>span]:min-w-0 [&>span]:flex-1 [&>span]:text-left"
-        aria-label={channel.name} aria-pressed={channel.id===state.selectedChannel} title={channel.name+' · '+channel.summary} onClick={()=>{if(channel.id!==state.selectedChannel)choose(channel.id);}}>
+        disabled={locked} aria-label={channel.name} aria-pressed={channel.id===state.selectedChannel} title={channel.name+' · '+channel.summary} onClick={()=>{if(channel.id!==state.selectedChannel)choose(channel.id);}}>
         <span className="flex min-w-0 items-center gap-1">
           {channel.id===state.activeChannelId&&<Star className="shrink-0" size={14} fill="currentColor" aria-label="默认渠道"/>}
           <span className="truncate">{channel.name}</span>
         </span>
         <span className="block truncate text-xs text-text-secondary">{channel.model||channel.service}</span>
       </Button>)}
-      <ConfirmAction key={profile?.id} name="deleteChannel" label="删除所选渠道" disabled={!profile||active} title={active?'切换到其他渠道后即可删除':undefined} description={`将删除渠道「${profile?.name??''}」及其保存的配置。`}/>
+      <ConfirmAction key={state.selectedChannel} identity={state.selectedChannel} name="deleteChannel" label="删除所选渠道" disabled={locked||!profile||active} title={active?'切换到其他渠道后即可删除':undefined} description={`将删除渠道「${profile?.name??''}」及其保存的配置。`}/>
     </aside>
-    <div className="grid min-w-0 grid-cols-1 gap-3" key={state.selectedChannel??'draft'}
-      onChangeCapture={()=>setConnectionVersion(n=>n+1)}>
+    <fieldset className="grid min-w-0 grid-cols-1 gap-3" key={state.selectedChannel??'draft'} disabled={locked} data-invalid-draft={invalidFields||undefined}>
       <div data-channel-actions="" className="sticky top-0 z-10 -my-2 flex flex-wrap items-center justify-between gap-3 bg-surface py-2">
         <h2 className="font-semibold">{profile?'编辑渠道':'接入新渠道'}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {state.host==='rust'&&<AsyncAction {...saveEvents} name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={saving||!state.ready||invalidModel}/>}
-          {profile&&!active&&<AsyncAction {...saveEvents} primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={saving||!state.ready||invalidModel||removingRequiredKey}/>}
-          {(!profile||state.host!=='rust')&&<AsyncAction {...saveEvents} primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={saving||!state.ready||invalidModel}/>}
-          {state.channelDirty?<Badge tone="warning">修改未保存</Badge>:active&&<Badge tone="success">当前使用</Badge>}
+        <div className="flex flex-wrap items-center gap-2" key={saveVersion}>
+          {state.host==='rust'&&<AsyncAction {...saveEvents} name="saveProfile" label="保存渠道" busy="正在保存…" success="已保存" disabled={locked||invalidFields||invalidModel}/>}
+          {profile&&!active&&<AsyncAction {...saveEvents} primary name={state.channelDirty?'saveChannel':'activateChannel'} label={state.channelDirty?'保存并切换':'切换到此渠道'} busy="正在切换…" success="已切换" disabled={locked||invalidFields||invalidModel||removingRequiredKey}/>}
+          {(!profile||state.host!=='rust')&&<AsyncAction {...saveEvents} primary name="saveChannel" label="保存并使用" busy="正在保存…" success="已保存" disabled={locked||invalidFields||invalidModel}/>}
+          {state.channelDirty||invalidFields?<Badge tone="warning">修改未保存</Badge>:active&&<Badge tone="success">当前使用</Badge>}
         </div>
         {saveProblem&&<div className="max-h-[22vh] w-full overflow-y-auto">
           <Alert tone="danger" className="p-2.5" dismissible onDismiss={()=>setSaveProblem('')}>{saveProblem}</Alert>
@@ -627,7 +695,7 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
       </div>
       {!state.channelProbeResult&&state.channelState!==state.notice&&<p role="status" className={quiet}>{state.channelState}</p>}
       <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <TextField name="channelName" label="渠道名称" value={state.channelName}/>
+        <TextField name="channelName" label="渠道名称" value={state.channelName} problem={problems.channelName} onEdit={value=>edit('channelName',value)}/>
         <label className="grid min-w-0 gap-1.5 text-sm font-medium">翻译引擎
           <Select aria-label="翻译引擎" value={state.service} disabled={switchBusy}
             options={state.services.map(value=>({value,label:labels[value]||value}))}
@@ -635,24 +703,23 @@ function Channels({state,go,choose}:{state:State;go:(page:string)=>void;choose:(
         </label>
       </div>
       <section className="grid min-w-0 grid-cols-1 gap-3" aria-label="服务连接">
-        {guide?.endpoint?<div className="grid gap-1.5"><TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder={endpoint}/><p className={quiet}>{hint}</p></div>:guide?.defaultUrl&&<p className={quiet}>服务地址　{guide.defaultUrl}</p>}
+        {guide?.endpoint?<div className="grid gap-1.5"><TextField name="baseUrl" label="API 地址" value={state.baseUrl} placeholder={endpoint} problem={problems.baseUrl} onEdit={value=>edit('baseUrl',value)}/><p className={quiet}>{hint}</p></div>:guide?.defaultUrl&&<p className={quiet}>服务地址　{guide.defaultUrl}</p>}
         {(guide?.key || profile?.apiKeySet) && <div className="grid gap-1.5">
-          {guide?.key&&<Password key={state.keyReset} saved={!!profile?.apiKeySet} clearing={state.clearChannelKey}/>}
-          <p className={quiet}>{removingRequiredKey?'点击“保存渠道”后将清除密钥。重新填写密钥后才能测试或启用此渠道。':state.apiKeyState}</p>
+          {guide?.key&&<Password key={state.keyReset} saved={!!profile?.apiKeySet} clearing={state.clearChannelKey} problem={problems.apiKey} onEdit={value=>edit('apiKey',value)}/>}
+          {!problems.apiKey&&<p className={quiet}>{removingRequiredKey?'点击“保存渠道”后将清除密钥。重新填写密钥后才能测试或启用此渠道。':state.apiKeyState}</p>}
           {state.service==='TencentMechineTranslation'&&<p className={quiet}>按 SecretId:SecretKey 格式填写，两项之间用英文冒号分隔。</p>}
-          {profile?.apiKeySet&&<Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey} disabled={needsKey}/>}
+          {profile?.apiKeySet&&<Toggle name="clearChannelKey" label="清除此渠道已存密钥" value={state.clearChannelKey} disabled={locked||needsKey}/>}
           {profile?.apiKeySet&&needsKey&&<p className={quiet}>当前使用的渠道需要密钥。要清除密钥，请先切换到其他可用渠道，再回来清除并点击“保存渠道”。</p>}
         </div>}
       </section>
-      {guide?.probe && models.length>0 && <div className="min-w-0" data-component="ModelPicker"><Suspense fallback={<span className={quiet}>正在加载模型列表…</span>}><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={models.map(id=>({id,name:id,provider:state.service}))} onChange={id=>{setConnectionVersion(n=>n+1);void field('model',id).catch(report);}}/></Suspense></div>}
-      {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID"/>}
+      {guide?.probe && models.length>0 && <div className="min-w-0" data-component="ModelPicker"><Suspense fallback={<span className={quiet}>正在加载模型列表…</span>}><ModelPicker label="已探测的模型" variant="field" searchable value={state.model} placeholder="探测后选择模型" models={models.map(id=>({id,name:id,provider:state.service}))} onChange={id=>{if(id!==state.model||problems.model)edit('model',id);}}/></Suspense></div>}
+      {guide?.model&&<TextField name="model" label="手动输入模型 ID" value={state.model} placeholder="填写服务商提供的完整模型 ID" problem={problems.model} onEdit={value=>edit('model',value)}/>}
       {isQwenMt&&<p role="status" className={invalidModel?'text-sm font-medium text-red-700 dark:text-red-300':quiet}>请选择模型 ID 中包含 qwen-mt 的翻译模型，例如 qwen-mt-plus。</p>}
       {state.service==='CLITranslator'&&<p className={quiet}>请先在本机配置文件中设置翻译命令 clitranslator_command。</p>}
-      <div data-probe-actions="" className="flex flex-wrap gap-2" key={connectionVersion}>{guide?.probe&&<><AsyncAction onError={failed} icon={<ScanSearch size={15}/>} name="discoverModels" label="探测模型" busy="探测中…" success="已获取模型" disabled={!state.ready}/><AsyncAction onError={failed} icon={<Radio size={15}/>} name="testChannel" label="测试渠道" busy="测试中…" success="连接成功" disabled={!state.ready||invalidModel||removingRequiredKey||!state.model.trim()}/></>}</div>
-      {(state.channelProbeResult||probeError)&&<p role="status" className={quiet}>{probeError||state.channelState}</p>}
+      {guide?.probe&&<ProbeActions key={saveVersion+':'+state.keyReset} state={state} disabled={locked||invalidFields} testDisabled={invalidModel||removingRequiredKey||!state.model.trim()}/>}
       {!guide?.probe&&<p className={quiet}>此引擎沿用自身的翻译接口，完成翻译后可查看调用记录。</p>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3"><span className={quiet}>星标渠道用于新任务，已提交的任务沿用原配置。</span><Button size="sm" variant="ghost" onClick={()=>go('calls')}>查看调用记录</Button></div>
-    </div>
+    </fieldset>
   </section></div>;
 }
 
@@ -699,6 +766,14 @@ function TranslationOptions({state}:{state:State}) {
 }
 
 function Settings({state}:{state:State}) {
+  // The host rejects fields over eight UTF-16 units before changing its draft.
+  // Keep these values visible for correction and never save the preceding value.
+  const [tooLong,setTooLong]=useState({qps:false,poolSize:false});
+  const editLimit=(name:'qps'|'poolSize',value:string)=>{
+    const invalid=value.length>8;
+    setTooLong(previous=>previous[name]===invalid?previous:{...previous,[name]:invalid});
+    if(!invalid)invoke('field',{field:name,value});
+  };
   const [details,setDetails]=useState(false);
   const [issue,setIssue]=useState<{name:string;value:string;message:string}>();
   function saveFailed(error:unknown){
@@ -716,12 +791,12 @@ function Settings({state}:{state:State}) {
   },[issue,state.qps,state.poolSize]);
   const resources=<><p className={quiet}>{state.effectivePolicy}</p><Alert>{state.assetsState}</Alert><ProgressBar value={state.assetsProgress} label="翻译资源进度"/><div className="flex flex-wrap gap-2"><Action name="prepareAssets">准备 / 重试资源</Action><Action name="cancelAssets">取消准备</Action><Action name="restart">重试启动服务</Action></div></>;
   return <div className="grid min-w-0 grid-cols-1 gap-4"><section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">保存与数据</h2><TextField name="saveDirectory" label="默认保存目录" value={state.saveDirectory}/><Toggle name={state.host==='rust'?'defaultToSource':'useSourceDirectory'} label="默认保存到源 PDF 旁边" value={state.defaultToSource??state.useSourceDirectory}/><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>invoke('folder',{target:'default'})}>选择目录</Button><Action name="saveDirectory">保存目录与方式</Action><Button variant="ghost" onClick={()=>setDetails(true)}>数据与维护</Button></div>{state.host==='rust'&&<p className={quiet+' break-all'}>已生效的保存位置　{state.savedToSource?'源 PDF 旁边':state.defaultDirectory}</p>}</section>
-  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField problem={issue?.name==='qps'?issue.message:undefined} name="qps" label="每秒请求上限" value={state.qps}/>{state.host==='rust'&&<TextField problem={issue?.name==='poolSize'?issue.message:undefined} name="poolSize" label="翻译并发上限" value={state.poolSize??''} placeholder="由运行档位决定"/>}</div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
+  <div className="grid min-w-0 grid-cols-1 gap-4 min-[900px]:grid-cols-2">  <section className={`${sectionClass} grid content-start gap-4`}><h2 className="font-semibold">资源与性能</h2><div className="grid min-w-0 grid-cols-1 gap-4 sm:max-[900px]:grid-cols-2"><Pick name="tier" label="运行档位" value={state.tier} options={state.tiers}/><TextField onEdit={value=>editLimit('qps',value)} problem={tooLong.qps?'QPS 需为 1–1000 的整数。':issue?.name==='qps'?issue.message:undefined} name="qps" label="每秒请求上限" value={state.qps}/>{state.host==='rust'&&<TextField onEdit={value=>editLimit('poolSize',value)} problem={tooLong.poolSize?'并发数应为 1–1024 的整数，留空使用默认值。':issue?.name==='poolSize'?issue.message:undefined} name="poolSize" label="翻译并发上限" value={state.poolSize??''} placeholder="由运行档位决定"/>}</div>{(!state.assetsReady||!state.ready)?resources:<p className={quiet}>{state.effectivePolicy}</p>}</section>
   <section className={`${sectionClass} grid gap-4`}><h2 className="font-semibold">外观与更新</h2><Pick name="theme" label="应用主题" value={state.theme} options={state.themes}/><Toggle name="reduceMotion" label="减少动效" value={state.reduceMotion}/>{state.supportsUpdates!==false&&<Toggle name="autoCheckUpdates" label="启动时检查更新" value={state.autoCheckUpdates}/>}<p className={quiet}>{state.updateState}</p><div className="flex flex-wrap gap-2">{state.supportsUpdates!==false&&<Action name="checkUpdate" disabled={state.canInstallUpdate}>检查更新</Action>}{state.canDownloadUpdate&&<Action name="downloadUpdate">下载更新</Action>}{state.canInstallUpdate&&<Action name="installUpdate" disabled={state.importBusy}>退出并安装更新</Action>}</div></section></div>
   {state.host==='rust'&&<TranslationOptions state={state}/>}
   <div className="flex flex-wrap items-center justify-between gap-3">
     {issue&&!issue.name&&<div className="w-full"><Alert tone="danger">{issue.message}</Alert></div>}
-    <AsyncAction onError={saveFailed} onSuccess={()=>setIssue(undefined)} name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready}/>
+    <AsyncAction onError={saveFailed} onSuccess={()=>setIssue(undefined)} name="saveSettings" label="保存设置" busy="正在保存…" success="已保存" disabled={!state.ready||tooLong.qps||tooLong.poolSize}/>
     {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
   </div>
   {state.host==='rust'&&<section className={sectionClass+' grid gap-2'}>
@@ -745,8 +820,12 @@ function Settings({state}:{state:State}) {
   </div>;
 }
 
-function Password({saved,clearing}:{saved:boolean;clearing:boolean}) {
-  return <label className="grid gap-1.5 text-sm font-medium">API 密钥<Input type="password" aria-label="API 密钥" disabled={clearing} placeholder={clearing?"取消清除后可输入新密钥":saved?"输入新密钥":"粘贴此服务商的 API 密钥"} autoComplete="off" onChange={event=>invoke('field',{field:'apiKey',value:event.target.value})}/></label>;
+function Password({saved,clearing,problem,onEdit}:{saved:boolean;clearing:boolean;problem?:string;onEdit:(value:string)=>void}) {
+  return <label className="grid gap-1.5 text-sm font-medium">API 密钥
+    <Input type="password" aria-label="API 密钥" disabled={clearing} placeholder={clearing?"取消清除后可输入新密钥":saved?"输入新密钥":"粘贴此服务商的 API 密钥"}
+      autoComplete="off" error={problem} aria-invalid={!!problem} aria-describedby={problem?'issue-apiKey':undefined} onChange={event=>onEdit(event.target.value)}/>
+    {problem&&<span id="issue-apiKey" role="alert" className="text-xs text-rose-700 dark:text-rose-300">{problem}</span>}
+  </label>;
 }
 
 type GlossaryRow=State['glossaryRows'][number];
@@ -757,50 +836,60 @@ function glossaryColumn(id:keyof GlossaryRow,header:string):ColumnDef<GlossaryRo
 const glossaryColumns=[glossaryColumn('source','原文术语'),glossaryColumn('target','译文术语'),glossaryColumn('file','来源文件')];
 const editableGlossaryColumns:ColumnDef<GlossaryRow>[]=[...glossaryColumns.map(col=>({...col, sortable:false})),{
   id:'remove',header:'操作',cell:({row})=>
-    <ConfirmAction name="deleteGlossary" label="删除" entry={row} description={`从 ${row.file} 移除原文为「${row.source}」的术语。已提交的任务不受影响。`}/>
+    <ConfirmAction key={row.rowKey} disabled={!row.rowKey} name="deleteGlossary" label="删除" entry={row} description={`从 ${row.file} 移除原文为「${row.source}」的所有术语。已提交的任务不受影响。`}/>
 }];
 function Glossary({state}:{state:State}) {
-  const [pending,setPending]=useState(false);
+  const busy=useRef(false);
+  const [progress,setProgress]=useState('');
+  const pending=!!progress;
   const query=state.glossaryQuery??'';
-  const [draft,setDraft]=useState(query);
+  // A null draft follows the host. Keep later keystrokes across a slow search.
+  const [draft,setDraft]=useState<string|null>(null);
+  const search=draft??query;
   const size=state.glossaryPageSize??25;
   const total=state.glossaryTotal??state.glossaryRows.length;
   const page=Math.floor((state.glossaryOffset??0)/size)+1;
   const pages=Math.max(1,Math.ceil(total/size));
-  useEffect(()=>setDraft(query),[query]);
-  async function load(next:number,q=query) {
-    if(pending)return;
-    setPending(true);
-    try {await call('loadGlossary',{q:q.trim(),offset:(next-1)*size});}
+  async function load(next:number|'import',q?:string) {
+    if(busy.current)return;
+    busy.current=true;
+    setProgress(next==='import'?'正在导入…':'正在检索…');
+    try {
+      if(next==='import')await call('browseGlossary');
+      else {
+        await call('loadGlossary',{q:(q??query).trim(),offset:(next-1)*size});
+        if(q!==undefined)setDraft(current=>current===draft?null:current);
+      }
+    }
     catch(e){report(e);}
-    finally {setPending(false);}
+    finally {busy.current=false;setProgress('');}
   }
   return <div className="grid min-w-0 grid-cols-1 gap-4">
     <div className="flex flex-wrap gap-2">
-      <Button variant="primary" disabled={pending} onClick={()=>invoke('browseGlossary')}>导入术语表</Button>
-      <Button variant="secondary" disabled={pending} onClick={()=>invoke('loadGlossary')}>刷新</Button>
+      <Button variant="primary" disabled={pending} onClick={()=>void load('import')}>导入术语表</Button>
+      <Button variant="secondary" disabled={pending} onClick={()=>void load(page)}>刷新</Button>
     </div>
     {state.host==='rust'?<>
-      <form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void load(1,draft);}}>
-        <div className="min-w-44 grow"><Input type="search" maxLength={256} value={draft} aria-label="搜索术语" placeholder="搜索原文、译文或文件名" onChange={e=>setDraft(e.target.value)}/></div>
+      <form className="flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();void load(1,search);}}>
+        <div className="min-w-44 grow"><Input type="search" maxLength={256} value={search} aria-label="搜索术语" placeholder="搜索原文、译文或文件名" onChange={e=>setDraft(e.target.value)}/></div>
         <Button variant="secondary" type="submit" disabled={pending}>搜索</Button>
-        {(query||draft)&&<Button variant="ghost" type="button" disabled={pending} onClick={()=>{setDraft('');void load(1,'');}}>清除搜索</Button>}
+        {(query||search)&&<Button variant="ghost" type="button" disabled={pending} onClick={()=>void load(1,'')}>清除搜索</Button>}
       </form>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm" role="status">{pending?'正在检索…':(query?'匹配 ':'共 ')+total+' 条术语'}</span>
+        <span className="text-sm" role="status">{progress||((query?'匹配 ':'共 ')+total+' 条术语')}{!pending&&search.trim()!==query&&' · 按回车更新结果'}</span>
         <form className="flex items-center gap-2 text-sm" aria-label="术语分页" onSubmit={e=>{
           e.preventDefault();
           const next=Number(new FormData(e.currentTarget).get('page'));
           if(Number.isInteger(next)&&next>=1&&next<=pages)void load(next);
         }}>
           <Button type="button" size="icon" variant="secondary" disabled={pending||page<=1} aria-label="上一页" onClick={()=>void load(page-1)}><ChevronLeft size={16}/></Button>
-          <input key={page} name="page" aria-label="跳至术语页" className="w-20 rounded-lg border border-border bg-surface py-1.5 pl-2 text-center" type="number" required min={1} max={pages} defaultValue={page} onBlur={e=>{if(!e.target.valueAsNumber)e.target.value=String(page);}}/>
+          <input key={JSON.stringify([page,pages,query])} disabled={pending} name="page" aria-label="跳至术语页" className="w-20 rounded-lg border border-border bg-surface py-1.5 pl-2 text-center" type="number" required min={1} max={pages} defaultValue={page} onBlur={e=>{if(!e.target.valueAsNumber)e.target.value=String(page);}}/>
           <span>/ {pages} 页</span>
           <Button type="submit" variant="secondary" disabled={pending}>跳转</Button>
           <Button type="button" size="icon" variant="secondary" disabled={pending||page>=pages} aria-label="下一页" onClick={()=>void load(page+1)}><ChevronRight size={16}/></Button>
         </form>
       </div>
-      <DataTable key={JSON.stringify([page,query])} data={state.glossaryRows} columns={editableGlossaryColumns} defaultPageSize={size}>
+      <DataTable key={JSON.stringify([page,query])} data={state.glossaryRows} getRowId={(row,index)=>row.rowKey??'readonly-'+index} columns={editableGlossaryColumns} defaultPageSize={size}>
         <DataTableContent selectable={false}/>
       </DataTable>
     </>:<AdvancedDataTable title="术语表" searchPlaceholder="搜索术语" data={state.glossaryRows} columns={glossaryColumns}/>}
@@ -812,6 +901,9 @@ function App() {
   const [focusPreview,setFocusPreview]=useState('');
   const [state,setState]=useState<State>();
   const [page,setPage]=useState('workbench');
+  // Keep in-flight writes disabled even if their buttons unmount during navigation.
+  const [exporting,setExporting]=useState('');
+  const [submitting,setSubmitting]=useState(false);
   const systemReducedMotion=useSystemMotionReduced();
   const reduced=!!state?.reduceMotion||systemReducedMotion;
   useLayoutEffect(()=>{
@@ -827,7 +919,10 @@ function App() {
   const [leavePage,setLeavePage]=useState<ChannelExit|null>(null);
   const leaving=useRef(false);
   const [discardBusy,setDiscardBusy]=useState(false);
+  // A slow host response must not override a more recent navigation or file choice.
+  const navigationId=useRef(0);
   const navigate=(next:string)=>{
+    ++navigationId.current;
     setFocusPreview('');
     document.querySelector('[data-page-scroll]')?.scrollTo(0,0);
     if(next!==page)setDismissedNotice(state?.notice??'');
@@ -843,8 +938,13 @@ function App() {
   };
   const leaveChannels=async(next:ChannelExit,confirmed:boolean)=>{
     if(leaving.current)return;
+    // Rejected local input (in particular an oversized key) was never sent to Rust.
+    if(!confirmed&&document.querySelector('[data-page=channels] [data-invalid-draft]')){
+      setLeavePage(next);
+      return;
+    }
     leaving.current=true;
-    if(confirmed)setDiscardBusy(true);
+    setDiscardBusy(true);
     try {
       const reply=await call<{unsaved?:boolean}>('discardCredential',{leaving:true,confirmed});
       if(reply?.unsaved){setLeavePage(next);return;}
@@ -861,12 +961,19 @@ function App() {
     }
     navigate(next);
   };
-  const preview=(id:string,fromTask=false)=>{
-    void call(fromTask?'previewTask':'selectFile',{id}).then(()=>{
-      if(fromTask)navigate('workbench');
-      setFocusPreview(id);
-    }).catch(report);
+  const openDocument=(action:DocumentAction,id:string)=>{
+    const ticket=++navigationId.current;
+    const trigger=document.activeElement;
+    setFocusPreview('');
+    void call(action,{id}).then(()=>{
+      if(ticket!==navigationId.current)return;
+      if(action==='selectFile'){
+        if(document.activeElement!==trigger&&document.activeElement!==document.body)return;
+      }else navigate(action==='selectTask'?'results':'workbench');
+      if(action==='previewTask'||action==='selectFile')setFocusPreview(id);
+    }).catch(error=>{if(ticket===navigationId.current)report(error);});
   };
+  const preview=(id:string)=>openDocument('selectFile',id);
   const task=state?.tasks.find(x=>x.id===state.selectedTask);
   const maximized=useMaximized(state?.host==='rust');
   const firstResult=state?.tasks.find(x=>x.status==='done')?.id??state?.tasks.find(x=>x.terminal)?.id;
@@ -902,7 +1009,7 @@ function App() {
         <Button title={state.dark?'切换浅色':'切换深色'} variant="ghost" size="icon" aria-label={state.dark?'切换浅色':'切换深色'} onClick={()=>void command('toggleTheme').catch(report)}>{state.dark?<Sun size={17}/>:<Moon size={17}/>}</Button>
         {state.host==='rust'&&<WindowControls maximized={maximized}/>}
       </div>}/>
-    <div data-page-scroll="" className="min-h-0 flex-1 overflow-y-auto">
+    <div data-page-scroll="" className="relative min-h-0 flex-1 overflow-y-auto">
     <main key={page} data-page={page} className="mx-auto w-full max-w-6xl px-5 pb-12 sm:px-8 lg:px-10">
       <header className="flex flex-wrap items-center justify-between gap-4 pb-5 pt-7 sm:pb-6 sm:pt-10">
         <h1 className="shrink-0 text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
@@ -916,7 +1023,7 @@ function App() {
             <Button disabled={state.importBusy} onClick={()=>preview(pending.id)}>返回待译文档</Button>:
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
               {state.files.length===1&&<span className="max-w-[min(28vw,18rem)] truncate text-xs text-text-secondary" title={pending.filename}>待译 · {pending.filename}</span>}
-              <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={state.submitLabel} busy="正在加入队列…" success="已加入队列" disabled={missingFormat||state.optionsDirty||!state.canSubmit}/>
+              <AsyncAction key={state.files.length?'ready':'empty'} name="submit" primary icon={<ArrowRight size={16}/>} label={submitting?'正在加入队列…':state.submitLabel} busy="正在加入队列…" success="已加入队列" onPending={setSubmitting} disabled={submitting||missingFormat||state.optionsDirty||!state.canSubmit}/>
             </div>}
         </div>}
       </header>
@@ -941,9 +1048,9 @@ function App() {
         {showNotice&&<Alert key={state.notice} className="wrap-anywhere" dismissible onDismiss={()=>setDismissedNotice(state.notice)}>{state.notice}</Alert>}
         <Suspense fallback={<p role="status" className={quiet}>正在加载…</p>}>
           {page==='workbench'&&<Workbench state={state} task={task} go={go} memory={previewSelection} intent={{target:focusPreview,select:preview,clear:()=>setFocusPreview('')}}/>}
-          {page==='tasks'&&<Tasks state={state} go={go} onPreview={id=>preview(id,true)} showCalls={task=>{go('calls');setCallTask(task);}}/>}
-          {page==='results'&&<Results state={state} task={task}/>}
-          {page==='channels'&&<Channels state={state} go={go} choose={channel=>{
+          {page==='tasks'&&<Tasks state={state} openDocument={openDocument} showCalls={task=>{go('calls');setCallTask(task);}}/>}
+          {page==='results'&&<Results state={state} task={task} exporting={exporting} onExport={setExporting}/>}
+          {page==='channels'&&<Channels state={state} go={go} changing={discardBusy} choose={channel=>{
             if(state.host==='rust')void leaveChannels({channel},false);
             else void chooseChannel(channel).catch(report);
           }}/>}

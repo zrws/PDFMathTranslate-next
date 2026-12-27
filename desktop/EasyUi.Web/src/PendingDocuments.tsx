@@ -17,6 +17,11 @@ export default function PendingDocuments({ files, selected, busy, select, remove
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
+  // Once used, keep the filter while there are files to choose between.
+  // Hiding it on blur can move a row between pointer-down and pointer-up.
+  const [keepSearch, setKeepSearch] = useState(false);
+  const showSearch = files.length > visibleRows || !!query || (keepSearch && files.length > 1);
+  const searchFocused = useRef(false);
   const [focused, setFocused] = useState<string>();
   const search = query.trim().toLowerCase();
   const rows = useMemo(() => !search ? files : files.filter(file =>
@@ -49,6 +54,13 @@ export default function PendingDocuments({ files, selected, busy, select, remove
   // One preview/remove pair participates in Tab navigation. Arrow keys, Home
   // and End move within the list without requiring hundreds of Tab presses.
   const visible = virtual.getVirtualItems();
+  useLayoutEffect(() => {
+    // After a zero-result filter, wait for the virtualizer to mount the row.
+    if (showSearch || !searchFocused.current || !visible.length) return;
+    searchFocused.current = false;
+    if (document.activeElement === document.body)
+      viewport.current?.querySelector<HTMLButtonElement>('[data-action=preview]')?.focus();
+  }, [showSearch, visible.length]);
   const start = virtual.range?.startIndex ?? 0;
   const end = virtual.range?.endIndex ?? start;
   const keyboardRow = focusedIndex >= 0 ? focusedIndex : active >= start && active <= end ? active : start;
@@ -92,9 +104,11 @@ export default function PendingDocuments({ files, selected, busy, select, remove
   }
 
   return <>
-    {(files.length > visibleRows || !!query) && <>
+    {showSearch && <>
       <Input aria-label="搜索待译文件" placeholder="搜索待译文件" type="search" value={query} className="h-9"
         leftIcon={<Search size={14}/>} onChange={event => setQuery(event.target.value)}
+        onFocus={() => { searchFocused.current = true; setKeepSearch(true); }}
+        onBlur={() => { searchFocused.current = false; }}
         onKeyDown={event => {
           if(event.nativeEvent.isComposing) return;
           if(event.key==='Escape')setQuery('');

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { call, type ChannelGuide, type ProviderValue } from './bridge';
 import { Button } from './components/ui/Button';
 import { Checkbox, Input, Select } from './components/ui/Form';
@@ -44,6 +44,14 @@ const field = 'grid min-w-0 gap-1.5 text-sm font-medium';
 const hint = 'text-xs leading-relaxed text-text-secondary';
 const value = (data:FormData,key:string)=>String(data.get(key)??'');
 
+function originOf(address:string,defaultUrl:string){
+  try {
+    const url=new URL(address.trim()||defaultUrl);
+    if((url.protocol==='https:'||url.protocol==='http:')&&!url.username&&!url.password)return url.origin;
+  } catch { /* An incomplete address cannot inherit a draft key. */ }
+  return undefined;
+}
+
 function ProviderFields({guide,values,prefix}:{guide?:ChannelGuide; values:Values; prefix:string}){
   const entries=Object.entries(guide?.types??{});
   if(!entries.length)return null;
@@ -78,6 +86,15 @@ export default function AdvancedSettings({guides,onClose}:{
   const [term,setTerm]=useState('');
   const [layoutUrl,setLayoutUrl]=useState('');
   const [clear,setClear]=useState(false);
+  const termKey=useRef<HTMLInputElement>(null);
+  const termAddress=useRef<HTMLInputElement>(null);
+  const keyOrigin=useRef<string|undefined>(undefined);
+  const [keyProblem,setKeyProblem]=useState('');
+  const [keyDiscarded,setKeyDiscarded]=useState(false);
+  useEffect(()=>{
+    if(keyProblem)termKey.current?.closest('label')?.scrollIntoView({block:'nearest'});
+    if(keyDiscarded)termAddress.current?.closest('label')?.scrollIntoView({block:'nearest'});
+  },[keyProblem,keyDiscarded]);
   const [compatible,setCompatible]=useState(false);
   const [skipClean,setSkipClean]=useState(false);
   const [dirty,setDirty]=useState(false);
@@ -105,11 +122,22 @@ export default function AdvancedSettings({guides,onClose}:{
   const stored=!!(same&&options?.term_api_key_set);
   const changeTerm=(next:string)=>{
     setTerm(next);setClear(false);setTermDirty(false);setDirty(true);
+    keyOrigin.current=undefined;setKeyProblem('');setKeyDiscarded(false);
+  };
+  const checkAddress=()=>{
+    const input=termKey.current;
+    if(!input?.value||!guide?.endpoint)return true;
+    const origin=originOf(termAddress.current?.value??'',guide.defaultUrl);
+    if(origin&&origin===keyOrigin.current)return true;
+    input.value='';
+    keyOrigin.current=undefined;setKeyProblem('');setKeyDiscarded(true);
+    return false;
   };
 
   async function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(!options||busy||confirm)return;
+    if(!options||busy||confirm||(!clear&&keyProblem))return;
+    if(!clear&&!checkAddress())return;
     const data=new FormData(event.currentTarget);
     const settings:Record<string,unknown>={
       provider_options:readProvider(data,guides[options.service],'main.'),
@@ -150,7 +178,7 @@ export default function AdvancedSettings({guides,onClose}:{
   return <SettleModal open onClose={close} title="高级翻译设置" size="lg" className="max-w-2xl" hideCloseButton={busy} closeOnBackdrop={false}
     footer={<>
       <Button variant="secondary" onClick={close} disabled={busy}>取消</Button>
-      <Button type="submit" form={id} isLoading={busy} disabled={!options}>保存高级设置</Button>
+      <Button type="submit" form={id} isLoading={busy} disabled={!options||(!clear&&!!keyProblem)}>保存高级设置</Button>
     </>}>
     {confirm&&<SettleModal open size="sm" hideCloseButton closeOnBackdrop={false}
       title={'close' in confirm?'高级设置尚未保存':'切换提词引擎？'}
@@ -197,14 +225,25 @@ export default function AdvancedSettings({guides,onClose}:{
         {guide&&<div className="grid min-w-0 gap-3" key={term} onChange={()=>setTermDirty(true)}>
           <fieldset disabled={clear} className="grid min-w-0 gap-3 disabled:opacity-60">
           {guide.endpoint&&<label className={field}>提词服务地址
-            <Input name="term_base_url" defaultValue={same?options.term_base_url:guide.defaultUrl}/>
+            <Input name="term_base_url" ref={termAddress} defaultValue={same?options.term_base_url:guide.defaultUrl}
+              aria-describedby={keyDiscarded?id+'-term-address':undefined} onChange={checkAddress}/>
+            {!clear&&keyDiscarded&&<span id={id+'-term-address'} role="status" className={hint}>提词服务地址已变更，已清空刚才输入的密钥。请确认地址后重新填写。</span>}
           </label>}
           {guide.model&&<label className={field}>提词模型
             <Input name="term_model" maxLength={256} defaultValue={same?options.term_model:guide.defaultModel}/>
           </label>}
           {guide.key&&<label className={field}>提词密钥
-            <Input name="term_api_key" type="password" autoComplete="new-password"
-              maxLength={8192} placeholder={stored?'已保存，留空沿用':'输入密钥'}/>
+            <Input name="term_api_key" ref={termKey} type="password" autoComplete="new-password"
+              placeholder={stored?'已保存，留空沿用':'输入密钥'}
+              error={keyProblem} aria-invalid={!!keyProblem} aria-describedby={keyProblem?id+'-term-key':undefined}
+              onChange={event=>{
+                const text=event.target.value;
+                keyOrigin.current=originOf(termAddress.current?.value??'',guide.defaultUrl);
+                setKeyDiscarded(false);
+                setKeyProblem(text.length>8192?'提词密钥最多可输入 8192 个字符。':
+                  text.includes('\0')?'提词密钥包含无效字符，请重新填写。':'');
+              }}/>
+            {!clear&&keyProblem&&<span id={id+'-term-key'} role="alert" className="text-xs text-rose-700 dark:text-rose-300">{keyProblem}</span>}
           </label>}
           <ProviderFields guide={guide} values={same?options.term_provider_options:{}} prefix="term."/>
           </fieldset>

@@ -44,16 +44,25 @@ export function CallHistory({taskId,filename,running,onClear}:{taskId:string;fil
   const [refresh,setRefresh]=useState(0);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState('');
-  const wasRunning=useRef(running);
+  const needsFinalRefresh=useRef(false);
   useEffect(()=>{
+    // Arm the next poll only after the previous one settled. If the job ends
+    // mid-request, read the final events once after that response arrives.
+    if(before){needsFinalRefresh.current=false;return;}
+    if(running)needsFinalRefresh.current=true;
+    if(loading)return;
+    if(!running){
+      if(needsFinalRefresh.current){
+        needsFinalRefresh.current=false;
+        setRefresh(x=>x+1);
+      }
+      return;
+    }
     const refreshLatest=()=>{if(!document.hidden)setRefresh(x=>x+1);};
-    if(!before && wasRunning.current && !running)refreshLatest();
-    wasRunning.current=running;
-    if(before || !running)return;
-    const interval=window.setInterval(refreshLatest,5000);
+    const timer=window.setTimeout(refreshLatest,5000);
     document.addEventListener('visibilitychange',refreshLatest);
-    return ()=>{window.clearInterval(interval);document.removeEventListener('visibilitychange',refreshLatest);};
-  },[before,running]);
+    return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',refreshLatest);};
+  },[before,running,loading]);
   useEffect(()=>{
     let active=true;
     setLoading(true);setError('');
