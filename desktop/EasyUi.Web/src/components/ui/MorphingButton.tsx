@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Check, AlertCircle, Loader2, Save } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { motionTransitions } from '../../lib/motion-tokens';
@@ -71,71 +71,27 @@ export const MorphingButton: React.FC<MorphingButtonProps> = ({
       transition={motionTransitions.springSnappy}
       disabled={disabled || isLoading}
       onClick={onClick}
+      aria-busy={isLoading}
+      data-response={status}
+      data-variant={variant}
       className={cn(
-        'relative inline-flex items-center justify-center font-medium select-none focus-ring px-4 py-2 text-xs sm:text-sm rounded-lg border transition-all duration-200 min-h-[38px] min-w-[120px] overflow-hidden',
+        'relative inline-flex items-center justify-center font-medium select-none focus-ring px-4 py-2 text-xs sm:text-sm rounded-lg border transition-colors duration-150 min-h-[38px] min-w-[120px] overflow-hidden',
         variantStyles[variant],
         disabled && 'opacity-30 cursor-not-allowed',
         className
       )}
       {...props}
     >
-      <AnimatePresence mode="wait" initial={false}>
-        {isLoading && (
-          <motion.span
-            key="loading"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={motionTransitions.springSnappy}
-            className="flex items-center gap-2"
-          >
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            <span>{loadingText}</span>
-          </motion.span>
-        )}
-
-        {isSuccess && (
-          <motion.span
-            key="success"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={motionTransitions.springSnappy}
-            className="flex items-center gap-2 text-emerald-400 font-semibold"
-          >
-            {successIcon}
-            <span>{successText}</span>
-          </motion.span>
-        )}
-
-        {isError && (
-          <motion.span
-            key="error"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            transition={motionTransitions.springSnappy}
-            className="flex items-center gap-2 text-rose-400 font-semibold"
-          >
-            {errorIcon}
-            <span>{errorText}</span>
-          </motion.span>
-        )}
-
-        {status === 'idle' && (
-          <motion.span
-            key="idle"
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 6 }}
-            transition={motionTransitions.springSnappy}
-            className="flex items-center gap-2"
-          >
-            {idleIcon}
-            <span>{idleText}</span>
-          </motion.span>
-        )}
-      </AnimatePresence>
+      <motion.span
+        key={status}
+        initial={status === 'idle' ? false : { opacity: .4, y: 3 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: .15, ease: [0.2, 0, 0, 1] }}
+        className="flex items-center gap-2"
+      >
+        {isLoading ? <Loader2 className="size-3.5 animate-spin" /> : isSuccess ? successIcon : isError ? errorIcon : idleIcon}
+        <span>{isLoading ? loadingText : isSuccess ? successText : isError ? errorText : idleText}</span>
+      </motion.span>
     </motion.button>
   );
 };

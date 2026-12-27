@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { motion, useMotionValue, useTransform, animate } from 'framer-motion';
+import { motion, useMotionValue, animate } from 'framer-motion';
+import { useMotionReduced } from '../../lib/motion-preference';
 import { cn } from '../../lib/utils';
 import { motionTransitions } from '../../lib/motion-tokens';
 
@@ -37,6 +38,7 @@ export const StretchSwitch: React.FC<StretchSwitchProps> = ({
   description,
   className,
 }) => {
+  const reduced = useMotionReduced();
   const [isOn, setIsOn] = useState(defaultChecked);
   const isControlled = checked !== undefined;
   const current = isControlled ? checked : isOn;
@@ -45,13 +47,15 @@ export const StretchSwitch: React.FC<StretchSwitchProps> = ({
   const [isPressed, setIsPressed] = useState(false);
 
   // Animate to the new x whenever current changes
-  React.useEffect(() => {
-    animate(x, current ? TRAVEL : 0, motionTransitions.springSnappy);
-  }, [current, x]);
-
-  // Stretch the thumb: while pressed, scaleX -> 1.18, scaleY -> 0.86 — looks stretched.
-  const scaleX = useTransform(x, () => (isPressed ? 1.18 : 1));
-  const scaleY = useTransform(x, () => (isPressed ? 0.86 : 1));
+  React.useLayoutEffect(() => {
+    const target = current ? TRAVEL : 0;
+    if (reduced) {
+      x.jump(target);
+      return;
+    }
+    const animation = animate(x, target, motionTransitions.springSnappy);
+    return () => animation.stop();
+  }, [current, x, reduced]);
 
   const handleToggle = () => {
     if (disabled) return;
@@ -105,7 +109,9 @@ export const StretchSwitch: React.FC<StretchSwitchProps> = ({
         style={{ paddingInline: TRACK_PADDING }}
       >
         <motion.span
-          style={{ x, scaleX, scaleY, width: THUMB_SIZE, height: THUMB_SIZE }}
+          style={{ x, width: THUMB_SIZE, height: THUMB_SIZE }}
+          animate={isPressed && !reduced ? { scaleX: 1.18, scaleY: 0.88 } : { scaleX: 1, scaleY: 1 }}
+          transition={motionTransitions.springSnappy}
           className={cn(
             'pointer-events-none block my-auto rounded-full shadow-xs origin-center',
             current ? 'bg-[var(--bg)]' : 'bg-[var(--text-secondary)]'

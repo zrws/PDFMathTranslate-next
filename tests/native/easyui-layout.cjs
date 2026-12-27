@@ -174,6 +174,7 @@ const data = {
       window.replace = patch=>{Object.assign(state,patch);refresh()};
       window.retries = 0;
       window.browseCount = 0;
+      window.previewCount = 0;
       window.settingsPatch = data => send({type:'patch',data});
       window.changeUpdates = (supportsUpdates) =>
         send({type:'patch',data:{supportsUpdates},changedTasks:[]});
@@ -185,6 +186,10 @@ const data = {
         postMessage({ id, action, data }) {
           if (action === 'ready') return refresh();
           if (action === 'browsePdf') window.browseCount++;
+          if (action === 'preview') window.previewCount++;
+          if (action === 'taskAction' && data.name==='cancel') window.cancelledTask=data.id;
+          if (action === 'command' && data.name==='saveProfile' && window.saveFailure)
+            return send({type:'reply',id,ok:false,data:window.saveFailure});
           let value = { success: true };
           if(action==='taskAction'&&data.name==='retry'){
             window.retries++;
@@ -622,14 +627,51 @@ const data = {
       if (width === 768) await button('切换深色').click();
       if (width === 1366) await button('切换浅色').click();
       await goto('模型渠道');
-      await p.locator('[data-component="ModelPicker"] button').first().click();
+      const modelButton = p.locator('[data-component="ModelPicker"] button').first();
+      await modelButton.click();
       const list = p.getByRole('listbox');
       await list.waitFor();
       await p.waitForTimeout(400);
       assert(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'model list overflow');
       await p.screenshot({ path: path.join(dest, width + '-models.png') });
+      if (width === 768) {
+        const search = p.getByRole('combobox', { name: '搜索模型' });
+        await search.fill('model 2');
+        await p.waitForFunction(() => {
+          const id = document.activeElement.getAttribute('aria-activedescendant');
+          return id && !/\s/.test(id) && document.getElementById(id)?.textContent.includes('model 2');
+        });
+        await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+        await p.keyboard.press('Tab');
+        assert(await button('清空搜索').evaluate(el => el === document.activeElement));
+        await p.keyboard.press('Enter');
+        assert.equal(await search.inputValue(), '', 'clearing the query must not select a model');
+        assert(await search.evaluate(el => el === document.activeElement));
+      }
       await p.keyboard.press('Escape');
       await p.getByRole('dialog').waitFor({ state: 'hidden' });
+      await p.waitForFunction(() => document.activeElement.closest('[data-component="ModelPicker"]'));
+      if (width === 768) {
+        await p.setViewportSize({ width: 640, height: 480 });
+        await p.evaluate(() => window.settingsPatch({
+          detectedModels: Array.from({length: 100}, (_, i) => 'model ' + i), model: 'model 92',
+        }));
+        await modelButton.click();
+        await p.waitForFunction(() => {
+          const list = document.querySelector('[role=listbox]');
+          const row = list?.querySelector('[aria-selected=true]');
+          if (!row?.textContent.includes('model 92')) return false;
+          const r = row.getBoundingClientRect(), b = list.getBoundingClientRect();
+          return r.top >= b.top - 1 && r.bottom <= b.bottom + 1 &&
+            b.top >= document.querySelector('[data-page-scroll]').getBoundingClientRect().top &&
+            b.bottom <= innerHeight;
+        });
+        await p.locator('[data-page-scroll]').evaluate(el => el.scrollTo(0, 0));
+        await list.waitFor({ state: 'hidden' });
+        assert.equal(await modelButton.getAttribute('aria-expanded'), 'false');
+        await p.evaluate(() => window.replace({}));
+        await p.setViewportSize({ width, height: 760 });
+      }
       for (const name of ['第二渠道', channel]) {
         await p.locator('main aside button').filter({ hasText: name }).click();
         await button('切换到此渠道').click();
@@ -712,6 +754,7 @@ const data = {
     await p.getByText('设置已保存。',{exact:true}).waitFor();
     assert.equal(await p.getByText(/QPS 需为/).count(),0);
     console.log('Search, history, preview recovery, retry, partial save and validation passed.');
+    await require('./easyui-interactions.cjs')(p,goto,button);
     console.log(
       'grids',
       results.filter((r) => r.title === '翻译工作台'),

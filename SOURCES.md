@@ -34,6 +34,8 @@
 
 - [组件来源清单](desktop/EasyUi.Web/upstream.json) 记录组件下载地址、上游校验值和本地改动。本项目对中文标签、无障碍名称、窄窗口导航、窗口控制按钮及文件导入方式等进行了适配。
 - 本项目用 React 和 TypeScript 组织[七个工作页面](desktop/EasyUi.Web/src/main.tsx)，包括翻译工作台、文档输出、术语表、任务队列、模型渠道、调用记录和设置。详情见[高级设置](desktop/EasyUi.Web/src/AdvancedSettings.tsx)与[调用记录](desktop/EasyUi.Web/src/CallHistory.tsx)。
+- [Base UI](https://github.com/mui/base-ui) 的 Dialog、Popover、Progress 和 Tooltip 负责专注预览、选模浮层、进度和快捷键提示。[Motion](https://github.com/motiondivision/motion) 驱动界面过渡。[TanStack Virtual](https://github.com/TanStack/virtual) 在批量导入时只挂载可见文件和相邻行。三者采用 MIT 许可，图标使用 [Lucide](https://lucide.dev/license)。
+- 本项目制作了[导入区的纸张图标](desktop/EasyUi.Web/src/components/DocumentMark.tsx)，实现了[批量搜索和键盘导航](desktop/EasyUi.Web/src/PendingDocuments.tsx)、[原译文分别记页与专注预览](desktop/EasyUi.Web/src/DocumentPreview.tsx)，并对接 Windows 的减少动画偏好。Rust 服务确认取消状态，宿主按块处理预览图像。切换阅读模式时复用当前页，切换页面后仅保留阅读位置。
 - 构建时将页面资源嵌入 `PDFMathTranslate.exe`。[Rust 宿主](desktop/RustHost/src) 创建 Win32 窗口，使用 Microsoft WebView2 显示页面。[消息桥](desktop/EasyUi.Web/src/bridge.ts) 将页面操作交给宿主处理。依赖版本由 [package-lock.json](desktop/EasyUi.Web/package-lock.json) 锁定，包内 `licenses` 目录保留 EasyUI 及其他依赖的许可。
 
 ## 翻译流程与兼容性

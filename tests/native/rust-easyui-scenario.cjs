@@ -178,6 +178,16 @@ async function exercise(page, model, fixture) {
   await button('预览 ' + fixture.name).waitFor(long);
   const source = await preview();
   await shot('source');
+  await button('专注预览').click();
+  const focus=page.getByRole('dialog',{name:'专注预览'});
+  await focus.waitFor();
+  await button('适合宽度').click();
+  assert.deepEqual(await preview(),source);
+  await shot('focus-reading');
+  await button('适合整页').click();
+  await page.keyboard.press('Escape');
+  await focus.waitFor({state:'hidden'});
+  await page.waitForFunction(()=>document.activeElement.getAttribute('aria-label')==='专注预览');
   const dual=options.getByRole('switch',{name:'双语对照',exact:true});
   const mono=options.getByRole('switch',{name:'仅译文',exact:true});
   for(const sw of [dual,mono]){

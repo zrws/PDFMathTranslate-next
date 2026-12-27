@@ -45,7 +45,9 @@ export interface AnimatedFileUploadProps {
   dropTitle?: string;
   dropIcon?: React.ReactNode;
   /** Custom label for secondary browse action */
-  dropSubtitle?: string;
+  dropSubtitle?: React.ReactNode;
+  dragTitle?: string;
+  shortcut?: string;
   /** Layout mode: standard full-size or compact inline */
   variant?: 'standard' | 'compact';
   /** Disabled state */
@@ -110,6 +112,8 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   dropTitle = 'Drop files here',
   dropIcon,
   dropSubtitle = 'or browse from your device',
+  dragTitle,
+  shortcut,
   variant = 'standard',
   disabled = false,
   initialFiles,
@@ -252,10 +256,19 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
     [disabled, maxSize, multiple, maxFiles, onBatch, onFilesSelected, onUploadComplete, uploadHandler, simulateUpload, externalCompletedList]
   );
 
+  React.useEffect(() => {
+    if (disabled) setIsDragOver(false);
+  }, [disabled]);
+
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!disabled && !isDragOver) {
+    if (disabled || !e.dataTransfer.types.includes('Files')) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    e.dataTransfer.dropEffect = 'copy';
+    if (!isDragOver) {
       setIsDragOver(true);
     }
   };
@@ -263,6 +276,7 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     setIsDragOver(false);
   };
 
@@ -355,20 +369,23 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
         onKeyDown={(e) => {
           if ((e.key === 'Enter' || e.key === ' ') && !disabled) {
             e.preventDefault();
-            inputRef.current?.click();
+            if (!e.repeat) inputRef.current?.click();
           }
         }}
         tabIndex={disabled ? -1 : 0}
         role="button"
         aria-disabled={disabled}
+        aria-keyshortcuts={shortcut}
+        data-drop-zone={variant}
+        data-dragging={isDragOver && !disabled ? '' : undefined}
         animate={{
-          scale: isDragOver ? 1.01 : 1,
+          scale: isDragOver ? 1.004 : 1,
         }}
         transition={motionTransitions.springSnappy}
         className={cn(
           'relative flex flex-col items-center justify-center text-center cursor-pointer border border-dashed rounded-xl transition-colors focus-ring',
           isDragOver ? 'border-accent-blue bg-surface-hover' : 'border-border bg-surface-raised hover:bg-surface-hover',
-          isCompact ? 'flex-row gap-2 px-3 py-2' : 'gap-2 px-8 py-12 min-h-[250px]',
+          isCompact ? 'flex-row gap-2 px-3 py-2' : 'gap-2 px-5 py-6 min-h-[250px]',
           disabled && 'opacity-40 cursor-not-allowed border-solid'
         )}
       >
@@ -378,13 +395,13 @@ export const AnimatedFileUpload: React.FC<AnimatedFileUploadProps> = ({
             scale: isDragOver ? 1.08 : 1,
           }}
           transition={motionTransitions.springSnappy}
-          className={cn('grid place-items-center text-text-secondary', isCompact ? 'size-5' : 'size-16 rounded-2xl border border-white/80 bg-white/85 mb-3 shadow-sm dark:border-white/15 dark:bg-slate-800')}
+          className={cn('grid place-items-center text-text-secondary', isCompact ? 'size-5' : dropIcon ? 'mb-2' : 'size-16 rounded-2xl border border-white/80 bg-white/85 mb-3 shadow-sm dark:border-white/15 dark:bg-slate-800')}
         >
           {dropIcon ?? <Upload className={cn('w-5 h-5 transition-colors', isDragOver ? 'text-text-primary' : 'text-text-subtle')} />}
         </motion.div>
 
         <div className="space-y-1">
-          <p className={cn('font-medium text-text-primary', isCompact ? 'text-sm' : 'text-lg')}>{dropTitle}</p>
+          <p className={cn('font-medium text-text-primary', isCompact ? 'text-sm' : 'text-lg')}>{isDragOver && dragTitle ? dragTitle : dropTitle}</p>
           {(dropSubtitle || Boolean(maxSize)) && <p className="text-xs text-text-secondary">
             {dropSubtitle}{' '}
             {Boolean(maxSize) && (

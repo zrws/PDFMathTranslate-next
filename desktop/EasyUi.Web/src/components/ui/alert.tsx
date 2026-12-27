@@ -83,7 +83,7 @@ export function Alert({
             {dismissible && (
               <button
                 type="button"
-                aria-label="Dismiss"
+                aria-label="关闭提示"
                 onClick={() => setVisible(false)}
                 className="-mr-1 -mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-neutral-400 outline-none transition hover:bg-black/5 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/50 active:scale-95 dark:hover:bg-white/10 dark:hover:text-white dark:focus-visible:ring-neutral-600/60"
               >

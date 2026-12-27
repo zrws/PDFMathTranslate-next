@@ -171,6 +171,18 @@ async function main() {
     assert.equal(await version.getAttribute("aria-checked"), "true");
     assert.deepEqual(await p.evaluate(() => window.previewHarness.requests.map(r => [r.output,r.page])),
       [[false,1],[false,2],[true,1],[true,3],[true,3]]);
+    // The original and translated versions need separate page cursors.
+    const requests = () => p.evaluate(() => window.previewHarness.requests.length);
+    const before = await requests();
+    await button("专注预览").click();
+    await p.getByRole("dialog", { name:"专注预览" }).waitFor();
+    await version.click();
+    await p.getByRole("img", {name:"PDF 第 2 页"}).waitFor();
+    await version.click();
+    await p.getByRole("img", {name:"PDF 第 3 页"}).waitFor();
+    await p.keyboard.press("Escape");
+    await p.getByRole("dialog").waitFor({state:"hidden"});
+    assert.equal(await requests(),before+2);
     assert.deepEqual(errors, []);
     console.log("EasyUI legacy migration: manual reload, missing source and output-only preview passed.");
   } finally { await browser.close(); }

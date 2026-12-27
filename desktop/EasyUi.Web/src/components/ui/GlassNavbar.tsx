@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Menu, X, ArrowRight, ExternalLink } from 'lucide-react';
+import { useMotionReduced } from '../../lib/motion-preference';
 import { cn } from '../../lib/utils';
 import { motionTransitions } from '../../lib/motion-tokens';
 
@@ -74,18 +75,14 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
   className,
   onItemSelect,
 }) => {
+  const reduced = useMotionReduced();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [activeItem, setActiveItem] = useState<string>(
+  const [fallbackItem, setActiveItem] = useState<string>(
     activeId || (items.find((i) => i.active)?.label ?? items[0]?.label ?? '')
   );
+  const activeItem = activeId || fallbackItem;
   const navRef = useRef<HTMLElement>(null);
-
-  useEffect(() => {
-    if (activeId) {
-      setActiveItem(activeId);
-    }
-  }, [activeId]);
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 980px)');
@@ -131,7 +128,10 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
     if (onItemSelect) {
       onItemSelect(item);
     }
-    setMobileMenuOpen(false);
+    if (mobileMenuOpen) {
+      navRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus({ preventScroll: true });
+      setMobileMenuOpen(false);
+    }
   };
 
   const isFloating = variant === 'floating';
@@ -174,7 +174,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
 
           {/* Desktop Navigation Links */}
           <div
-            className="hidden min-[980px]:flex items-center gap-1 relative"
+            className="hidden min-[980px]:flex items-center gap-1 relative isolate"
             onMouseLeave={() => setHoveredIndex(null)}
           >
             {items.map((item, idx) => {
@@ -190,7 +190,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
                   onClick={(e) => handleLinkClick(e, item)}
                   onMouseEnter={() => setHoveredIndex(idx)}
                   className={cn(
-                    'relative isolate whitespace-nowrap px-2 py-2 lg:px-3 text-xs font-medium rounded-full transition-colors duration-150 flex items-center gap-1.5 focus-ring select-none cursor-pointer',
+                    'relative whitespace-nowrap px-2 py-2 lg:px-3 text-xs font-medium rounded-full transition-colors duration-150 flex items-center gap-1.5 focus-ring select-none cursor-pointer',
                     isCurrent
                       ? 'text-text-primary'
                       : 'text-text-subtle hover:text-text-primary'
@@ -198,25 +198,25 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
                   aria-current={isCurrent ? 'page' : undefined}
                 >
                   {/* Hover spotlight background */}
-                  {hoveredIndex === idx && (
+                  {hoveredIndex === idx && !isCurrent && (
                     <motion.div
-                      layoutId="navbar-hover-pill"
-                      className="absolute inset-0 rounded-full bg-surface-raised -z-10"
+                      layoutId={reduced ? undefined : "navbar-hover-pill"}
+                      className="pointer-events-none absolute inset-0 rounded-full bg-surface-raised -z-10"
                       transition={motionTransitions.springSnappy}
                     />
                   )}
 
-                  {/* Active indicator pill (when not hovered over another item) */}
-                  {isCurrent && hoveredIndex === null && (
+                  {/* Keep the current location visible while exploring other tabs. */}
+                  {isCurrent && (
                     <motion.div
-                      layoutId="navbar-active-pill"
-                      className="absolute inset-0 rounded-full bg-white/95 shadow-sm dark:bg-slate-700 -z-10"
+                      layoutId={reduced ? undefined : "navbar-active-pill"} data-active-pill=""
+                      className="pointer-events-none absolute inset-0 rounded-full bg-white/95 shadow-sm dark:bg-slate-700 -z-10"
                       transition={motionTransitions.springGentle}
                     />
                   )}
 
                   {item.icon && (
-                    <span className="w-3.5 h-3.5 text-current shrink-0">
+                    <span className="grid size-4 place-items-center shrink-0">
                       {item.icon}
                     </span>
                   )}
@@ -271,13 +271,14 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
         </nav>
 
         {/* Mobile Dropdown Menu */}
+        <div inert={!mobileMenuOpen}>
         <AnimatePresence>
           {mobileMenuOpen && (
             <motion.div
               initial={{ opacity: 0, y: -8, height: 0 }}
               animate={{ opacity: 1, y: 0, height: 'auto' }}
               exit={{ opacity: 0, y: -8, height: 0, transition: { duration: 0.15 } }}
-              transition={motionTransitions.springGentle}
+              transition={motionTransitions.easeFast}
               className="overflow-hidden min-[980px]:hidden pt-3 mt-3 border-t border-border"
             >
               <div className="flex max-h-[calc(100dvh-7rem)] flex-col gap-1 overflow-y-auto overscroll-contain pb-2">
@@ -325,6 +326,7 @@ export const GlassNavbar: React.FC<GlassNavbarProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
       </div>
     </header>
   );

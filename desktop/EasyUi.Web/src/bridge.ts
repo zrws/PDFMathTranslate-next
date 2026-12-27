@@ -5,7 +5,7 @@ export type Task = {
   legacyWeb?:boolean; hasSource?:boolean;
   peakRssBytes?:number|null; totalSeconds?:number|null; layoutCacheHits?:number|null;
   skippedScans?:number|null; extractionComplete?:boolean|null; mainTokens?:number|null; termTokens?:number|null;
-  id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; unplacedLines?:number; glossaryReused?:boolean; glossaryScope?:string};
+  id:string; filename:string; status:string; phase:string; statusLabel:string; stage:string; error:string; progress:number|null; cancelling?:boolean; terminal:boolean; articleKey:string; articleTitle:string; createdLabel:string; channelName:string; languages:string; kinds:string[]; savedFiles:SavedFile[]; stagedFiles?:{kind:string; filename:string; fullPath:string}[]; requestedDirectory?:string; saveError?:string; saving?:boolean; unplacedLines?:number; glossaryReused?:boolean; glossaryScope?:string};
 export type Channel = {id:string; name:string; summary:string; service:string; model:string; apiKeySet:boolean};
 export type ProviderValue = string | number | boolean | null;
 export type ChannelGuide = {

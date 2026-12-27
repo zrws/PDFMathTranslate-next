@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, createContext, useContext } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { Popover } from '@base-ui/react/popover';
 import {
   ChevronDown,
@@ -20,6 +20,7 @@ import {
   LayoutGrid,
   List,
 } from 'lucide-react';
+import { useMotionReduced } from '../../lib/motion-preference';
 import { cn } from '../../lib/utils';
 
 // =============================================================================
@@ -140,7 +141,7 @@ export const DataTableToolbar: React.FC<DataTableToolbarProps> = ({
 
   const visibleCount = columns.filter(col => !hiddenColumnIds.has(col.id)).length;
   const selectedCount = selectedRowIds.size;
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useMotionReduced();
 
   return (
     <div className={cn('px-3.5 py-3 sm:px-7 sm:py-5 border-b border-border/50 space-y-3 sm:space-y-4 select-none', className)}>
@@ -688,7 +689,7 @@ export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
     totalPages,
     totalFilteredCount,
   } = useDataTable();
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useMotionReduced();
 
   const startRecord = totalFilteredCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
   const endRecord = Math.min(currentPage * pageSize, totalFilteredCount);

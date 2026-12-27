@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 
 const modules = [
   '@babel/runtime','@base-ui/react','@base-ui/utils','@floating-ui/core','@floating-ui/dom',
-  '@floating-ui/react-dom','@floating-ui/utils','clsx','framer-motion','lucide-react',
+  '@tanstack/react-virtual','@tanstack/virtual-core','@floating-ui/react-dom','@floating-ui/utils','clsx','framer-motion','lucide-react',
   'motion-dom','motion-utils','react','react-dom','reselect','scheduler','tailwind-merge',
   'tailwindcss','use-sync-external-store',
 ];

@@ -11,12 +11,13 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { Popover } from "@base-ui/react/popover";
+import { useMotionReduced } from "../../lib/motion-preference";
 import {
   AnimatePresence,
   LayoutGroup,
   motion,
   useDragControls,
-  useReducedMotion,
 } from "framer-motion";
 
 /* -------------------------------------------------------------------------- */
@@ -29,7 +30,7 @@ import {
 /*  • A highlight that glides between rows as you arrow or hover               */
 /*  • Full keyboard: ↑ ↓ Home End Enter Esc · type to filter · focus returns   */
 /*                                                                             */
-/*  One file · deps: react 19, react-dom, framer-motion, tailwindcss.          */
+/*  Desktop positioning and focus management use Base UI Popover.             */
 /*  Light + dark · 16px inputs on phones (no iOS zoom) · reduced-motion aware. */
 /* -------------------------------------------------------------------------- */
 
@@ -82,7 +83,8 @@ export interface ModelPickerProps {
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(" ");
-const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
+// Model IDs come from the provider and can contain spaces. ARIA IDREFs cannot.
+const optionId = (uid: string, id: string) => `${uid}-opt-${encodeURIComponent(id)}`;
 
 const MARKS = ["#6d7cff", "#34d1bf", "#ffb44c", "#ff6b8b", "#a78bfa", "#5ac8fa"];
 const markColor = (s: string) => {
@@ -209,21 +211,42 @@ interface PanelProps {
 }
 
 function Panel(p: PanelProps) {
-  const reduce = useReducedMotion();
+  const reduce = useMotionReduced();
   const listId = `${p.uid}-list`;
+  const activeId = p.activeId ? optionId(p.uid, p.activeId) : undefined;
+
+  // The portal mounts after the trigger. Keep the current model visible once
+  // positioning has settled, without also scrolling the form behind the list.
+  const reveal = useCallback(() => {
+    const list = p.listRef.current;
+    const row = list?.querySelector("[data-highlighted]");
+    if (!list || !row) return;
+    const bounds = list.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+  }, [p.listRef]);
+  useLayoutEffect(reveal, [reveal, activeId, p.query]);
+  useLayoutEffect(() => {
+    const list = p.listRef.current;
+    if (!list) return;
+    const resize = new ResizeObserver(reveal);
+    resize.observe(list);
+    return () => resize.disconnect();
+  }, [p.listRef, reveal]);
 
   return (
     <div onKeyDown={p.onKeyDown} className="flex min-h-0 flex-1 flex-col">
       {p.searchable && (
         <div className="px-3 pb-2 pt-1 sm:pt-3">
-          <label className="relative flex items-center">
+          <div className="relative flex items-center">
             <Ico d={P.search} className="pointer-events-none absolute left-3 h-4 w-4 text-neutral-400" />
             <input
               ref={p.searchRef}
               role="combobox"
               aria-expanded
               aria-controls={listId}
-              aria-activedescendant={p.activeId ? `${p.uid}-opt-${p.activeId}` : undefined}
+              aria-activedescendant={activeId}
               aria-autocomplete="list"
               aria-label="搜索模型"
               value={p.query}
@@ -247,7 +270,7 @@ function Panel(p: PanelProps) {
                 <Ico d={P.x} className="h-3.5 w-3.5" sw={2} />
               </button>
             )}
-          </label>
+          </div>
         </div>
       )}
 
@@ -259,11 +282,11 @@ function Panel(p: PanelProps) {
           role="listbox"
           aria-label={p.title}
           tabIndex={p.searchable ? -1 : 0}
-          aria-activedescendant={!p.searchable && p.activeId ? `${p.uid}-opt-${p.activeId}` : undefined}
+          aria-activedescendant={p.searchable ? undefined : activeId}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5 outline-none"
         >
           {p.total === 0 ? (
-            <p className="px-4 py-10 text-center text-[13.5px] text-neutral-500">
+            <p className="break-all px-4 py-10 text-center text-[13.5px] text-neutral-500">
               没有匹配“{p.query}”的模型。
             </p>
           ) : (
@@ -277,11 +300,12 @@ function Panel(p: PanelProps) {
                   return (
                     <div
                       key={m.id}
-                      id={`${p.uid}-opt-${m.id}`}
+                      id={optionId(p.uid, m.id)}
                       role="option"
+                      data-highlighted={active || undefined}
                       aria-selected={selected}
                       aria-disabled={m.disabled || undefined}
-                      onPointerEnter={(e) => e.pointerType === "mouse" && !m.disabled && p.setActive(m.id)}
+                      onPointerMove={(e) => e.pointerType === "mouse" && !active && !m.disabled && p.setActive(m.id)}
                       onClick={() => p.onPick(m)}
                       className={cx(
                         "relative flex min-h-[52px] items-start gap-2.5 rounded-lg px-2.5 py-2 [-webkit-tap-highlight-color:transparent]",
@@ -330,20 +354,15 @@ function Panel(p: PanelProps) {
                         )}
                       </span>
 
-                      <span className="relative mt-0.5 flex h-5 shrink-0 items-center">
+                      <span className="relative mt-0.5 flex h-5 min-w-[18px] shrink-0 items-center">
                         {m.disabled ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.06] px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-white/[0.09] dark:text-neutral-300">
                             <Ico d={P.lock} className="h-3 w-3" sw={2} />
                             {m.disabledReason ?? "Locked"}
                           </span>
-                        ) : (
+                        ) : selected && (
                           <svg viewBox="0 0 24 24" className="h-[18px] w-[18px] text-neutral-900 dark:text-neutral-100" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                            <motion.path
-                              d={P.check}
-                              initial={false}
-                              animate={{ pathLength: selected ? 1 : 0, opacity: selected ? 1 : 0 }}
-                              transition={{ duration: reduce ? 0 : 0.25, ease: EASE_OUT }}
-                            />
+                            <path d={P.check} />
                           </svg>
                         )}
                       </span>
@@ -378,7 +397,7 @@ export function ModelPicker({
   disabled = false,
   className = "",
 }: ModelPickerProps) {
-  const reduce = useReducedMotion();
+  const reduce = useMotionReduced();
   const uid = useId().replace(/:/g, "");
   const desktop = useMedia("(min-width: 640px)");
   const drag = useDragControls();
@@ -398,8 +417,9 @@ export function ModelPicker({
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [filterHeight, setFilterHeight] = useState(0);
   const [active, setActive] = useState<string | null>(null);
-  const [pos, setPos] = useState<{ left: number; width: number; maxH: number; top?: number; bottom?: number; ox: number; up: boolean } | null>(null);
+  const scrolledAway = useRef(false);
   const [announce, setAnnounce] = useState("");
 
   const showSearch = searchable === "auto" ? models.length > 6 : searchable;
@@ -426,16 +446,18 @@ export function ModelPicker({
   }, [models, query]);
 
   /* --------------------------------- open / close --------------------------------- */
+  const resetSelection = () => setActive(selected && !selected.disabled ? selected.id : models.find((m) => !m.disabled)?.id ?? null);
   const openPicker = () => {
     if (disabled) return;
+    scrolledAway.current = false;
     setQuery("");
-    setActive(selected && !selected.disabled ? selected.id : models.find((m) => !m.disabled)?.id ?? null);
+    resetSelection();
     setOpen(true);
   };
   const close = useCallback((refocus = true) => {
     setOpen(false);
-    if (refocus) requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
-  }, []);
+    if (!desktop && refocus) requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+  }, [desktop]);
   const pick = (m: AIModel) => {
     if (m.disabled) return;
     if (value === undefined) setInner(m.id);
@@ -448,71 +470,28 @@ export function ModelPicker({
   useEffect(() => {
     if (!open) return;
     if (!flat.some((m) => m.id === active && !m.disabled)) setActive(flat.find((m) => !m.disabled)?.id ?? null);
-    if (query) setAnnounce(`${flat.length} ${flat.length === 1 ? "model" : "models"}`);
+    setAnnounce(query ? `找到 ${flat.length} 个模型` : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flat, open]);
 
-  // keep the active row in view while arrowing
+  // The desktop popover manages its own initial and final focus. A deliberate
+  // scroll away from its anchor dismisses it without pulling the page back.
   useEffect(() => {
-    if (!open || !active) return;
-    document.getElementById(`${uid}-opt-${active}`)?.scrollIntoView({ block: "nearest" });
-  }, [active, open, uid]);
-
-  // focus the search box (or the list) when it opens
-  useEffect(() => {
-    if (!open) return;
+    const trigger = triggerRef.current;
+    if (!open || !trigger) return;
+    if (desktop) {
+      const observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) {
+          scrolledAway.current = true;
+          setOpen(false);
+        }
+      });
+      observer.observe(trigger);
+      return () => observer.disconnect();
+    }
     const id = requestAnimationFrame(() => (showSearch ? searchRef.current : listRef.current)?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(id);
   }, [open, showSearch, desktop]);
-
-  /* --------------------------------- popover position --------------------------------- */
-  useLayoutEffect(() => {
-    if (!open || !desktop) return;
-    const place = () => {
-      const t = triggerRef.current?.getBoundingClientRect();
-      if (!t) return;
-      const vw = window.innerWidth, vh = window.innerHeight;
-      const width = Math.min(380, vw - 16);
-      const left = Math.max(8, Math.min(t.left, vw - 8 - width));
-      const below = vh - t.bottom - 16;
-      const above = t.top - 16;
-      const want = 440;
-      const up = below < Math.min(want, 300) && above > below;
-      setPos({
-        left,
-        width,
-        up,
-        maxH: Math.max(220, Math.min(want, up ? above : below)),
-        top: up ? undefined : t.bottom + 8,
-        bottom: up ? vh - t.top + 8 : undefined,
-        ox: clamp(t.left + t.width / 2 - left, 16, width - 16),
-      });
-    };
-    place();
-    let raf = 0;
-    const onMove = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(place);
-    };
-    window.addEventListener("resize", onMove);
-    window.addEventListener("scroll", onMove, true);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onMove);
-      window.removeEventListener("scroll", onMove, true);
-    };
-  }, [open, desktop]);
-
-  /* ---------------------------- outside click, scroll lock ---------------------------- */
-  useEffect(() => {
-    if (!open || !desktop) return;
-    const down = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (!popRef.current?.contains(t) && !triggerRef.current?.contains(t)) close(false);
-    };
-    document.addEventListener("pointerdown", down);
-    return () => document.removeEventListener("pointerdown", down);
-  }, [open, desktop, close]);
 
   useEffect(() => {
     if (!open || desktop) return;
@@ -537,7 +516,10 @@ export function ModelPicker({
     setActive(enabled[next].id);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.defaultPrevented) return;
+    // Let native buttons (especially "清空搜索") handle their own Enter key.
+    if (e.key !== "Escape" && e.key !== "Tab" &&
+        e.target !== searchRef.current && e.target !== listRef.current) return;
     switch (e.key) {
       case "ArrowDown":
         move(1);
@@ -562,7 +544,7 @@ export function ModelPicker({
         close();
         break;
       case "Tab": {
-        // keep focus inside while open
+        if (desktop) return; // Base UI moves focus outside a non-modal popover.
         const nodes = Array.from(popRef.current?.querySelectorAll<HTMLElement>("input,button,[href],[tabindex]:not([tabindex='-1'])") ?? []);
         if (!nodes.length) return e.preventDefault();
         const first = nodes[0], last = nodes[nodes.length - 1];
@@ -596,11 +578,13 @@ export function ModelPicker({
       ref={triggerRef}
       type="button"
       disabled={disabled}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      aria-controls={open ? `${uid}-pop` : undefined}
+      {...(!desktop && {
+        "aria-haspopup": "dialog",
+        "aria-expanded": open,
+        "aria-controls": open ? `${uid}-pop` : undefined,
+        onClick: () => (open ? close(false) : openPicker()),
+      })}
       aria-label={`更改${label}，${selected?.name ?? placeholder}`}
-      onClick={() => (open ? close(false) : openPicker())}
       onKeyDown={onTriggerKey}
       className={cx(
         "group relative inline-flex items-center text-neutral-900 transition-[background-color,box-shadow,transform] duration-150 active:scale-[0.985] disabled:pointer-events-none disabled:opacity-50 dark:text-neutral-100 [-webkit-tap-highlight-color:transparent]",
@@ -621,7 +605,7 @@ export function ModelPicker({
             initial={{ opacity: 0, y: reduce ? 0 : 8, filter: reduce ? "blur(0px)" : "blur(4px)" }}
             animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
             exit={{ opacity: 0, y: reduce ? 0 : -8, filter: reduce ? "blur(0px)" : "blur(4px)" }}
-            transition={{ duration: 0.22, ease: EASE_OUT }}
+            transition={{ duration: reduce ? 0 : 0.22, ease: EASE_OUT }}
           >
             {selected?.name ?? placeholder}
           </motion.span>
@@ -640,7 +624,12 @@ export function ModelPicker({
     activeId: active,
     searchable: showSearch,
     query,
-    setQuery,
+    setQuery: next => {
+      // Keep the search field in place if a shorter result set would flip the popup.
+      if (desktop && !query && next) setFilterHeight(popRef.current?.offsetHeight ?? 0);
+      if (!next) resetSelection();
+      setQuery(next);
+    },
     setActive,
     onPick: pick,
     onKeyDown,
@@ -652,7 +641,36 @@ export function ModelPicker({
   return (
     <div className={cx(variant === "field" ? "w-full" : "inline-block", className)}>
       {variant === "field" && <p className="mb-1.5 px-1 text-[12.5px] font-medium text-neutral-500">{label}</p>}
-      {trigger}
+      {desktop ? (
+        <Popover.Root open={open} triggerId={`${uid}-trigger`} onOpenChange={next => next ? openPicker() : close()}>
+          <Popover.Trigger id={`${uid}-trigger`} disabled={disabled} render={trigger} />
+          <Popover.Portal>
+            <Popover.Positioner
+              positionMethod="fixed"
+              align="start"
+              sideOffset={8}
+              collisionBoundary={triggerRef.current?.closest("[data-page-scroll]") ?? undefined}
+              collisionPadding={8}
+              collisionAvoidance={{ side: "flip", align: "shift" }}
+              className="z-[55]"
+            >
+              <Popover.Popup
+                ref={popRef}
+                aria-label={`选择${label}`}
+                initialFocus={showSearch ? searchRef : listRef}
+                finalFocus={() => !scrolledAway.current}
+                style={query ? { minHeight: `min(${filterHeight}px,var(--available-height))` } : undefined}
+                className={cx(
+                  "flex w-[min(380px,var(--available-width))] max-h-[min(440px,var(--available-height))] flex-col overflow-hidden rounded-2xl bg-white/95 font-sans shadow-xl ring-1 ring-black/[0.08] backdrop-blur-xl dark:bg-slate-900/95 dark:ring-white/[0.1]",
+                  !reduce && "origin-[var(--transform-origin)] transition-[opacity,scale] duration-150 ease-out data-starting-style:scale-[0.97] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0"
+                )}
+              >
+                <Panel {...panelProps} />
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+      ) : trigger}
 
       <p className="sr-only" role="status" aria-live="polite">
         {announce}
@@ -661,32 +679,6 @@ export function ModelPicker({
       {mounted &&
         createPortal(
           <AnimatePresence>
-            {open && desktop && pos && (
-              <motion.div
-                key="popover"
-                ref={popRef}
-                id={`${uid}-pop`}
-                role="dialog"
-                aria-label={`选择${label}`}
-                className="fixed z-[var(--z-dropdown)] flex flex-col overflow-hidden rounded-2xl bg-white/95 backdrop-blur-xl shadow-xl ring-1 ring-black/[0.08] dark:bg-slate-900/95 dark:ring-white/[0.1]"
-                style={{
-                  left: pos.left,
-                  width: pos.width,
-                  maxHeight: pos.maxH,
-                  top: pos.top,
-                  bottom: pos.bottom,
-                  transformOrigin: `${pos.ox}px ${pos.up ? "100%" : "0%"}`,
-                  boxShadow: "0 16px 40px -18px rgba(0,0,0,0.32), 0 2px 8px rgba(0,0,0,0.07)",
-                }}
-                initial={{ opacity: 0, scale: reduce ? 1 : 0.97, y: reduce ? 0 : pos.up ? 6 : -6 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: reduce ? 1 : 0.98, transition: { duration: 0.12 } }}
-                transition={{ duration: 0.18, ease: EASE_OUT }}
-              >
-                <Panel {...panelProps} />
-              </motion.div>
-            )}
-
             {open && !desktop && (
               <motion.div
                 key="sheet"

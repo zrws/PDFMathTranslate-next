@@ -1,0 +1,341 @@
+/* Keep the EasyUI palette; use its indicator blue to connect the active page,
+   the import area and the live progress indicator. */
+:root {
+  --action: #1d59ca;
+  --tint: #ecf4ff;
+  --card-shadow: 0 2px 4px #18345008, 0 10px 28px -16px #254a7729;
+  --ease-out: cubic-bezier(.2, 0, 0, 1);
+}
+.dark {
+  color-scheme: dark;
+  --action: #9ac7ff;
+  --tint: #1f324a;
+  --text-muted: #a1a1aa;
+  --card-shadow: 0 2px 4px #0002, 0 10px 28px -16px #0006;
+}
+:where(button, a, [role="button"], [tabindex="0"]):focus-visible,
+.focus-ring:focus-visible {
+  outline: 2px solid var(--indicator-active);
+  outline-offset: 2px;
+}
+:where(input, textarea, select).focus-ring:focus-visible {
+  outline-offset: -2px;
+}
+:where([aria-expanded], [role="button"], nav a).focus-ring:focus-visible {
+  outline-offset: -2px;
+}
+nav a[aria-current="page"] {color: var(--action)}
+nav [data-active-pill] {
+  box-shadow: 0 2px 4px #1739640c, 0 0 0 1px #2563eb1c;
+}
+nav a, nav button { -webkit-app-region: no-drag }
+.action-hint {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(18rem, 85vw);
+  padding: 6px 10px;
+  background: var(--text-primary);
+  color: var(--surface);
+  box-shadow: var(--shadow-elevated);
+  border-radius: 8px;
+  font: 12px/1.5 var(--font-sans);
+  transform-origin: var(--transform-origin);
+  transition: transform .14s var(--ease-out), opacity .12s;
+  -webkit-app-region: no-drag;
+}
+.action-hint:is([data-starting-style],[data-ending-style]) {opacity: 0; transform: scale(.96)}
+.action-hint kbd, .shortcut {
+  font: 11px/1.5 var(--font-sans);
+  letter-spacing: .01em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+}
+[data-component="SpotlightCard"], #translation-options, .workspace-card {
+  box-shadow: var(--card-shadow);
+}
+#translation-options button[aria-expanded="true"] > div:first-child > div:first-child,
+.browse-label {color: var(--action)}
+[data-drop-zone] {
+  overflow: hidden;
+  transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+[data-drop-zone] > * {pointer-events: none; position: relative}
+[data-drop-zone="standard"] {
+  min-height: clamp(13rem, 36vh, 20rem);
+  border-color: #accdf9;
+  border-radius: 17px;
+  background: linear-gradient(135deg, #f2f9ff 0%, #ffffffda 52%, #edf5ff 100%);
+}
+.dark [data-drop-zone="standard"] {
+  background: linear-gradient(135deg, #12213a 0%, #101a2eec 52%, #192740 100%);
+  border-color: #3b5677;
+}
+[data-drop-zone="standard"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--indicator-active) .8px, transparent 1px);
+  background-size: 16px 16px;
+  mask-image: radial-gradient(ellipse at 50% 72%, transparent 12%, black 95%);
+  opacity: .16;
+  pointer-events: none;
+}
+[data-drop-zone]:not([aria-disabled="true"]):is(:hover,:focus-visible,[data-dragging]) {
+  border-color: var(--indicator-active);
+}
+[data-drop-zone][data-dragging] {
+  box-shadow: inset 0 0 0 2px var(--indicator-active), inset 0 0 64px #3b82f61c;
+  border-style: solid;
+}
+[data-drop-zone="compact"] {
+  background: var(--surface);
+  color: var(--action);
+  border-color: var(--border-hover);
+}
+[data-drop-zone="compact"] p, [data-drop-zone="compact"] svg {color: var(--action)}
+.browse-label {font-weight: 500; padding-inline: 2px}
+.shortcut {display: inline-block; margin-left: 9px; background: var(--surface)}
+.document-mark {
+  position: relative;
+  display: grid;
+  width: 104px;
+  height: 84px;
+  place-items: center;
+  color: #2563eb;
+}
+.sheet {
+  position: absolute;
+  width: 53px;
+  height: 69px;
+  border: 1px solid #8db6ff;
+  border-radius: 9px;
+  background: #dceaff;
+  box-shadow: 0 5px 9px -4px #16428826;
+  transform-origin: 50% 90%;
+  transition: transform .26s var(--ease-out);
+}
+.sheet-left {transform: translate(-12px, 1px) rotate(-14deg)}
+.sheet-right {transform: translate(12px, 1px) rotate(14deg); background: #b6d4ff}
+.sheet-front {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px;
+  transform: translateY(-4px);
+  background: linear-gradient(145deg, white 40%, #edf5ff);
+  border-color: #a5c6ff;
+  box-shadow: 0 3px 12px #134caa26, inset 0 0 0 2px #ffffff70;
+}
+.sheet-line {border-radius: 2px; height: 3px; background: #c6dcff}
+.sheet-line:first-of-type {margin-top: 3px; background: #8eb9ff}
+.sheet-line:last-child {width: 66%}
+.add-seal {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  right: 10px;
+  bottom: 3px;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: linear-gradient(#448aff, #1b55e0);
+  border: 2px solid var(--surface);
+  box-shadow: 0 3px 7px #1755c834;
+  color: #fff;
+  transition: transform .22s var(--ease-out);
+}
+.add-seal svg {grid-area: 1/1; stroke-width: 2.5}
+[data-drop-zone]:not([data-dragging]) .add-seal svg:last-child,
+[data-dragging] .add-seal svg:first-child {visibility: hidden}
+html:not([data-reduce-motion]) [data-drop-zone][aria-disabled="false"]:is(:hover,:focus-visible,[data-dragging]) {
+  .sheet-left {transform: translate(-15px, 0) rotate(-22deg)}
+  .sheet-right {transform: translate(15px, 0) rotate(22deg)}
+  .sheet-front {transform: translateY(-9px)}
+  .add-seal {transform: translateY(-2px) scale(1.1)}
+}
+@media (max-height: 570px) {
+  [data-drop-zone="standard"] {min-height: 10rem; padding: 12px}
+  .document-mark {height: 70px; transform: scale(.85)}
+}
+
+/* Covers Base UI portals as well as the app when the native preference changes. */
+html[data-reduce-motion] *, html[data-reduce-motion] *::before, html[data-reduce-motion] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (forced-colors: active) {
+  :focus-visible {outline: 2px solid Highlight !important}
+  nav [aria-current="page"], [aria-pressed="true"], [role="switch"][aria-checked="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  [role="switch"] > span, [role="progressbar"] [data-progress-fill] {background: ButtonText}
+  .document-mark .sheet, .action-hint {border: 1px solid ButtonText}
+}
+
+.task-dot {
+  position: absolute;
+  top: -1px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  background: var(--indicator-active);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+[data-progress-fill] {
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--indicator-active);
+  transition: width .2s var(--ease-out), background-color .14s;
+}
+[data-progress-state="done"] [data-progress-fill] {background-color: #0a9c75}
+[data-progress-fill][data-paused] {background-color: var(--text-muted)}
+[data-progress-fill][data-indeterminate] {
+  width: 33%;
+  animation: reading-progress 1.3s ease-in-out alternate infinite;
+}
+@keyframes reading-progress {from {transform: translateX(0)} to {transform: translateX(203%)}}
+[data-progress-state="running"] [aria-current="step"] > div > span:first-child {
+  border-color: var(--indicator-active);
+  color: var(--action);
+  background-color: var(--tint);
+}
+.output-file {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  background: color-mix(in srgb, var(--surface-hover) 64%, var(--surface));
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 12px;
+  transition: border-color .16s, background-color .16s;
+}
+.output-file:is(:hover,:focus-within) {
+  background: var(--surface);
+  border-color: var(--border-hover);
+}
+.output-file > div:nth-child(2) {flex: 1 1 13rem}
+.output-file > div:last-child {margin-left: auto}
+.output-file > span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--action);
+  background: var(--tint);
+}
+.output-file > .table-icon {background: #0a9c7518; color: #047857}
+.dark .output-file > .table-icon {color: #6ee7b7}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion]) :where([aria-label="翻译结果"],[aria-label="任务状态"]) {
+    animation: task-appear .2s var(--ease-out);
+  }
+}
+@keyframes task-appear {from {opacity: .4; transform: translateY(5px)}}
+
+.reader-card {
+  --reading-height: clamp(13rem, calc(100dvh - 25rem), 50rem);
+  min-height: calc(var(--reading-height) + 6.5rem);
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+}
+.pdf-reader {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: auto var(--reading-height) auto;
+  padding-inline: 10px;
+  color: var(--text-primary);
+}
+.reader-toolbar, .reader-controls {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  gap: 8px;
+}
+.reader-toolbar {justify-content: space-between; padding-inline: 6px 0}
+.reader-controls {justify-content: center; flex-wrap: wrap; padding-block: 6px}
+.reading-surface {
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #edf1f6;
+  box-shadow: inset 0 0 0 1px #00000008;
+  border-radius: 11px;
+  padding: 14px;
+}
+.dark .reading-surface {background: #101115}
+.reading-surface:focus-visible {outline-offset: -2px}
+.reading-surface img {
+  display: block;
+  max-height: 100%;
+  object-fit: contain;
+  box-shadow: 0 1px 2px #142b5012, 0 4px 13px #142b5012;
+  animation: page-arrival .16s var(--ease-out);
+}
+.reading-surface[data-wide="true"] {
+  display: block;
+  overscroll-behavior: contain;
+}
+.reading-surface[data-wide="true"] img {width: 100%; max-height: none}
+.reading-delay {animation: page-arrival .12s ease .15s backwards}
+@keyframes page-arrival {from {opacity: 0; transform: translateY(2px)}}
+.reader-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  background: rgb(6 17 35 / .52);
+  animation: reader-fade .14s ease-out;
+}
+.reader-dialog {
+  position: fixed;
+  inset: clamp(8px, 2vw, 24px);
+  z-index: var(--z-modal);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 20px 60px #0003;
+  animation: open-reader .2s var(--ease-out);
+}
+@keyframes reader-fade {from {opacity: 0}}
+@keyframes open-reader {from {transform: translateY(6px) scale(.985); opacity: .45}}
+.reader-dialog .pdf-reader {height: 100%; grid-template-rows: auto minmax(0,1fr) auto}
+.reader-dialog .reading-surface {overscroll-behavior: contain}
+@media (max-width:899px) {
+  .reader-card {--reading-height: clamp(12rem, calc(100dvh - 14rem), 42rem)}
+}
+
+[data-channel-actions] {border-bottom: 1px solid var(--border-subtle)}
+[data-response="loading"] {cursor: progress; opacity: .85}
+[data-response="idle"][data-variant="primary"]:disabled {
+  background: #e2e8f0;
+  border-color: #d9e1eb;
+  color: #596679;
+  opacity: 1;
+}
+.dark [data-response="idle"][data-variant="primary"]:disabled {
+  background: #242933;
+  border-color: #303a48;
+  color: #afb8c5;
+}
+[data-response="success"] {background: #ebfaf3; color: #046345; border-color: #bce8d5}
+[data-response="error"] {background: #fff1f2; color: #ac193f; border-color: #fecdd3}
+.dark [data-response="success"] {background: #10332e; color: #83e8c7; border-color: #1b5449}
+.dark [data-response="error"] {background: #3f1b27; color: #ffb0c0; border-color: #68293c}
+:is([data-response="success"], [data-response="error"]) svg {color: inherit}
+
+.pending-list button:focus-visible {outline-offset: -2px}
+.pending-list [aria-pressed="true"] {
+  color: var(--action);
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--indicator-active) 25%, transparent);
+}

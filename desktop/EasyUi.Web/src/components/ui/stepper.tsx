@@ -94,7 +94,7 @@ export function Stepper({ steps, current, onStepChange, orientation = "horizonta
               )}
             >
               {step.title}
-              {state === "complete" && <span className="sr-only"> (completed)</span>}
+              {state === "complete" && <span className="sr-only">（已完成）</span>}
             </span>
             {step.description && (
               <span className="truncate text-xs text-neutral-400 dark:text-neutral-500">{step.description}</span>

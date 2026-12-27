@@ -3,6 +3,7 @@
 import React, { useId, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
+import { useMotionReduced } from '../../lib/motion-preference';
 import { cn } from '../../lib/utils';
 import { motionTransitions } from '../../lib/motion-tokens';
 
@@ -26,6 +27,7 @@ export const SmoothAccordion: React.FC<SmoothAccordionProps> = ({
   defaultOpen = [],
   className,
 }) => {
+  const reduced = useMotionReduced();
   const baseId = useId();
   const [openIds, setOpenIds] = useState<string[]>(defaultOpen);
 
@@ -68,15 +70,15 @@ export const SmoothAccordion: React.FC<SmoothAccordionProps> = ({
               </motion.div>
             </button>
 
-            <div id={baseId + '-panel-' + item.id} role="region" aria-labelledby={baseId + '-trigger-' + item.id}>
+            <div inert={!isOpen} id={baseId + '-panel-' + item.id} role="region" aria-labelledby={baseId + '-trigger-' + item.id}>
             <AnimatePresence initial={false}>
               {isOpen && (
                 <motion.div
                   key="content"
-                  initial={{ height: 0, opacity: 0 }}
+                  initial={reduced ? false : { height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={motionTransitions.springGentle}
+                  transition={motionTransitions.easeFast}
                   className="overflow-hidden"
                 >
                   <div className="px-4 pb-4 pt-1 text-xs sm:text-sm text-text-secondary leading-relaxed">
