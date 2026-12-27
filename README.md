@@ -4,6 +4,19 @@
 
 当前开发分支为 [codex/rust-easyui-desktop](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop)。本次重写从 [800c09e](https://github.com/zrws/PDFMathTranslate-next/commit/800c09e3c4d4e1eb3575c664082d8006030860c6) 开始。该提交仍通过 Python 排版。核对新版时请检查程序的版本输出是否带 `(Rust)`。
 
+## 我们的贡献
+
+**[zrws / PDFMathTranslate-next](https://github.com/zrws/PDFMathTranslate-next/tree/codex/rust-easyui-desktop) 项目组**在已有的 Rust 窗口和 EasyUI 页面基础上，将文档处理和翻译调度从 Python 迁移到了 Rust。现在，标准 Windows 便携包无需安装 Python，就能完成从导入论文、识别扫描页到排版和保存译文的全过程。
+
+| 我们做了什么 | 对使用者的影响 |
+| --- | --- |
+| 将文档处理移入独立的 Rust 工作进程，分页读取、分块渲染，复用 PDF 和字体数据 | 大文档处理时减少重复分配，任务结束后释放模型和页面内存 |
+| 改进公式裁切、上标与脚注定位、双语页生成及链接重定位 | 在单语和双语 PDF 中保留更多原有数学符号与可点击引用 |
+| 接入 24 种翻译引擎，统一渠道配置、请求限速、术语提取和调用记录 | 可按任务选择渠道，查看正文与术语的用量，复用已有术语表 |
+| 将七个桌面页面与本机服务连接，补上草稿保护、历史恢复和输出校验 | 能批量提交、跟踪进度、切换原译文预览，重启后继续查看结果 |
+
+[查看本项目的改动、提交和内存测试](SOURCES.md#我们的贡献) · [对照本次迁移前后的代码](https://github.com/zrws/PDFMathTranslate-next/compare/800c09e3c4d4e1eb3575c664082d8006030860c6...codex/rust-easyui-desktop)
+
 ## Windows 版的内核与页面来源
 
 - **PDF 内核**基于 [Snowyyyyyy1/brayer](https://github.com/Snowyyyyyy1/brayer/tree/d45e6480f967d2ef297143c93582a11942a15f87) 改编。我们在本仓库接入 Rust 文档工作进程，并调整 PDF 读写、内存管理、公式保护、OCR 和译文排版。

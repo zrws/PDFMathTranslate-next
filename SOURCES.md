@@ -2,6 +2,24 @@
 
 本项目维护 [zrws/PDFMathTranslate-next](https://github.com/zrws/PDFMathTranslate-next) 的 Windows 桌面分支。以下说明对应 2026 年 12 月的 Rust 迁移。各上游项目由各自的作者和贡献者维护，本分支的集成、修改和发行由本项目负责。
 
+## 我们的贡献
+
+**zrws / PDFMathTranslate-next 项目组**在原有 Windows 桌面分支上推进 Rust 迁移。我们保留原有的 PDF 翻译工作方式，将桌面程序接入本机 Rust 服务，并对引擎、页面交互和发行包做了以下改动。
+
+| 工作 | 本项目实现或改进的部分 | 可核查的提交 |
+| --- | --- | --- |
+| 文档翻译 | 将桌面任务、配置与渠道请求交给 Rust 服务，为每份文档启动独立工作进程。保留原有配置与可选的 Python 客户端接口 | [服务与工作进程](https://github.com/zrws/PDFMathTranslate-next/commit/556b1f979376a420740c9b8182dada8afdb9bc86)、[配置兼容](https://github.com/zrws/PDFMathTranslate-next/commit/69f4225e66b68f9e48e72f7f9735cea415e44e2d) |
+| PDF 与内存 | 分页处理文档，按区域渲染大图，流式读取矢量指令，在多个页面和输出文件之间复用不可变数据 | [分页与排版](https://github.com/zrws/PDFMathTranslate-next/commit/d18397e2e35ec3b8110e4a3e643cf4a618e51d94)、[大图渲染](https://github.com/zrws/PDFMathTranslate-next/commit/93da2696001ec25c76fc2455bf858c91ed319d23)、[矢量指令](https://github.com/zrws/PDFMathTranslate-next/commit/7c8d723d2f4c2c08619729e1a1603dd3ce11b625) |
+| 论文版面 | 分离公式字形，减少复制时的重字，调整脚注和链接在译文中的位置，保护扫描页的 OCR 文字层 | [公式复制](https://github.com/zrws/PDFMathTranslate-next/commit/6a12b07e90026da60ff46e1f0809d1f581e9287d)、[脚注定位](https://github.com/zrws/PDFMathTranslate-next/commit/3f288307b534f308807d9687eaf9f528f62dab23)、[引用链接](https://github.com/zrws/PDFMathTranslate-next/commit/f225ecb673358722ec5ef9c0b45880fea1a75e27)、[OCR](https://github.com/zrws/PDFMathTranslate-next/commit/57feb6d3a1561606d5684937591f9806b6849e1a) |
+| 渠道与工作台 | 统一连接测试和翻译时的凭据检查，本机地址绕过代理。修改连接配置后使旧测试结果失效，切换渠道时保护未保存的内容 | [渠道请求](https://github.com/zrws/PDFMathTranslate-next/commit/574489a91549e479789c66736e38ea7ec0e7ff18)、[桌面交互](https://github.com/zrws/PDFMathTranslate-next/commit/2f1aae7e337a173b9317fc8a60f2177aa24d2a20) |
+| 队列与交付 | 共享未变动的任务行，增量推送进度。将程序、资源校验、对应源码和许可打包，编写 Windows 联调测试 | [队列更新](https://github.com/zrws/PDFMathTranslate-next/commit/38338fbd044d3c571c20cb5d83aa5b9fa6682f56)、[打包校验](https://github.com/zrws/PDFMathTranslate-next/commit/40a58fa17c42f41b4435765fe91b3d528cc3f1ab)、[联调脚本](tests/native/rust-easyui-scenario.cjs) |
+
+### 一项可复核的内存改进
+
+我们在桌面任务队列中复用未变化的任务行。测试保留 500 个活动任务和 50 个已完成任务，连续更新同一任务 40 次。在向界面发送进度的场景中，任务表、待发送消息和增量数据的堆内存峰值从 6,199,587 字节降至 4,032,682 字节，下降 **34.95%**。该数字只衡量队列相关分配，未计入 WebView2、网络或 PDF 工作进程。
+
+[测试数据](docs/verification/native-desktop/rust-native/queue-allocations.json) · [复测脚本](tests/native/rust-queue-memory.py) · [原版功能与 Rust 实现对照](docs/verification/native-desktop/rust-native/mapping.md)
+
 ## PDF 处理内核
 
 [Brayer](https://github.com/Snowyyyyyy1/brayer/tree/d45e6480f967d2ef297143c93582a11942a15f87) 提供 Rust PDF 解析、渲染、版面分析与重排基础。上游版本为 `d45e6480f967d2ef297143c93582a11942a15f87`，版权归 Brayer 贡献者所有。

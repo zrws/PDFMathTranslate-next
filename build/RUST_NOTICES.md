@@ -4,6 +4,10 @@ PDFMathTranslate-next 按 GNU Affero General Public License v3 分发，许可�
 
 含源码的发行包在程序目录的 `licenses/source.zip` 提供对应的 Rust 程序、界面、构建脚本、依赖清单与许可。ZIP 注释与 version.json 中的 commit 指向同一提交。未附此文件时，请同时取得发布者在下载位置提供的对应源码。
 
+## 我们的贡献
+
+zrws / PDFMathTranslate-next 项目组将文档翻译迁入独立的 Rust 工作进程，改进了大文档内存管理、公式与链接保留、翻译渠道接入和术语复用。我们还将七个 Windows 工作页面接入本机服务，完善了任务队列、用量查询、译文预览和便携版打包。具体改动和上游版本见源码中的 SOURCES.md。
+
 ## 程序与组件
 
 - Rust 标准库与第三方组件的许可见 licenses/COPYRIGHT-library.html、licenses/rust-dependencies.txt。依赖版本和哈希见 licenses/Cargo.lock。

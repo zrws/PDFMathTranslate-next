@@ -230,6 +230,10 @@ async function exercise(page, model, fixture) {
     await button('切换深色').click();
     await page.locator('html.dark').waitFor({state:'attached'});
     await go('设置');
+    const contribution = main.getByRole('heading', {name:'我们的贡献', exact:true});
+    await contribution.scrollIntoViewIfNeeded();
+    await main.getByText('zrws / PDFMathTranslate-next · Windows Rust 桌面版',{exact:true}).waitFor();
+    await shot('contribution-small');
     const credits = main.getByText('开源与致谢',{exact:true});
     await credits.scrollIntoViewIfNeeded();
     await shot('credits-small');

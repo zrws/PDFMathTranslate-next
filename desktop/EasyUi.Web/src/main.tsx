@@ -610,7 +610,11 @@ function Settings({state}:{state:State}) {
     {state.host==='rust' ? <span className={quiet}>{state.versionDescription}</span> : <Action name="showNativeInterface" variant="ghost">切换到原生界面</Action>}
   </div>
   {state.host==='rust'&&<section className={sectionClass+' grid gap-2'}>
-    <h2 className="font-semibold">开源与致谢</h2>
+    <h2 className="font-semibold">我们的贡献</h2>
+    <p className="text-sm font-medium">zrws / PDFMathTranslate-next · Windows Rust 桌面版</p>
+    <p className={quiet}>我们把文档翻译迁入独立的 Rust 工作进程，通过分页读取、分块渲染和复用字体资源降低内存占用，并改进公式与链接的保留方式。</p>
+    <p className={quiet}>我们将七个工作页面接入本机服务，串联渠道测试、批量翻译、术语复用、用量查询和译文预览。常规安装无需 Python。</p>
+    <h2 className="mt-3 font-semibold">开源与致谢</h2>
     <p className={quiet}>本项目基于 PDFMathTranslate-next，参考 BabelDOC 的排版与公式处理，按 AGPL-3.0 开源。</p>
     <p className={quiet}>PDF 内核改编自 Snowyyyyyy1/brayer（MIT 或 Apache-2.0）。桌面页面使用 Surajmaurya1/easyui（MIT）组件，由 React 和 WebView2 显示。</p>
     <p className={quiet}>项目仓库　github.com/zrws/PDFMathTranslate-next</p>
